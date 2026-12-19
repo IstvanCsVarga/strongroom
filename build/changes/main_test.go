@@ -141,34 +141,17 @@ func TestTheWorkflowsReadWhatIsWritten(t *testing.T) {
 // Branch protection only waits for the job CI. A job that it does not wait for
 // could fail without anybody being stopped.
 func TestCIWaitsForEveryJob(t *testing.T) {
-	lastJobWaitsForAll(t, "build.yml", "ci", "CI", 8)
+	lastJobWaitsForAll(t, "build.yml", "ci", 8, ciJob)
+	// The step of ci has no shell of its own.
+	if !strings.Contains(workflow(t, "build.yml"), "\ndefaults:\n  run:\n    shell: bash\n") {
+		t.Error("build.yml has no shell that fails if one side of a pipe does")
+	}
 }
 
-// The same for the readings of CodeQL. That workflow has no shell of its own,
-// and without one a pipe hides what fails.
+// The same for the readings of CodeQL. It also fails for what a reading of a
+// pull request has found.
 func TestScansWaitsForEveryJob(t *testing.T) {
-	last := lastJobWaitsForAll(t, "codeql.yml", "scans", "Scans", 3)
-	if !strings.Contains(last, "        shell: bash ") {
-		t.Error("scans has no shell that fails if one side of a pipe does")
-	}
-	// It also fails for what a reading of a pull request has found: only if
-	// GitHub has every reading of this commit, and without what master has too.
-	for _, line := range []string{
-		"      security-events: read ",
-		`          if [ "$EVENT" = pull_request ] && grep -q '^success Analyze (' jobs; then` + "\n",
-		`            list() { gh api --paginate "repos/$GITHUB_REPOSITORY/code-scanning/$1&tool_name=CodeQL&per_page=100" --jq "$2" | sort -u; }` + "\n",
-		`            list "analyses?ref=$GITHUB_REF" ".[] | select(.commit_sha == \"$GITHUB_SHA\") | .category" | tee known` + "\n",
-		`            if [ "$(wc -l < known)" -lt "$(grep -c '^success Analyze (' jobs)" ]; then exit 1; fi` + "\n",
-		`            list "alerts?ref=refs/heads/$MASTER&state=open" '.[].number' > old` + "\n",
-		`            list "alerts?ref=$GITHUB_REF&state=open" ".[] | select(.most_recent_instance.commit_sha == \"$GITHUB_SHA\") | .number" | comm -23 - old | tee found` + "\n",
-		"            if [ -s found ]; then exit 1; fi\n",
-		"          EVENT: ${{ github.event_name }}\n",
-		"          MASTER: ${{ github.event.repository.default_branch }}\n",
-	} {
-		if !strings.Contains(last, line) {
-			t.Errorf("scans has no %q", line)
-		}
-	}
+	lastJobWaitsForAll(t, "codeql.yml", "scans", 3, scansJob)
 	// A run for an older commit that reports late would say what the newest
 	// one has found.
 	if !strings.Contains(workflow(t, "codeql.yml"), "\nconcurrency:\n  group: ${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n") {
@@ -177,19 +160,31 @@ func TestScansWaitsForEveryJob(t *testing.T) {
 }
 
 // lastJobWaitsForAll is about the job that a merge waits for: it is the last
-// one of its workflow, waits for all the others, and fails with any of them.
-func lastJobWaitsForAll(t *testing.T, file, id, name string, least int) (last string) {
+// one of its workflow, waits for all the others, and is word for word what is
+// written here. So whoever changes it has to change it here as well, and
+// nothing gets into it by the way that lets a failure pass.
+func lastJobWaitsForAll(t *testing.T, file, id string, least int, want string) {
 	t.Helper()
-	text := workflow(t, file)
-	_, jobs, _ := strings.Cut(text, "\njobs:\n")
+	_, jobs, _ := strings.Cut(workflow(t, file), "\njobs:\n")
 	var names []string
-	for _, found := range regexp.MustCompile(`(?m)^  (\w+):$`).FindAllStringSubmatch(jobs, -1) {
+	for _, found := range regexp.MustCompile(`(?m)^  ([^\s#][^:]*):`).FindAllStringSubmatch(jobs, -1) {
 		names = append(names, found[1])
 	}
 	if len(names) < least || names[len(names)-1] != id {
 		t.Fatalf("the jobs are %q, and the last one is not %s", names, id)
 	}
-	last = jobs[strings.Index(jobs, "\n  "+id+":\n"):]
+	last := jobs[strings.Index(jobs, "\n  "+id+":\n")+1:]
+	if got, want := strings.Split(last, "\n"), strings.Split(want, "\n"); !slices.Equal(got, want) {
+		for i := range got {
+			if i >= len(want) || got[i] != want[i] {
+				t.Errorf("%s is not what it was, from its line %d: %q", id, i+1, got[i])
+				break
+			}
+		}
+		if len(got) < len(want) {
+			t.Errorf("%s has lost its end", id)
+		}
+	}
 	needs := regexp.MustCompile(`(?m)^    needs: \[(.*)\]$`).FindStringSubmatch(last)
 	if needs == nil {
 		t.Fatalf("%s does not say what it waits for", id)
@@ -197,31 +192,70 @@ func lastJobWaitsForAll(t *testing.T, file, id, name string, least int) (last st
 	if got, want := strings.Split(needs[1], ", "), names[:len(names)-1]; !slices.Equal(got, want) {
 		t.Errorf("%s waits for %q\nand the jobs are %q", id, got, want)
 	}
-	for _, line := range []string{
-		"    name: " + name + "\n",
-		"    if: ${{ always() }}\n",
-		"      actions: read ",
-		`          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS"` + "\n",
-		"          NEEDS: ${{ toJSON(needs) }}\n",
-		`/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \` + "\n",
-		`            --jq '.jobs[] | select(.status == "completed") | "\(.conclusion) \(.name)"' | tee jobs` + "\n",
-		"          if [ ! -s jobs ] || grep -v -E '^(success|skipped) ' jobs; then exit 1; fi\n",
-	} {
-		if !strings.Contains(last, line) {
-			t.Errorf("%s has no %q", id, line)
-		}
-	}
-	// Nothing in it may let a failure pass.
-	if steps := strings.Count(last, "\n      - "); steps != 1 || !strings.Contains(last, "\n    steps:\n      - run: |\n") {
-		t.Errorf("%s has %d steps, want one that always runs", id, steps)
-	}
-	for _, way := range []string{"continue-on-error", "exit 0", "set +", "|| true", "\n        if:"} {
-		if strings.Contains(last, way) {
-			t.Errorf("%s has %q", id, way)
-		}
-	}
-	return last
 }
+
+const ciJob = `  ci:
+    name: CI
+    needs: [changes, checks, linux, macos, installer, store, windows]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read # for the list of the jobs of this run
+    steps:
+      - run: |
+          echo "$NEEDS"
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS"
+          # GitHub's own list as well. It once cancelled a job for which it had
+          # found no runner, and this job was told nothing of it.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.status == "completed") | "\(.conclusion) \(.name)"' | tee jobs
+          if [ ! -s jobs ] || grep -v -E '^(success|skipped) ' jobs; then exit 1; fi
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
+`
+
+const scansJob = `  scans:
+    name: Scans
+    needs: [changes, analyze]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read # for the list of the jobs of this run
+      security-events: read # for what the readings have found
+    steps:
+      - run: |
+          echo "$NEEDS"
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS"
+          # GitHub's own list as well, as in the build.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.status == "completed") | "\(.conclusion) \(.name)"' | tee jobs
+          if [ ! -s jobs ] || grep -v -E '^(success|skipped) ' jobs; then exit 1; fi
+          # A reading passes whatever it finds, so this is where a finding
+          # stops a merge. GitHub's check CodeQL shows what it is.
+          if [ "$EVENT" = pull_request ] && grep -q '^success Analyze (' jobs; then
+            list() { gh api --paginate "repos/$GITHUB_REPOSITORY/code-scanning/$1&tool_name=CodeQL&per_page=100" --jq "$2" | sort -u; }
+            # GitHub must have every reading of this commit, or its list of
+            # findings is not complete yet.
+            list "analyses?ref=$GITHUB_REF" ".[] | select(.commit_sha == \"$GITHUB_SHA\") | .category" | tee known
+            if [ "$(wc -l < known)" -lt "$(grep -c '^success Analyze (' jobs)" ]; then exit 1; fi
+            # What these readings have found, by number: without what the owner
+            # has dismissed, and without what master has as well. Where GitHub
+            # cannot tell a reading what the pull request changes, the reading
+            # reports all that it finds.
+            list "alerts?ref=refs/heads/$MASTER&state=open" '.[].number' > old
+            list "alerts?ref=$GITHUB_REF&state=open" ".[] | select(.most_recent_instance.commit_sha == \"$GITHUB_SHA\") | .number" | comm -23 - old | tee found
+            if [ -s found ]; then exit 1; fi
+          fi
+        shell: bash # so that it fails if one side of a pipe does
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+          MASTER: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+`
 
 // A called workflow gets no more than its caller lets it have. If a job of
 // build.yml asks for more than the release gives, GitHub starts none of the
