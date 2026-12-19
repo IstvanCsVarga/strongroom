@@ -104,17 +104,19 @@ jobs:
           # A reading passes whatever it finds, so this is where a finding
           # stops a merge. GitHub's check CodeQL shows what it is.
           if [ "$EVENT" = pull_request ] && grep -q '^success Analyze (' jobs; then
-            list() { gh api --paginate "repos/$GITHUB_REPOSITORY/code-scanning/$1&tool_name=CodeQL&per_page=100" --jq "$2" | sort -u; }
-            # GitHub must have every reading of this commit, or its list of
-            # findings is not complete yet.
-            list "analyses?ref=$GITHUB_REF" ".[] | select(.commit_sha == \"$GITHUB_SHA\") | .category" | tee known
+            list() { gh api --paginate "repos/$GITHUB_REPOSITORY/code-scanning/$1&tool_name=CodeQL&per_page=100" --jq "$2"; }
+            # GitHub lists the newest reading first. Of each kind that this run
+            # has read, the newest must be of this commit. Otherwise the list
+            # of findings is not complete yet, or is that of another commit.
+            list "analyses?ref=$GITHUB_REF&sort=created&direction=desc" '.[] | "\(.commit_sha) \(.category)"' \
+              | awk -v sha="$GITHUB_SHA" '!seen[$2]++ && $1 == sha { print $2 }' | tee known
             if [ "$(wc -l < known)" -lt "$(grep -c '^success Analyze (' jobs)" ]; then exit 1; fi
             # What these readings have found, by number: without what the owner
             # has dismissed, and without what master has as well. Where GitHub
             # cannot tell a reading what the pull request changes, the reading
             # reports all that it finds.
-            list "alerts?ref=refs/heads/$MASTER&state=open" '.[].number' > old
-            list "alerts?ref=$GITHUB_REF&state=open" ".[] | select(.most_recent_instance.commit_sha == \"$GITHUB_SHA\") | .number" | comm -23 - old | tee found
+            list "alerts?ref=refs/heads/$MASTER&state=open" '.[].number' | sort -u > old
+            list "alerts?ref=$GITHUB_REF&state=open" ".[] | select(.most_recent_instance.commit_sha == \"$GITHUB_SHA\") | .number" | sort -u | comm -23 - old | tee found
             if [ -s found ]; then exit 1; fi
           fi
         shell: bash # so that it fails if one side of a pipe does
