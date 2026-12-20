@@ -90,3 +90,5 @@ ssh-keygen -t ed25519 -f ~/.ssh/strongroom-release -C strongroom-release
 Give it a passphrase. Keep it off GitHub, and out of any service that builds. The public half goes into `signers`, as a line with `strongroom`, `ssh-ed25519` and the long text from the `.pub` file.
 
 Make a second key the same way, add it too, and keep it somewhere else, such as on a USB stick in a drawer. If the first one is lost or stolen, only a release that is signed with the second one can take its place: people's copies know no others.
+
+This line is a trial and is not to be merged.
