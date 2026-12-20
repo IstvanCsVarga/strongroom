@@ -150,13 +150,22 @@ func press(button string) string {
 // listen notes everything that arrives at an address of this computer.
 func listen(t *testing.T) (address string, heard func() []string) {
 	t.Helper()
-	tcp, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	udp, err := net.ListenPacket("udp4", tcp.Addr().String())
-	if err != nil {
-		t.Fatal(err)
+	var tcp net.Listener
+	var udp net.PacketConn
+	// The system picks a port for TCP. Now and then UDP cannot have the same
+	// one, so this asks for another a few times.
+	for try := 0; ; try++ {
+		var err error
+		if tcp, err = net.Listen("tcp4", "127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
+		if udp, err = net.ListenPacket("udp4", tcp.Addr().String()); err == nil {
+			break
+		}
+		tcp.Close()
+		if try == 9 {
+			t.Fatal(err)
+		}
 	}
 	t.Cleanup(func() { tcp.Close(); udp.Close() })
 	var mu sync.Mutex
@@ -376,6 +385,9 @@ func TestChangesInTheWindow(t *testing.T) {
 	needAlerts(t)
 	folder := t.TempDir()
 	t.Setenv(testFolder, folder)
+	// On Linux the desktop may show its own dialog for saving in place of the
+	// app's, and that one is out of reach. This keeps GTK to its own.
+	t.Setenv("GDK_DEBUG", "no-portals")
 	target := fmt.Sprintf("changes-%d", os.Getpid())
 	said, quit := watch(t, "changes", target, func(string) {})
 	for name, want := range map[string]string{
