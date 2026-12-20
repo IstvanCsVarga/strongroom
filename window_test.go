@@ -376,6 +376,9 @@ func TestChangesInTheWindow(t *testing.T) {
 	needAlerts(t)
 	folder := t.TempDir()
 	t.Setenv(testFolder, folder)
+	// On Linux the desktop may show its own dialog for saving in place of the
+	// app's, and that one is out of reach. This keeps GTK to its own.
+	t.Setenv("GDK_DEBUG", "no-portals")
 	target := fmt.Sprintf("changes-%d", os.Getpid())
 	said, quit := watch(t, "changes", target, func(string) {})
 	for name, want := range map[string]string{
