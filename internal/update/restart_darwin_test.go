@@ -106,7 +106,7 @@ func TestAnAppThatReplacesItself(t *testing.T) {
 		about.Files["v2.1.0/"+name] = filepath.Join(shared, name)
 	}
 	app(staged, "2.1.0")
-	tool(t, "hdiutil", "create", "-quiet", "-volname", "Strongroom", "-srcfolder", staged, "-fs", "HFS+", "-format", "ULFO", dmg)
+	tool(t, "hdiutil", "create", "-volname", "Strongroom", "-srcfolder", staged, "-fs", "HFS+", "-format", "ULFO", dmg)
 	image, err := os.ReadFile(dmg)
 	if err != nil {
 		t.Fatal(err)
