@@ -46,12 +46,13 @@ static bool pressReturn(void) {
 }
 
 // save returns what the dialog says, or NULL if there is none yet, or if it has
-// not found the folder.
+// not found the folder. GTK also keeps a dialog that it never shows, when the
+// desktop shows its own in place of it. Nobody could answer that one.
 static char *save(bool yes) {
 	GListModel *windows = gtk_window_get_toplevels();
 	for (guint i = 0; i < g_list_model_get_n_items(windows); i++) {
 		g_autoptr(GtkWidget) window = g_list_model_get_item(windows, i);
-		if (!GTK_IS_FILE_CHOOSER_DIALOG(window)) continue;
+		if (!GTK_IS_FILE_CHOOSER_DIALOG(window) || !gtk_widget_get_mapped(window)) continue;
 		g_autoptr(GFile) file = gtk_file_chooser_get_file(GTK_FILE_CHOOSER(window));
 		if (!file) return NULL;
 		g_autofree char *path = g_file_get_path(file);
