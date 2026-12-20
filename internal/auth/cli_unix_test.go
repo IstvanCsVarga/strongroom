@@ -169,7 +169,9 @@ func TestFromCLIHangs(t *testing.T) {
 	cliTimeout = 300 * time.Millisecond
 	t.Cleanup(func() { cliTimeout = old })
 	pidFile := filepath.Join(t.TempDir(), "pid")
-	fakeAz(t, "sleep 30 & echo $! > '"+pidFile+"'; wait")
+	// Every az adds what it has started. One that is stopped early adds
+	// nothing, and takes nothing away of what the one before has added.
+	fakeAz(t, "sleep 30 & echo $! >> '"+pidFile+"'; wait")
 
 	start := time.Now()
 	_, err := FromCLI(t.Context(), "")
@@ -187,17 +189,25 @@ func TestFromCLIHangs(t *testing.T) {
 		t.Errorf("took %v", d)
 	}
 	b, _ := os.ReadFile(pidFile)
-	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	if err != nil {
-		t.Fatal(err)
+	started := strings.Fields(string(b))
+	if len(started) == 0 {
+		t.Skip("az was stopped before it had started a program, so there is none to look for")
 	}
-	for range 50 {
-		if syscall.Kill(pid, 0) != nil {
-			return
+	for _, text := range started {
+		pid, err := strconv.Atoi(text)
+		if err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(20 * time.Millisecond)
+		for range 50 {
+			if syscall.Kill(pid, 0) != nil {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if syscall.Kill(pid, 0) == nil {
+			t.Error("a program az started is still running")
+		}
 	}
-	t.Error("a program az started is still running")
 }
 
 // An app opened from Finder or a launcher does not get the shell's PATH.
