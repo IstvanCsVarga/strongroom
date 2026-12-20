@@ -10,43 +10,21 @@ on:
 permissions:
   contents: read
 
-jobs:
-  # A pull request only has those languages read that it changes. build/changes
-  # sorts its files, as for the builds.
-  changes:
-    name: Changes
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      codeql: ${{ steps.sort.outputs.codeql }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 2 # a pull request is here as its merge into the base
-      - id: sort
-        run: |
-          # The Go of the runner builds it, outside the module, so that nothing
-          # has to be fetched before this job can say what runs.
-          cp build/changes/main.go "$RUNNER_TEMP/changes.go"
-          changes() { (cd "$RUNNER_TEMP" && GOTOOLCHAIN=local GOPROXY=off go run changes.go "$@"); }
-          # Without such a merge, nobody knows what the pull request changes.
-          if [ "$EVENT" = pull_request ] && git rev-parse --quiet --verify HEAD^2 > /dev/null; then
-            git diff --name-only --no-renames HEAD^1 HEAD | changes
-          else
-            changes -all
-          fi | tee -a "$GITHUB_OUTPUT"
-        shell: bash # so that it fails if one side of a pipe does
-        env:
-          EVENT: ${{ github.event_name }}
+# A run for an older commit of a pull request ends when a newer one starts.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+jobs:
+  # Every pull request gets every reading, whatever it changes: master only
+  # takes one that all of them have reported on, and where none of them has
+  # found something. That is a rule of the repository, not of this file.
+  #
   # It reads Go as one system builds it, so there are three readings of Go: for
   # Linux, for Windows, which Linux can build, and for macOS on a Mac, because
   # much of that code is in C.
   analyze:
     name: Analyze
-    needs: changes
-    if: needs.changes.outputs.codeql != '[]'
     runs-on: ${{ matrix.language == 'go-darwin' && 'macos-26' || 'ubuntu-24.04' }}
     timeout-minutes: 60
     permissions:
@@ -55,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: ${{ fromJSON(needs.changes.outputs.codeql) }}
+        language: [go, go-windows, go-darwin, javascript-typescript, actions]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
