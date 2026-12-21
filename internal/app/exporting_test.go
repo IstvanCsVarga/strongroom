@@ -230,6 +230,46 @@ func TestExportOfSecretsThatChange(t *testing.T) {
 	}
 }
 
+// What the list calls a plain secret can belong to a certificate by the time
+// it is read, and hold its private key then. Only the answer to the reading
+// says so. Such a secret does not go into the file, and the others do.
+func TestExportOfWhatIsACertificatesMeanwhile(t *testing.T) {
+	f := signedIn(t)
+	// A key starts as a formula does. It is not in the file, so it is not counted.
+	off, web := made("off", "disabled"), made("web", "-----BEGIN PRIVATE KEY-----")
+	off.Versions[1].Disabled = true
+	f.holds(made("db", "hunter2"), off, web, made("zone", "eu"))
+	f.answer = func(Question) bool {
+		f.azure.Change(func() { web.Versions[1].Managed = true })
+		return true
+	}
+	got, err := f.ExportSecrets(t.Context(), "payments-prod", []string{"db", "off", "web", "zone"})
+	if err != nil || got == nil || got.Saved != 2 || got.Formulas != 0 || !slices.Equal(got.Left, []string{"off", "web"}) {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	file, err := os.ReadFile(filepath.Join(f.folder, "payments-prod.csv"))
+	if want := "name,value,content type\ndb,hunter2,\nzone,eu,\n"; err != nil || string(file) != want {
+		t.Errorf("got %q, %v, want %q", file, err, want)
+	}
+
+	// If that leaves nothing to save, there is no file, and the reason names
+	// the secret and not its value.
+	f = signedIn(t)
+	only := made("web", "-----BEGIN PRIVATE KEY-----")
+	f.holds(only)
+	f.answer = func(Question) bool {
+		f.azure.Change(func() { only.Versions[1].Managed = true })
+		return true
+	}
+	got, err = f.ExportSecrets(t.Context(), "payments-prod", []string{"web"})
+	if got != nil || err == nil || !strings.Contains(err.Error(), "belongs to a certificate by now (web)") || strings.Contains(err.Error(), "PRIVATE") {
+		t.Errorf("got %+v, %v", got, err)
+	}
+	if len(f.saves)+len(f.left(t)) != 0 {
+		t.Errorf("asked where to save %v, and left %v", f.saves, f.left(t))
+	}
+}
+
 func TestIsFormula(t *testing.T) {
 	for text, want := range map[string]bool{"": false, "a=1": false, " =1": false, "=1": true, "+1": true, "-1": true, "@a": true, "\t=1": true, "\r=1": true} {
 		if got := isFormula(text); got != want {

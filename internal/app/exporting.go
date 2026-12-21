@@ -23,7 +23,9 @@ type Saved struct {
 
 // ExportSecrets saves the current values of some secrets in a CSV file as
 // ImportSecrets reads it, if the user says yes and chooses a place for it. It
-// returns nil if they don't. The file has all of them, or there is none.
+// returns nil if they don't. The file has all that the question was about, or
+// there is none. Only one that belongs to a certificate by the time it is read
+// is left out then.
 func (s *Service) ExportSecrets(ctx context.Context, vault string, names []string) (*Saved, error) {
 	c, err := s.with(ctx, vault)
 	if err != nil {
@@ -98,12 +100,22 @@ func (s *Service) ExportSecrets(ctx context.Context, vault string, names []strin
 		if err != nil {
 			return nil, s.fail(c, fmt.Errorf("%s: %w", name, err))
 		}
+		// The list has called it a plain secret. Only this answer says what it
+		// is now, and a certificate's secret holds the private key.
+		if about.Managed {
+			done.Saved--
+			done.Left = append(done.Left, name)
+			continue
+		}
 		if isFormula(value.Reveal()) || isFormula(about.ContentType) {
 			done.Formulas++
 		}
 		_ = w.Write([]string{name, value.Reveal(), about.ContentType})
 	}
 	w.Flush()
+	if done.Saved == 0 {
+		return nil, s.fail(c, fmt.Errorf("there are no secrets to save: what was to be saved belongs to a certificate by now (%s)", some(all)))
+	}
 	if _, err := parseSecrets(file.Bytes()); err != nil {
 		done.Refused = err.Error()
 	}

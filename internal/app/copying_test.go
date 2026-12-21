@@ -703,6 +703,51 @@ func TestCopyAsksInFewWords(t *testing.T) {
 	}
 }
 
+// What the lists call a plain secret can belong to a certificate by the time
+// it is read, and hold its private key then. It stays where it is, and the
+// others are copied.
+func TestCopyOfWhatIsACertificatesMeanwhile(t *testing.T) {
+	f := signedIn(t)
+	f.azure.Change(func() { f.vaults[0].Secrets[4].Versions[1].Disabled = true }) // which the list says
+	f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodPut && r.URL.Path == "/secrets/api-key-00" && r.Header.Get("Authorization") != "" {
+			for _, s := range f.vaults[0].Secrets { // the fake is locked while it asks
+				if s.Name == "api-key-01" {
+					s.Versions[len(s.Versions)-1].Managed = true
+				}
+			}
+		}
+		return false
+	}
+	got, err := f.CopySecrets(t.Context(), "payments-prod", []string{"api-key-00", "api-key-01", "api-key-02", "api-key-04"}, "payments-dev", "")
+	if err != nil || !reflect.DeepEqual(got, &Copied{Created: []string{"api-key-00", "api-key-02"}, Left: []string{"api-key-04", "api-key-01"}}) {
+		t.Errorf("got %+v, %v", got, err)
+	}
+	if value, err := f.Reveal(t.Context(), "payments-dev", "api-key-01", ""); err == nil {
+		t.Errorf("the other vault has it: %q", value)
+	}
+
+	// Under another name, it is still named as the vault that it is in calls it.
+	f = signedIn(t)
+	f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodGet && r.URL.Path == "/secrets/api-key-03/" && r.Header.Get("Authorization") != "" {
+			for _, s := range f.vaults[0].Secrets {
+				if s.Name == "api-key-03" {
+					s.Versions[len(s.Versions)-1].Managed = true
+				}
+			}
+		}
+		return false
+	}
+	got, err = f.CopySecrets(t.Context(), "payments-prod", []string{"api-key-03"}, "payments-dev", "another-name")
+	if err != nil || !reflect.DeepEqual(got, &Copied{Left: []string{"api-key-03"}}) {
+		t.Errorf("got %+v, %v", got, err)
+	}
+	if value, err := f.Reveal(t.Context(), "payments-dev", "another-name", ""); err == nil {
+		t.Errorf("the other vault has it: %q", value)
+	}
+}
+
 // Somebody else can create a secret while the copy is under way. Theirs stays.
 func TestCopyWhileOthersAreFaster(t *testing.T) {
 	f := signedIn(t)

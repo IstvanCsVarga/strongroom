@@ -170,11 +170,12 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 		there := cmp.Or(as, name)
 		_, err := c.azure.CopySecret(ctx, from, name, to, there)
 		// A secret can have changed since the lists were read.
-		read, p := !errors.As(err, new(*azure.NotRead)), s.explain(c, err, "")
+		var kept *azure.NotRead
+		read, p := !errors.As(err, &kept), s.explain(c, err, "")
 		switch {
 		case p == nil:
 			done.Created = append(done.Created, there)
-		case !read && p.Reason == azure.Disabled:
+		case !read && (kept.Managed || p.Reason == azure.Disabled):
 			done.Left = append(done.Left, name)
 		case !read && p.Reason == azure.NotFound:
 			done.Missing = append(done.Missing, name)
