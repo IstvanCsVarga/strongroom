@@ -60,6 +60,7 @@ export function Details({ vault, item, version: wanted = "", again, made, write,
   const version = chosen?.version ?? "";
   const older = !!chosen && (all[0] ? behind || version !== all[0].version : Date.parse(chosen.created!) < Date.parse(item.created!));
   const limit = validity(shown);
+  const place = { vault, kind: item.kind, name: item.name };
   // Azure itself looks after the secrets that belong to certificates.
   const own = item.kind === Kind.Secret && !item.managed;
   const asking = restoring && !restoring.problem;
@@ -114,6 +115,24 @@ export function Details({ vault, item, version: wanted = "", again, made, write,
         <Fact name="Updated">{moment(shown.updated)}</Fact>
         <Fact name="Identifier" code>{`https://${vault}.vault.azure.net/${item.kind}s/${item.name}${version && `/${version}`}`}</Fact>
       </dl>
+      {/* Go makes the address by itself. The value has no part in it. */}
+      <div className="buttons address">
+        <button onClick={() => app.copyAddress({ ...place, version })}>Copy address</button>
+        {!version && (
+          <button aria-label="Copy address with version" aria-disabled={!shown.version} onClick={() => shown.version && app.copyAddress({ ...place, version: shown.version })}>
+            With version
+          </button>
+        )}
+        {item.kind === Kind.Secret && (
+          <button
+            aria-label="Copy address as reference for an App Service"
+            title="What the settings of an App Service take in place of the value"
+            onClick={() => app.copyAddress({ ...place, version, reference: true })}
+          >
+            As reference
+          </button>
+        )}
+      </div>
       {Object.keys(shown.tags ?? {}).length > 0 && (
         <>
           <h3>Tags</h3>

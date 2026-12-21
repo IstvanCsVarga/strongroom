@@ -20,6 +20,51 @@ test("copying a secret never brings it into the window", async () => {
   expect(go.Reveal).not.toHaveBeenCalled();
 });
 
+// "I keep getting @Microsoft.KeyVault(…) wrong." Go makes the address, and the value has no part in it.
+test("the details copy an item's address, and for a secret what an App Service takes", async () => {
+  // Go has no answer to this call. What the page gets in its place is not for it to read.
+  go.CopyAddress.mockResolvedValue({} as never);
+  const user = await open("payments-prod", "db-password");
+  await user.click(await screen.findByRole("button", { name: "Copy address" }));
+  expect(go.CopyAddress).toHaveBeenLastCalledWith("payments-prod", Kind.Secret, "db-password", "", false);
+  await waitFor(() => expect(status()).toBe("The address of db-password is on the clipboard."));
+  // Which version is the current one is only known with the list of versions.
+  await screen.findByRole("group", { name: "Versions" });
+  await user.click(screen.getByRole("button", { name: "Copy address with version" }));
+  expect(go.CopyAddress).toHaveBeenLastCalledWith("payments-prod", Kind.Secret, "db-password", "2".repeat(32), false);
+  await user.click(screen.getByRole("button", { name: "Copy address as reference for an App Service" }));
+  expect(go.CopyAddress).toHaveBeenLastCalledWith("payments-prod", Kind.Secret, "db-password", "", true);
+  await waitFor(() => expect(status()).toBe("The reference to db-password is on the clipboard."));
+  // It is no secret, so nothing is to be cleared, and the note leaves by itself.
+  expect(screen.queryByRole("button", { name: "Clear now" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+  await later(5000);
+  expect(status()).toBe("");
+
+  // Whoever looks at an older version gets the address of that one.
+  await user.click(within(screen.getByRole("group", { name: "Versions" })).getAllByRole("button")[1]);
+  expect(screen.queryByRole("button", { name: "Copy address with version" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Copy address" }));
+  expect(go.CopyAddress).toHaveBeenLastCalledWith("payments-prod", Kind.Secret, "db-password", "1".repeat(32), false);
+  await user.click(screen.getByRole("button", { name: "Copy address as reference for an App Service" }));
+  expect(go.CopyAddress).toHaveBeenLastCalledWith("payments-prod", Kind.Secret, "db-password", "1".repeat(32), true);
+
+  // Only a secret has such a reference.
+  await user.click(screen.getByRole("row", { name: /^signing\b/ }));
+  await user.click(await screen.findByRole("button", { name: "Copy address" }));
+  expect(go.CopyAddress).toHaveBeenLastCalledWith("payments-prod", Kind.Key, "signing", "", false);
+  expect(screen.queryByRole("button", { name: "Copy address as reference for an App Service" })).toBeNull();
+  expect(go.Copy).not.toHaveBeenCalled();
+  expect(go.Reveal).not.toHaveBeenCalled();
+});
+
+test("an address that cannot be copied says why", async () => {
+  const user = await open("payments-prod", "db-password");
+  go.CopyAddress.mockRejectedValue(trouble(Reason.Other, { message: "there is no clipboard" }));
+  await user.click(await screen.findByRole("button", { name: "Copy address" }));
+  expect(await within(screen.getByRole("complementary", { name: "Clipboard" })).findByText(/there is no clipboard/i)).toBeTruthy();
+});
+
 test("a secret is hidden until somebody asks, and again after 30 seconds", async () => {
   const user = await open("payments-prod", "db-password");
   expect(await screen.findByRole("button", { name: "Show value" })).toBeTruthy();

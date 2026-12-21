@@ -107,6 +107,7 @@ const company: Service = {
   },
   Reveal: async (_, name, version) => value(name) + (version ? ` at ${version.slice(0, 4)}` : ""),
   Copy: async () => 30,
+  CopyAddress: async () => {},
   OnClipboard: async () => true,
   ClearClipboard: async () => {},
   KeyDetails: async () => ({ type: "RSA", operations: ["sign", "verify"], publicKey: "-----BEGIN PUBLIC KEY-----\n" }),

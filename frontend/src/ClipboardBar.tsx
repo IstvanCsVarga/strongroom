@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { problem, service, type Problem } from "./api";
-import type { Secret } from "./context";
+import type { Place, Secret } from "./context";
 import { Copy } from "./icons";
 import { capital, Trouble } from "./Trouble";
 
 type Copied = {
-  /** there is the secret on the clipboard. Its time is up at until, or never if that is Infinity. */
-  there?: { what: string; until: number };
+  /**
+   * there is what is on the clipboard. Its time is up at until, or never if that
+   * is Infinity. What is plain is no secret, and nobody has to look after it.
+   */
+  there?: { what: string; until: number; plain?: boolean };
   /** last is a try that has not put anything there, or not yet. */
   last?: { name: string; problem?: Problem };
 };
@@ -19,17 +22,17 @@ export function useClipboard() {
   const tries = useRef({ last: 0, there: 0 });
   /** gone is for what is not there any more, whatever may have come after it. */
   const gone = useCallback((what: Copied["there"]) => setCopied((old) => (old.there === what ? { last: old.last } : old)), []);
-  const put = (mine: number, what: string, seconds: number) => {
+  const put = (mine: number, what: string, seconds: number, plain?: boolean) => {
     if (mine < tries.current.there) return; // a later one has replaced it
     tries.current.there = mine;
-    const there = { what, until: seconds ? Date.now() + seconds * 1000 : Infinity };
+    const there = { what, until: seconds ? Date.now() + seconds * 1000 : Infinity, plain };
     setCopied(({ last }) => ({ there, last: mine === tries.current.last ? undefined : last }));
   };
-  const take = (name: string, what: string, call: PromiseLike<number>) => {
+  const take = (name: string, what: string, call: PromiseLike<number>, plain?: boolean) => {
     const mine = ++tries.current.last;
     setCopied(({ there }) => ({ there, last: { name } }));
     call.then(
-      (seconds) => put(mine, what, seconds),
+      (seconds) => put(mine, what, seconds, plain),
       // Go leaves what is on the clipboard there.
       (e) => mine === tries.current.last && setCopied(({ there }) => ({ there, last: { name, problem: problem(e) } })),
     );
@@ -39,6 +42,11 @@ export function useClipboard() {
     copy: ({ vault, name, version = "", older, part = "" }: Secret) => {
       const only = [part && "a part", older && "an older version"].filter(Boolean).join(" of ");
       take(name, `${name} from ${vault}${only && ` (only ${only})`}`, service.Copy(vault, name, version, part));
+    },
+    copyAddress: ({ vault, kind, name, version = "", reference = false }: Place) => {
+      const what = `${reference ? "the reference to" : "the address of"} ${name}`;
+      // Go never clears an address, and has no answer to this call.
+      take(what, capital(what), service.CopyAddress(vault, kind, name, version, reference).then(() => 0), true);
     },
     copyPassword: (file: string) => take(password(file), capital(password(file)), service.CopyPassword()),
     holdsPassword: (file: string, seconds: number) => put(++tries.current.last, capital(password(file)), seconds),
@@ -84,10 +92,15 @@ export function ClipboardBar({ copied: { there, last }, clear, gone, forget }: P
     return () => clearInterval(timer);
   }, [there, up]);
   const late = seen > until + 2000;
+  useEffect(() => {
+    if (!there?.plain) return;
+    const timer = setTimeout(() => gone(there), 4000);
+    return () => clearTimeout(timer);
+  }, [there]);
 
   const status = [
     last && !last.problem && `Copying ${last.name}…`,
-    there && `${there.what} ${last || late ? "is still on the clipboard" : until === Infinity ? "stays on the clipboard until you copy something else" : "is on the clipboard"}.`,
+    there && `${there.what} ${last || late ? "is still on the clipboard" : until === Infinity && !there.plain ? "stays on the clipboard until you copy something else" : "is on the clipboard"}.`,
     late && "It could not be cleared yet.",
   ];
   return (
@@ -104,7 +117,7 @@ export function ClipboardBar({ copied: { there, last }, clear, gone, forget }: P
         {/* The countdown is left out of what screen readers announce. */}
         <p role="status">{status.filter(Boolean).join(" ")}</p>
         {there && until !== Infinity && !late && <span className="countdown">Cleared in {Math.max(1, Math.ceil((until - now) / 1000))} s</span>}
-        {(last?.problem || (there && until === Infinity)) && (
+        {(last?.problem || (there && until === Infinity && !there.plain)) && (
           <button ref={handBack} onClick={last ? forget : () => gone(there)}>
             Dismiss
           </button>

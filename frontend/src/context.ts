@@ -1,5 +1,5 @@
 import { createContext } from "react";
-import type { Settings, State, Tenant, Update } from "./api";
+import type { Kind, Settings, State, Tenant, Update } from "./api";
 import type { Loaded } from "./hooks";
 
 /** Secret is what to copy. */
@@ -12,6 +12,17 @@ export type Secret = {
   older?: boolean;
   /** part is empty for all of it. */
   part?: string;
+};
+
+/** Place is the item whose address to copy. */
+export type Place = {
+  vault: string;
+  kind: Kind;
+  name: string;
+  /** version is empty for the address of the item itself. */
+  version?: string;
+  /** reference is for what an App Service takes in place of a secret's value. */
+  reference?: boolean;
 };
 
 /** App is what every part of the window can use. */
@@ -29,6 +40,8 @@ export type App = {
   /** enter shows the session that Go has changed to, unless there is a newer one. */
   enter: (s: State) => void;
   copy: (s: Secret) => void;
+  /** copyAddress copies where an item is, which is no secret. */
+  copyAddress: (p: Place) => void;
   /** copyPassword copies the password of the file that was saved last. */
   copyPassword: (file: string) => void;
   /** holdsPassword says that Go has put it on the clipboard, for some seconds or for good. */
