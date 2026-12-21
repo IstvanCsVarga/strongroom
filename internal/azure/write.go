@@ -196,6 +196,12 @@ func gone(vault, name string) error {
 	return &finding{NotFound, name + " is not in " + vault + " any more"}
 }
 
+// patience is how long Azure has for a secret that is saved. It answers within
+// seconds, and the connection gives up if no answer begins within a minute. But
+// an answer that has begun can stall, and nothing else would end that: a copy
+// and an import do not give up on a secret that is on its way.
+const patience = 2 * time.Minute
+
 // set adds a version, and the secret if there is none with that name.
 func (c *Client) set(ctx context.Context, vault, name, value string, p Properties, tags map[string]*string) (Item, error) {
 	v, err := c.open(vault)
@@ -205,7 +211,8 @@ func (c *Client) set(ctx context.Context, vault, name, value string, p Propertie
 	if err := CheckItem(name, ""); err != nil {
 		return Item{}, err
 	}
-	change := once(ctx)
+	change, cancel := context.WithTimeout(once(ctx), patience)
+	defer cancel()
 	made, err := v.secrets.SetSecret(change, name, azsecrets.SetSecretParameters{
 		Value: &value, ContentType: &p.ContentType, Tags: tags,
 		SecretAttributes: &azsecrets.SecretAttributes{Enabled: &p.Enabled, Expires: p.Expires, NotBefore: p.NotBefore},
@@ -351,6 +358,8 @@ func unsure(ctx context.Context, err error) error {
 	message, network := "the change was sent, but no answer to it could be read", false
 	var answer *azcore.ResponseError
 	switch {
+	case ctx.Err() == context.DeadlineExceeded: // the end that set gives a change
+		message = "the change was sent, but the answer to it did not end in time"
 	case errors.Is(err, egress.ErrWebPage):
 		message, network = p.Message, true
 	case errors.As(err, &answer) && errorCode(err) == "":

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/IstvanCsVarga/strongroom/internal/egress"
@@ -764,6 +765,7 @@ type losing struct {
 	instead  func() *http.Response          // what comes back for a change, after Azure has made it
 	kept     bool                           // whether somebody who is not Azure takes the connection for a change
 	cut      bool                           // whether wire ends the answer to a change where it begins
+	stalls   bool                           // whether the answer to a change never ends after its headers
 	wrote    []string                       // the changes it was asked for
 }
 
@@ -789,8 +791,22 @@ func (l *losing) RoundTrip(r *http.Request) (*http.Response, error) {
 		_ = resp.Body.Close()
 		return l.instead(), nil
 	}
+	if err == nil && writes(r) && l.stalls {
+		resp.Body = stalled{r.Context()}
+	}
 	return resp, err
 }
+
+// stalled is the rest of an answer that never comes. As on a real connection,
+// reading it only ends when somebody gives up on the request.
+type stalled struct{ ctx context.Context }
+
+func (s stalled) Read([]byte) (int, error) {
+	<-s.ctx.Done()
+	return 0, s.ctx.Err()
+}
+
+func (stalled) Close() error { return nil }
 
 // answer is what something on the way can put in the place of Azure's.
 func answer(status int, kind, body string) func() *http.Response {
@@ -1076,5 +1092,53 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// An answer to a change can begin and never end: its headers come, and something
+// on the way holds the rest. A copy and an import do not give up on a change,
+// so they would wait for good. So a change has an end of its own, which a slow
+// Azure does not reach. After it nobody knows whether Azure has made the
+// change, and it is not sent again.
+func TestAChangeWhoseAnswerNeverEnds(t *testing.T) {
+	item := func(_ Item, err error) error { return err }
+	for name, change := range map[string]func(context.Context, *Client) error{
+		"CreateSecret": func(ctx context.Context, c *Client) error {
+			return item(c.CreateSecret(ctx, "myvault", "b", "hunter2", Properties{Enabled: true}))
+		},
+		"CopySecret": func(ctx context.Context, c *Client) error {
+			return item(c.CopySecret(ctx, "myvault", "a", "myvault", "b"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				v := vault("myvault")
+				v.Secrets = []*fakeazure.Object{secret("a")}
+				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }, stalls: true}
+				client := New(&fakeCredential{}, egress.New(az))
+				ctx, giveUp := context.WithCancel(t.Context())
+				defer giveUp()
+				start, ended := time.Now(), make(chan error, 1)
+				go func() { ended <- change(ctx, client) }()
+				select {
+				case err := <-ended:
+					if p := Explain(err); p == nil || p.Reason != Unsure || p.Intercepted || !strings.Contains(p.Message, "in time") || strings.Contains(err.Error(), "hunter2") {
+						t.Errorf("got %+v, want that nobody knows", p)
+					}
+					// The connection waits that long for an answer to begin.
+					if took := time.Since(start); took <= egress.Transport().ResponseHeaderTimeout {
+						t.Errorf("it ended after %v, which a slow Azure can take", took)
+					}
+				case <-time.After(24 * time.Hour):
+					t.Error("the change has not ended after a day")
+					giveUp()
+					<-ended
+				}
+				// Azure has made it all the same.
+				if len(az.wrote) != 1 || len(v.Secrets) != 2 {
+					t.Errorf("sent %v, and the vault has %d secrets", az.wrote, len(v.Secrets))
+				}
+			})
+		})
 	}
 }
