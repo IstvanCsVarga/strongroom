@@ -37,6 +37,7 @@ export function DeletedDialog({ vault, back, close }: Props) {
   const [going, setGoing] = useState<Row | null>(null); // the one that is being purged
   const [purged, setPurged] = useState<Row[]>([]);
   const [trouble, setTrouble] = useState<{ problem: Problem; change: "recover" | "purge"; kind: Listed } | null>(null);
+  const tried = useRef(false); // whether a bring-back has failed here, which may have got through all the same
   const asking = useRef<AbortController>(null);
   useEffect(() => () => asking.current?.abort(), []);
   const busy = !!coming || !!going;
@@ -68,6 +69,7 @@ export function DeletedDialog({ vault, back, close }: Props) {
       (e) => {
         if (stop.signal.aborted) return;
         setComing(null);
+        tried.current = true;
         setTrouble({ problem: problem(e), change: "recover", kind: row.kind });
       },
     );
@@ -94,7 +96,7 @@ export function DeletedDialog({ vault, back, close }: Props) {
   };
   const cancel = () => {
     if (going) return; // the purge may have left for Azure, and what comes of it shows here
-    if (coming || trouble?.change === "recover") back(); // it may be too late, or the last try may have got through
+    if (coming || tried.current) back(); // it may be too late, or an earlier try may have got through
     close();
   };
   return (

@@ -166,6 +166,22 @@ test("closing the deleted secrets gives up, and looks at what has come of it", a
   expect(go.Items.mock.calls.length).toBeGreaterThan(reads);
 });
 
+// What is done afterwards says nothing about the bring-back before it, which may have got through.
+test("closing looks at the vault after a bring-back that may have worked, whatever came after it", async () => {
+  const user = await open("payments-prod");
+  await bin(user);
+  go.RecoverSecret.mockRejectedValueOnce(trouble(Reason.Unsure));
+  await user.click(box().getByRole("button", { name: "Bring old-login back" }));
+  expect((await box().findByRole("alert")).textContent).toMatch(/The secret may be back/);
+  await user.click(box().getByRole("button", { name: "Purge older-login" }));
+  await waitFor(() => expect(box().getByRole("status").textContent).toBe("older-login was purged. Its name is free again."));
+  expect(box().queryByRole("alert")).toBeNull();
+  const reads = go.Items.mock.calls.length;
+  await user.click(box().getByRole("button", { name: "Close" }));
+  await closed();
+  expect(go.Items.mock.calls.length).toBeGreaterThan(reads);
+});
+
 test("a purged secret leaves the deleted ones, and the window says that its name is free", async () => {
   const user = await open("payments-prod");
   await bin(user);
