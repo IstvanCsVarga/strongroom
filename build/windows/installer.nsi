@@ -195,7 +195,15 @@ Section Uninstall
   Delete "$INSTDIR\THIRD-PARTY-NOTICES.txt"
   Delete "$INSTDIR\uninstall.exe"
   RMDir $INSTDIR
-  Delete "$SMPROGRAMS\Strongroom.lnk"
+  ; Windows reads a new link now and then, and Delete gives up without a word
+  ; on a file that somebody has open.
+  ${For} $0 1 20
+    Delete "$SMPROGRAMS\Strongroom.lnk"
+    ${IfNot} ${FileExists} "$SMPROGRAMS\Strongroom.lnk"
+      ${Break}
+    ${EndIf}
+    Sleep 500
+  ${Next}
 
   ; The tokens, next to those of other programs.
   Delete "$LOCALAPPDATA\.IdentityService\strongroom"
