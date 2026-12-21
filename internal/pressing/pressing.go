@@ -45,7 +45,13 @@ func Return() error {
 // anything in it. It returns what the dialog says and, in the last line, the
 // file, or on Windows only its name.
 func Save(yes bool) (string, error) {
-	return wait("dialog for saving", func() (string, bool) { return save(yes) })
+	said, err := wait("dialog for saving", func() (string, bool) { return save(yes) })
+	if err != nil {
+		if saw := sawInstead(); saw != "" {
+			err = fmt.Errorf("%w: %s", err, saw)
+		}
+	}
+	return said, err
 }
 
 // Key presses a key of the keyboard, but only if the app's window would get it:
