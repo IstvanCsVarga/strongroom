@@ -154,6 +154,10 @@ func (s *Service) SaveSecret(ctx context.Context, vault, name, value string, fro
 	if err != nil {
 		return nil, s.fail(c, err)
 	}
+	// The window shows it before a list has had it.
+	c.mu.Lock()
+	c.learn(strings.ToLower(vault), i)
+	c.mu.Unlock()
 	return &i, nil
 }
 

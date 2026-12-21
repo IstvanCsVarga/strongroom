@@ -570,8 +570,9 @@ func (s *Service) toClipboard(c *connection, this int64, text string, secret boo
 
 // CopyAddress puts the address of an item on the clipboard, or that of one of
 // its versions if version is not empty. As a reference it is what the settings
-// of an App Service take in place of a secret's value. An address is no secret:
-// it stays on the clipboard, and no vault is asked for it.
+// of an App Service take in place of a secret's value. An address is no secret,
+// so no timer clears it, and no vault is asked for it: the item is one that a
+// list of the vault has had, or that was made here.
 func (s *Service) CopyAddress(ctx context.Context, vault string, kind azure.Kind, name, version string, reference bool) error {
 	c, err := s.with(ctx, vault)
 	if err != nil {
@@ -583,6 +584,9 @@ func (s *Service) CopyAddress(ctx context.Context, vault string, kind azure.Kind
 	}
 	if err == nil && reference && kind != azure.Secret {
 		err = errors.New("only a secret has a reference for an App Service")
+	}
+	if err == nil && !c.knows(vault, kind, name) {
+		err = fmt.Errorf("%s has no %s with the name %s, as far as its lists have said", vault, kind, name)
 	}
 	if err != nil {
 		return s.fail(c, err)
