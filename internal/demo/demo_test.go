@@ -324,3 +324,46 @@ func TestFoldingInTheDemo(t *testing.T) {
 		t.Errorf("%d subscriptions have more than one vault, and %d are folded away: %v", several, len(folded), in)
 	}
 }
+
+// "A deleted secret has the name that I need." Whoever tries the demo can purge
+// one where a vault lets them, and sees why not where it has purge protection,
+// as production has, and where they may not change anything.
+func TestAPurgeInTheDemo(t *testing.T) {
+	settings, err := store.Open(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := demo.Azure()
+	made.Delay = 0
+	var asked []app.Question
+	s := app.New(app.Options{Auth: &demo.Auth{}, HTTP: egress.New(made), Store: settings, Demo: true, Confirm: func(q app.Question) bool {
+		asked = append(asked, q)
+		return true
+	}})
+	if state := s.Start(t.Context()); !state.SignedIn {
+		t.Fatalf("not signed in: %+v", state)
+	}
+	const name = "fraud-api-token-test"
+	for vault, protected := range map[string]bool{"payments-prod": true, "payments-stg": false, "payments-dev": false} {
+		deleted, err := s.DeletedSecrets(t.Context(), vault)
+		if err != nil || len(deleted) != 2 || deleted[0].Protected != protected || deleted[1].Protected != protected {
+			t.Errorf("%s: got %+v, %v", vault, deleted, err)
+		}
+	}
+	if ok, err := s.PurgeSecret(t.Context(), "payments-prod", name); ok || err == nil || !strings.Contains(err.Error(), "purge protection") || len(asked) != 0 {
+		t.Errorf("with purge protection: got %v, %v after %+v", ok, err, asked)
+	}
+	if ok, err := s.PurgeSecret(t.Context(), "payments-stg", name); ok || err == nil || !strings.Contains(err.Error(), "not authorized") || len(asked) != 1 {
+		t.Errorf("without the right: got %v, %v after %+v", ok, err, asked)
+	}
+	if ok, err := s.PurgeSecret(t.Context(), "payments-dev", name); !ok || err != nil || len(asked) != 2 || asked[1].Title != "Purge "+name+"?" {
+		t.Errorf("got %v, %v after %+v", ok, err, asked)
+	}
+	if deleted, err := s.DeletedSecrets(t.Context(), "payments-dev"); err != nil || len(deleted) != 1 || deleted[0].Name == name {
+		t.Errorf("got %+v, %v", deleted, err)
+	}
+	// Its name is free at once.
+	if _, err := s.SaveSecret(t.Context(), "payments-dev", name, "x", nil, azure.Properties{Enabled: true}); err != nil {
+		t.Errorf("its name is not free: %v", err)
+	}
+}

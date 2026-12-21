@@ -80,7 +80,8 @@ func Azure() *fakeazure.Azure {
 	}
 
 	a := fakeazure.New(
-		vault("payments-prod", production, "rg-payments-prod", payments),
+		// Production keeps what is deleted until its day.
+		vault("payments-prod", production, "rg-payments-prod", func(v *fakeazure.Vault) { payments(v); v.Protected = true }),
 		vault("web-prod", production, "rg-web-prod", web),
 		vault("identity-prod", production, "rg-identity-prod", web),
 		vault("data-platform-prod", production, "rg-data-prod", large),
