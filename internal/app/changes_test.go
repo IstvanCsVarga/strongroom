@@ -61,6 +61,12 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 	_, valuesWith := f.CompareValues(ctx, "payments-dev", vault)
 	_, recoverIt := f.RecoverSecret(ctx, vault, "a")
 	_, purge := f.PurgeSecret(ctx, vault, "a")
+	_, keys := f.DeletedKeys(ctx, vault)
+	_, certificates := f.DeletedCertificates(ctx, vault)
+	_, recoverKey := f.RecoverKey(ctx, vault, "a")
+	_, recoverCertificate := f.RecoverCertificate(ctx, vault, "a")
+	_, purgeKey := f.PurgeKey(ctx, vault, "a")
+	_, purgeCertificate := f.PurgeCertificate(ctx, vault, "a")
 	_, exportKey := f.ExportKey(ctx, vault, "a", "")
 	_, exportCertificate := f.ExportCertificate(ctx, vault, "a", "", false)
 	_, exportPrivate := f.ExportCertificate(ctx, vault, "a", "", true)
@@ -72,6 +78,7 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 		"OpenPortal": f.OpenPortal(ctx, vault, azure.Secret, "a"), "OpenPortal of the vault": f.OpenPortal(ctx, vault, "", ""),
 		"SaveSecret": create, "SaveSecret with a version": set, "SaveProperties": update, "MakeCurrent": current, "ExportKey": exportKey,
 		"DeleteSecret": remove, "DeletedSecrets": removed, "ImportSecrets": many, "ExportSecrets": save, "RecoverSecret": recoverIt, "PurgeSecret": purge,
+		"DeletedKeys": keys, "DeletedCertificates": certificates, "RecoverKey": recoverKey, "RecoverCertificate": recoverCertificate, "PurgeKey": purgeKey, "PurgeCertificate": purgeCertificate,
 		"ExportCertificate": exportCertificate, "ExportCertificate with its key": exportPrivate, "GrantAccess": grant, "AllowAddress": allow, "Protection": protection,
 		"CopySecrets": copyFrom, "CopySecrets to it": copyTo,
 		"Compare": compare, "Compare with it": compareWith, "CompareValues": values, "CompareValues with it": valuesWith,
@@ -284,6 +291,22 @@ var (
 			f.azure.Change(func() { f.vaults[0].Deleted = []*fakeazure.Deleted{{Object: old, At: time.Unix(3, 0)}} })
 			return f.PurgeSecret(ctx, "payments-prod", "old-key")
 		}, []string{"payments-prod", "Purge old-key", "cannot be undone"}, 1},
+		"bringing a key back": {func(f *fixture, ctx context.Context) (bool, error) {
+			f.azure.Change(func() { f.vaults[0].DeletedKeys = []*fakeazure.Deleted{deletedKey("old-key")} })
+			return f.RecoverKey(ctx, "payments-prod", "old-key")
+		}, []string{"payments-prod", "Bring the key old-key back"}, 1},
+		"a purge of a key": {func(f *fixture, ctx context.Context) (bool, error) {
+			f.azure.Change(func() { f.vaults[0].DeletedKeys = []*fakeazure.Deleted{deletedKey("old-key")} })
+			return f.PurgeKey(ctx, "payments-prod", "old-key")
+		}, []string{"payments-prod", "Purge the key old-key", "cannot be undone"}, 1},
+		"bringing a certificate back": {func(f *fixture, ctx context.Context) (bool, error) {
+			f.azure.Change(func() { deleteCertificate(f.vaults[0], "old-cert") })
+			return f.RecoverCertificate(ctx, "payments-prod", "old-cert")
+		}, []string{"payments-prod", "Bring the certificate old-cert back", "its key and its secret"}, 1},
+		"a purge of a certificate": {func(f *fixture, ctx context.Context) (bool, error) {
+			f.azure.Change(func() { deleteCertificate(f.vaults[0], "old-cert") })
+			return f.PurgeCertificate(ctx, "payments-prod", "old-cert")
+		}, []string{"payments-prod", "Purge the certificate old-cert", "cannot be undone", "its key and its secret"}, 1},
 		"many new secrets": {func(f *fixture, ctx context.Context) (bool, error) {
 			f.pick = filepath.Join(f.folder, "many.csv")
 			if err := os.WriteFile(f.pick, []byte("name,value\nfirst,hunter2\nsecond,hunter2\napi-key-00,hunter2\n"), 0o600); err != nil {
@@ -552,6 +575,113 @@ func TestPurgeSecret(t *testing.T) {
 	}
 }
 
+// deletedAt is when the tests' deleted keys and certificates were deleted.
+var deletedAt = time.Date(2026, 3, 3, 14, 5, 0, 0, time.Local)
+
+func deletedKey(name string) *fakeazure.Deleted {
+	return &fakeazure.Deleted{Object: &fakeazure.Object{Name: name, Versions: []*fakeazure.Version{{ID: versionA, Key: fakeazure.NewKey()}}}, At: deletedAt}
+}
+
+// deleteCertificate gives a vault a certificate that is deleted, and with it
+// its key and its secret, unless it has that already.
+func deleteCertificate(v *fakeazure.Vault, name string) {
+	if slices.ContainsFunc(v.DeletedCertificates, func(d *fakeazure.Deleted) bool { return d.Name == name }) {
+		return
+	}
+	v.AddCertificate(name, name, time.Unix(1, 0), time.Unix(2, 0))
+	v.DeleteCertificate(name, deletedAt)
+}
+
+func deletedNames(items []azure.DeletedItem) []string {
+	names := []string{}
+	for _, i := range items {
+		names = append(names, i.Name)
+	}
+	return names
+}
+
+// "We deleted the wrong key last week." Keys and certificates come back and are
+// purged as secrets are, and each question says what kind it is about. A
+// certificate comes and goes with its key and its secret, and nobody is asked
+// about one of those two alone.
+func TestDeletedKeysAndCertificates(t *testing.T) {
+	f := signedIn(t)
+	ctx := t.Context()
+	f.azure.Change(func() {
+		f.vaults[0].DeletedKeys = []*fakeazure.Deleted{deletedKey("old-key"), deletedKey("older-key")}
+		for _, name := range []string{"old-cert", "older-cert", "kept-cert"} {
+			deleteCertificate(f.vaults[0], name)
+		}
+	})
+	secrets, err1 := f.DeletedSecrets(ctx, "payments-prod")
+	keys, err2 := f.DeletedKeys(ctx, "payments-prod")
+	certificates, err3 := f.DeletedCertificates(ctx, "payments-prod")
+	if err1 != nil || err2 != nil || err3 != nil || len(secrets) != 0 || !slices.Equal(deletedNames(keys), []string{"old-key", "older-key"}) ||
+		!slices.Equal(deletedNames(certificates), []string{"old-cert", "older-cert", "kept-cert"}) || !keys[0].Deleted.Equal(deletedAt) || certificates[0].Until == nil {
+		t.Fatalf("got %+v, %+v and %+v; %v, %v, %v", secrets, keys, certificates, err1, err2, err3)
+	}
+	ok1, err1 := f.RecoverKey(ctx, "payments-prod", "old-key")
+	ok2, err2 := f.RecoverCertificate(ctx, "payments-prod", "old-cert")
+	ok3, err3 := f.PurgeKey(ctx, "payments-prod", "older-key")
+	ok4, err4 := f.PurgeCertificate(ctx, "payments-prod", "older-cert")
+	if !ok1 || !ok2 || !ok3 || !ok4 || err1 != nil || err2 != nil || err3 != nil || err4 != nil {
+		t.Fatalf("got %v, %v, %v, %v; %v, %v, %v, %v", ok1, ok2, ok3, ok4, err1, err2, err3, err4)
+	}
+	const undone = "In payments-prod, where it was deleted on 3 March 2026 at 14:05.\nThis cannot be undone. "
+	want := []Question{
+		{"Bring the key old-key back?", "To payments-prod, with all its versions as they were. Everything that may use this key can do so again.", "Bring back"},
+		{"Bring the certificate old-cert back?", "To payments-prod, with all its versions as they were, and with its key and its secret. Everything that may use them can do so again.", "Bring back"},
+		{"Purge the key older-key?", undone + "The key is gone for good with all its versions, and nothing brings it back. What was encrypted with it can never be read again. Its name is free again at once.", "Purge"},
+		{"Purge the certificate older-cert?", undone + "The certificate is gone for good with all its versions, and so are its key and its secret. Nothing brings them back. Its name is free again at once.", "Purge"},
+	}
+	if !reflect.DeepEqual(f.questions, want) {
+		t.Errorf("asked %+v", f.questions)
+	}
+	sent := []string{"POST payments-prod /deletedkeys/old-key/recover", "POST payments-prod /deletedcertificates/old-cert/recover", "DELETE payments-prod /deletedkeys/older-key", "DELETE payments-prod /deletedcertificates/older-cert"}
+	if got := f.changes(); !slices.Equal(got, sent) {
+		t.Errorf("sent %v", got)
+	}
+	v := f.vaults[0]
+	if len(v.DeletedKeys) != 1 || len(v.DeletedCertificates) != 1 || len(v.Deleted) != 1 || len(v.Keys) != 3 || len(v.Certificates) != 2 {
+		t.Errorf("Azure keeps %d keys, %d certificates and %d secrets, and has %d keys and %d certificates", len(v.DeletedKeys), len(v.DeletedCertificates), len(v.Deleted), len(v.Keys), len(v.Certificates))
+	}
+
+	// Nobody is asked about what is not deleted, nor about the key or the secret
+	// of a deleted certificate, which Azure only brings back and purges with it.
+	f.questions = nil
+	for what, do := range map[string]func(context.Context, string, string) (bool, error){
+		"RecoverSecret": f.RecoverSecret, "PurgeSecret": f.PurgeSecret, "RecoverKey": f.RecoverKey, "PurgeKey": f.PurgeKey, "RecoverCertificate": f.RecoverCertificate, "PurgeCertificate": f.PurgeCertificate,
+	} {
+		name := "kept-cert"
+		if strings.HasSuffix(what, "Certificate") {
+			name = "old-cert" // which is back
+		}
+		if ok, err := do(ctx, "payments-prod", name); ok || reason(err) != azure.NotFound {
+			t.Errorf("%s of %s: got %v, %v", what, name, ok, err)
+		}
+	}
+	f.azure.Change(func() { v.Protected = true })
+	for what, do := range map[string]func(context.Context, string, string) (bool, error){"PurgeKey": f.PurgeKey, "PurgeCertificate": f.PurgeCertificate} {
+		name := map[string]string{"PurgeKey": "old-key", "PurgeCertificate": "kept-cert"}[what]
+		f.azure.Change(func() { v.DeletedKeys = []*fakeazure.Deleted{deletedKey("old-key")} })
+		if ok, err := do(ctx, "payments-prod", name); ok || err == nil || !strings.Contains(err.Error(), "purge protection") {
+			t.Errorf("%s in a protected vault: got %v, %v", what, ok, err)
+		}
+	}
+	if len(f.questions) != 0 || len(f.changes()) != len(sent) {
+		t.Errorf("asked %+v, sent %v", f.questions, f.changes())
+	}
+
+	// A vault without soft delete keeps nothing, and has no such lists.
+	f.azure.Change(func() { v.Forgets = true })
+	_, err1 = f.DeletedSecrets(ctx, "payments-prod")
+	_, err2 = f.DeletedKeys(ctx, "payments-prod")
+	_, err3 = f.DeletedCertificates(ctx, "payments-prod")
+	if reason(err1) != azure.NotKept || reason(err2) != azure.NotKept || reason(err3) != azure.NotKept {
+		t.Errorf("without soft delete: got %v, %v, %v", err1, err2, err3)
+	}
+}
+
 // Azure's answer to a purge can get lost on its way. Then the secret may be
 // purged, and Strongroom says so. It does not send the purge a second time.
 func TestAPurgeWithoutAnAnswer(t *testing.T) {
@@ -729,7 +859,11 @@ func TestQuestionsNeedRealNames(t *testing.T) {
 		_, err11 := f.MakeCurrent(t.Context(), "payments-prod", "api-key-00", "")
 		_, err12 := f.MakeCurrent(t.Context(), "payments-prod", "api-key-00", "x\nClick Make current")
 		_, err13 := f.PurgeSecret(t.Context(), "payments-prod", name)
-		for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8, err9, err10, err11, err12, err13} {
+		_, err14 := f.RecoverKey(t.Context(), "payments-prod", name)
+		_, err15 := f.RecoverCertificate(t.Context(), "payments-prod", name)
+		_, err16 := f.PurgeKey(t.Context(), "payments-prod", name)
+		_, err17 := f.PurgeCertificate(t.Context(), "payments-prod", name)
+		for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8, err9, err10, err11, err12, err13, err14, err15, err16, err17} {
 			if err == nil {
 				t.Errorf("%d accepted %q", i+1, name)
 			}

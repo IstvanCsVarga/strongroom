@@ -270,28 +270,75 @@ func (s *Service) DeleteSecret(ctx context.Context, vault, name string) (bool, e
 
 // DeletedSecrets lists the secrets that can be brought back.
 func (s *Service) DeletedSecrets(ctx context.Context, vault string) ([]azure.DeletedItem, error) {
+	return s.deleted(ctx, vault, azure.Secret)
+}
+
+// DeletedKeys lists the keys that can be brought back. Those of certificates
+// are not among them: they come back with the certificate.
+func (s *Service) DeletedKeys(ctx context.Context, vault string) ([]azure.DeletedItem, error) {
+	return s.deleted(ctx, vault, azure.Key)
+}
+
+// DeletedCertificates lists the certificates that can be brought back.
+func (s *Service) DeletedCertificates(ctx context.Context, vault string) ([]azure.DeletedItem, error) {
+	return s.deleted(ctx, vault, azure.Certificate)
+}
+
+func (s *Service) deleted(ctx context.Context, vault string, kind azure.Kind) ([]azure.DeletedItem, error) {
 	c, err := s.with(ctx, vault)
 	if err != nil {
 		return nil, err
 	}
-	deleted, err := c.azure.DeletedItems(ctx, vault, azure.Secret)
+	deleted, err := c.azure.DeletedItems(ctx, vault, kind)
 	return deleted, s.fail(c, err)
 }
 
 // RecoverSecret brings a deleted secret back, if the user says yes.
 func (s *Service) RecoverSecret(ctx context.Context, vault, name string) (bool, error) {
+	return s.recoverDeleted(ctx, vault, azure.Secret, name)
+}
+
+// RecoverKey brings a deleted key back, if the user says yes.
+func (s *Service) RecoverKey(ctx context.Context, vault, name string) (bool, error) {
+	return s.recoverDeleted(ctx, vault, azure.Key, name)
+}
+
+// RecoverCertificate brings a deleted certificate back with its key and its
+// secret, if the user says yes.
+func (s *Service) RecoverCertificate(ctx context.Context, vault, name string) (bool, error) {
+	return s.recoverDeleted(ctx, vault, azure.Certificate, name)
+}
+
+// called is how a question names something deleted. A secret goes by its name
+// alone, as it did when Strongroom knew no other kind.
+func called(kind azure.Kind, name string) string {
+	if kind == azure.Secret {
+		return name
+	}
+	return "the " + string(kind) + " " + name
+}
+
+func (s *Service) recoverDeleted(ctx context.Context, vault string, kind azure.Kind, name string) (bool, error) {
 	c, err := s.with(ctx, vault)
 	if err != nil {
 		return false, err
 	}
-	if _, err := c.azure.Deleted(ctx, vault, azure.Secret, name); err != nil {
+	if _, err := c.azure.Deleted(ctx, vault, kind, name); err != nil {
 		return false, s.fail(c, err)
 	}
-	q := Question{"Bring " + name + " back?", "To " + vault + ", with all its versions as they were. Everything that may read this secret can do so again.", "Bring back"}
+	q := Question{"Bring " + called(kind, name) + " back?", "To " + vault + ", with all its versions as they were", "Bring back"}
+	switch kind {
+	case azure.Secret:
+		q.Text += ". Everything that may read this secret can do so again."
+	case azure.Key:
+		q.Text += ". Everything that may use this key can do so again."
+	case azure.Certificate:
+		q.Text += ", and with its key and its secret. Everything that may use them can do so again."
+	}
 	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {
 		return false, s.fail(c, err)
 	}
-	if err := c.azure.Recover(ctx, vault, azure.Secret, name); err != nil {
+	if err := c.azure.Recover(ctx, vault, kind, name); err != nil {
 		return false, s.fail(c, err)
 	}
 	return true, nil
@@ -300,23 +347,47 @@ func (s *Service) RecoverSecret(ctx context.Context, vault, name string) (bool, 
 // PurgeSecret removes a deleted secret for good, if the user says yes and the
 // vault lets anybody do that. Nothing brings it back.
 func (s *Service) PurgeSecret(ctx context.Context, vault, name string) (bool, error) {
+	return s.purge(ctx, vault, azure.Secret, name)
+}
+
+// PurgeKey removes a deleted key for good in the same way.
+func (s *Service) PurgeKey(ctx context.Context, vault, name string) (bool, error) {
+	return s.purge(ctx, vault, azure.Key, name)
+}
+
+// PurgeCertificate removes a deleted certificate for good in the same way, and
+// with it its key and its secret.
+func (s *Service) PurgeCertificate(ctx context.Context, vault, name string) (bool, error) {
+	return s.purge(ctx, vault, azure.Certificate, name)
+}
+
+func (s *Service) purge(ctx context.Context, vault string, kind azure.Kind, name string) (bool, error) {
 	c, err := s.with(ctx, vault)
 	if err != nil {
 		return false, err
 	}
-	seen, err := c.azure.Purgeable(ctx, vault, azure.Secret, name)
+	seen, err := c.azure.Purgeable(ctx, vault, kind, name)
 	if err != nil {
 		return false, s.fail(c, err)
 	}
 	q := Question{
-		Title:  "Purge " + name + "?",
-		Text:   "In " + vault + ", where it was deleted on " + seen.Deleted.Local().Format(moment) + ".\nThis cannot be undone. The secret is gone for good with all its versions, and nothing brings it back. Its name is free again at once.",
+		Title:  "Purge " + called(kind, name) + "?",
+		Text:   "In " + vault + ", where it was deleted on " + seen.Deleted.Local().Format(moment) + ".\nThis cannot be undone. ",
 		Action: "Purge",
 	}
+	switch kind {
+	case azure.Secret:
+		q.Text += "The secret is gone for good with all its versions, and nothing brings it back."
+	case azure.Key:
+		q.Text += "The key is gone for good with all its versions, and nothing brings it back. What was encrypted with it can never be read again."
+	case azure.Certificate:
+		q.Text += "The certificate is gone for good with all its versions, and so are its key and its secret. Nothing brings them back."
+	}
+	q.Text += " Its name is free again at once."
 	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {
 		return false, s.fail(c, err)
 	}
-	if err := c.azure.Purge(ctx, vault, azure.Secret, name, seen); err != nil {
+	if err := c.azure.Purge(ctx, vault, kind, name, seen); err != nil {
 		return false, s.fail(c, err)
 	}
 	return true, nil
