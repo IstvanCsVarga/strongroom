@@ -966,7 +966,8 @@ button.quiet:hover {
 .details .whole {
   margin-top: 8px;
 }
-.details .delete {
+.details .delete,
+.deleted .purge {
   color: var(--danger);
 }
 .details .address {
@@ -1381,7 +1382,7 @@ dialog:has(.comparison) {
 .deleted small {
   color: var(--muted);
 }
-.deleted button {
+.deleted .buttons {
   flex: none;
 }
 .protection {

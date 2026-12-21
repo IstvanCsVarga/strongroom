@@ -135,6 +135,7 @@ const company: Service = {
     contents[vault] = [...contents[vault], item(Kind.Secret, name)];
     return true;
   },
+  PurgeSecret: async () => true,
   ImportSecrets: async (vault) => {
     const created = ["smtp-login", "smtp-password"];
     contents[vault] = [...contents[vault], ...created.map((name) => item(Kind.Secret, name))];

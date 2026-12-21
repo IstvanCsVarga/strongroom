@@ -11,7 +11,7 @@ type Help = { title: string; text: string; action?: Action };
 export const roleFor = (kind: Kind) => (kind === Kind.Key || kind === Kind.Certificate ? "Key Vault Reader" : "Key Vault Secrets User, or Key Vault Reader if you only need the names");
 
 /** Change is what was to happen to a secret. */
-type Change = "save" | "import" | "copy" | "delete" | "recover" | "restore";
+type Change = "save" | "import" | "copy" | "delete" | "recover" | "purge" | "restore";
 
 /** help says what a problem means, also for a change, and what the user can do about it. */
 export function help(p: Problem, vault: string, app: App, change?: Change, role = roleFor(Kind.Secret)): Help {
@@ -25,7 +25,7 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
         };
       if (change)
         return {
-          title: "You may not change secrets here",
+          title: change === "purge" ? "You may not purge here" : "You may not change secrets here",
           text: "The vault uses Azure roles, and none of yours allows this. Ask someone who manages it for the role Key Vault Secrets Officer.",
         };
       return {
@@ -40,8 +40,8 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
         };
       if (change)
         return {
-          title: "You may not change secrets here",
-          text: `The vault uses access policies, and they do not allow you this. Ask someone who manages it for the ${{ save: "permission Set", import: "permission Set", delete: "permission Delete", recover: "permission Recover", restore: "permissions Get and Set" }[change]}.`,
+          title: change === "purge" ? "You may not purge here" : "You may not change secrets here",
+          text: `The vault uses access policies, and they do not allow you this. Ask someone who manages it for the ${{ save: "permission Set", import: "permission Set", delete: "permission Delete", recover: "permission Recover", purge: "permission Purge", restore: "permissions Get and Set" }[change]}.`,
         };
       return {
         title: "You don't have access to this",
@@ -80,6 +80,7 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
                 copy: `The secret may have been created in ${vault || "the other vault"}. To make sure and to go on, copy once more: what is there by then stays as it is.`,
                 delete: "The secret may be gone. If it is still in the list in a minute, try again.",
                 recover: "The secret may be back. Close this to see what the vault has now, or try again.",
+                purge: "The secret may be purged. If it is still in the list in a minute, try again.",
                 restore: "A copy of this version may be the current one by now. Look at the versions before you try again.",
               }[change]
             : "Azure may have made the change, or a part of it. You can safely try again."),
@@ -99,7 +100,12 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
     case Reason.NotFound:
       return {
         title: "It is not there any more",
-        text: change === "recover" ? "Somebody may have brought it back. Close this to see what the vault has now." : "Somebody may have deleted it. Refresh the vault to see what is left.",
+        text:
+          change === "recover"
+            ? "Somebody may have brought it back. Close this to see what the vault has now."
+            : change === "purge"
+              ? "Somebody may have purged it or brought it back. The list shows what Azure still keeps."
+              : "Somebody may have deleted it. Refresh the vault to see what is left.",
       };
     case Reason.Exists:
       return {
