@@ -18,10 +18,11 @@ type Listed = (typeof kinds)[number];
 const recover = { [Kind.Secret]: service.RecoverSecret, [Kind.Key]: service.RecoverKey, [Kind.Certificate]: service.RecoverCertificate };
 const remove = { [Kind.Secret]: service.PurgeSecret, [Kind.Key]: service.PurgeKey, [Kind.Certificate]: service.PurgeCertificate };
 
-type Row = { kind: Listed; name: string };
+type Row = { kind: Listed; name: string; deleted: string };
 /** called is how the window names a row. A secret goes by its name alone. */
-const called = ({ kind, name }: Row, the = "the") => (kind === Kind.Secret ? name : `${the} ${kind} ${name}`);
-const same = (a: Row, b: Row) => a.kind === b.kind && a.name === b.name;
+const called = ({ kind, name }: Pick<Row, "kind" | "name">, the = "the") => (kind === Kind.Secret ? name : `${the} ${kind} ${name}`);
+/** same tells a row by the time when it was deleted as well: another one can get its name, and be deleted later. */
+const same = (a: Row, b: Row) => a.kind === b.kind && a.name === b.name && a.deleted === b.deleted;
 
 /** DeletedDialog lists what is deleted and Azure still keeps, brings it back and purges it. */
 export function DeletedDialog({ vault, back, close }: Props) {
@@ -130,11 +131,11 @@ export function DeletedDialog({ vault, back, close }: Props) {
               </small>
             </div>
             <span className="buttons">
-              <button aria-label={`Bring ${called({ kind, name })} back`} aria-disabled={busy} onClick={() => bring({ kind, name })}>
+              <button aria-label={`Bring ${called({ kind, name })} back`} aria-disabled={busy} onClick={() => bring({ kind, name, deleted: at })}>
                 Bring back
               </button>
               {!guarded && (
-                <button className="purge" aria-label={`Purge ${called({ kind, name })}`} aria-disabled={busy} onClick={() => purge({ kind, name })}>
+                <button className="purge" aria-label={`Purge ${called({ kind, name })}`} aria-disabled={busy} onClick={() => purge({ kind, name, deleted: at })}>
                   Purge
                 </button>
               )}

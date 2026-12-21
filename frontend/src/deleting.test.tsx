@@ -204,6 +204,29 @@ test("a purged secret leaves the deleted ones, and the window says that its name
   expect(go.Items.mock.calls.length).toBe(reads);
 });
 
+// A purged thing is told by its kind, its name and the time when it was deleted, as Go tells it.
+test("a purged secret stays out of the list, and another one of its name that is deleted later shows", async () => {
+  const user = await open("payments-prod");
+  const first = { name: "old-login", deleted: days(-3), until: days(87), protected: false };
+  const other = { name: "older-login", deleted: days(-80), until: null, protected: false };
+  go.DeletedSecrets.mockResolvedValue([first, other]);
+  await bin(user);
+  await user.click(box().getByRole("button", { name: "Purge old-login" }));
+  await waitFor(() => expect(box().getAllByRole("listitem")).toHaveLength(1));
+  // Azure's list can still have it for a moment. The list is read again after a purge that failed.
+  const lists = go.DeletedSecrets.mock.calls.length;
+  go.PurgeSecret.mockRejectedValueOnce(trouble(Reason.NoPolicy));
+  await user.click(box().getByRole("button", { name: "Purge older-login" }));
+  await waitFor(() => expect(go.DeletedSecrets.mock.calls.length).toBe(lists + 1));
+  await later(10);
+  expect(box().getAllByRole("listitem")).toHaveLength(1);
+  // Its name is free at once, so another secret can have it and be deleted meanwhile.
+  go.DeletedSecrets.mockResolvedValue([{ ...first, deleted: days(0), until: days(90) }, other]);
+  go.PurgeSecret.mockRejectedValueOnce(trouble(Reason.NoPolicy));
+  await user.click(box().getByRole("button", { name: "Purge older-login" }));
+  await waitFor(() => expect(box().getAllByRole("listitem").map((li) => li.textContent)).toEqual([expect.stringMatching(/^old-loginSecretDeleted just now/), expect.stringMatching(/^older-login/)]));
+});
+
 // The row that had the keyboard is gone then. Without a mouse, people would be outside the dialog.
 test("after a purge by keyboard, the keyboard is at Close", async () => {
   const user = await open("payments-prod");
