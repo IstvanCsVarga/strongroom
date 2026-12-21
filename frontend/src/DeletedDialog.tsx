@@ -89,11 +89,12 @@ export function DeletedDialog({ vault, back, close }: Props) {
     );
   };
   const cancel = () => {
+    if (going) return; // the purge may have left for Azure, and what comes of it shows here
     if (coming || trouble?.change === "recover") back(); // it may be too late, or the last try may have got through
     close();
   };
   return (
-    <Dialog title={`Deleted items in ${vault}`} close={cancel}>
+    <Dialog title={`Deleted items in ${vault}`} close={cancel} stay={!!going}>
       {kept ? (
         <p>Azure keeps them for a while. Until they are gone for good, nothing else can have their names.</p>
       ) : (
@@ -147,7 +148,9 @@ export function DeletedDialog({ vault, back, close }: Props) {
               ? `Purging ${called(going)}, once you have said yes…`
               : !trouble && purged.length > 0 && `${called(purged.at(-1)!, "The")} was purged. Its name is free again.`}
         </p>
-        <button onClick={cancel}>Close</button>
+        <button aria-disabled={!!going} title={going ? "A purge is on its way. Its outcome shows here in a moment." : undefined} onClick={cancel}>
+          Close
+        </button>
       </div>
     </Dialog>
   );

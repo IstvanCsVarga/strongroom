@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { Kind, Reason } from "./api";
 import { cancelled, contents, days, go, item, trouble } from "./test/go";
@@ -224,14 +224,32 @@ test("a vault with purge protection offers no purge, and says why", async () => 
   expect(box().queryByRole("button", { name: /Purge/ })).toBeNull();
 });
 
-test("closing the deleted secrets gives up a purge, and says nothing about it", async () => {
+// The purge may have left for Azure by then. Whoever closes the dialog would never hear what came of it.
+test("a purge that is on its way keeps the deleted items open until its outcome shows", async () => {
   const user = await open("payments-prod");
   await bin(user);
-  go.PurgeSecret.mockImplementationOnce(() => new Promise(() => {}));
+  let answer!: (e: Error) => void;
+  go.PurgeSecret.mockImplementationOnce(() => new Promise((_, reject) => (answer = reject)));
   await user.click(box().getByRole("button", { name: "Purge old-login" }));
-  await user.click(box().getByRole("button", { name: "Close" }));
+  const close = box().getByRole("button", { name: "Close" });
+  expect(close.getAttribute("aria-disabled")).toBe("true");
+  expect(close.title).toBe("A purge is on its way. Its outcome shows here in a moment.");
+  await user.click(close);
+  const dialog = screen.getByRole<HTMLDialogElement>("dialog");
+  expect(fireEvent(dialog, new Event("cancel", { cancelable: true }))).toBe(false); // Escape
+  dialog.close(); // what some browsers do at the second Escape
+  fireEvent(dialog, new Event("close"));
+  expect(screen.getByRole<HTMLDialogElement>("dialog").open).toBe(true);
+  expect(cancelled).not.toContain("PurgeSecret");
+  await act(async () => answer(trouble(Reason.Unsure)));
+  expect(box().getByRole("alert").textContent).toMatch(/may be purged/);
+  // Now there is nothing to wait for.
+  expect(close.getAttribute("aria-disabled")).toBe("false");
+  expect(close.title).toBe("");
+  expect(fireEvent(dialog, new Event("cancel", { cancelable: true }))).toBe(true);
+  await user.click(close);
   await closed();
-  expect(cancelled).toContain("PurgeSecret");
+  expect(cancelled).not.toContain("PurgeSecret");
 });
 
 // everything gives the vault a deleted key and a deleted certificate as well.
