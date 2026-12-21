@@ -129,7 +129,8 @@ test("a deleted secret is brought back, and opened", async () => {
   await user.click(within(first).getByRole("button", { name: "Bring old-login back" }));
   await user.click(within(second).getByRole("button", { name: "Bring older-login back" })); // one at a time
   expect(go.RecoverSecret).toHaveBeenCalledExactlyOnceWith("payments-prod", "old-login");
-  expect(box().getByRole("status").textContent).toBe("Bringing old-login back…");
+  // The question is still open then, and the answer may be a no.
+  expect(box().getByRole("status").textContent).toBe("Bringing old-login back, once you have said yes…");
   await act(async () => answer());
   await closed();
   expect(await screen.findByRole("region", { name: "old-login" })).toBeTruthy();
@@ -176,7 +177,7 @@ test("a purged secret leaves the deleted ones, and the window says that its name
   await user.click(box().getByRole("button", { name: "Bring older-login back" }));
   expect(go.PurgeSecret).toHaveBeenCalledExactlyOnceWith("payments-prod", "old-login");
   expect(go.RecoverSecret).not.toHaveBeenCalled();
-  expect(box().getByRole("status").textContent).toBe("Purging old-login…");
+  expect(box().getByRole("status").textContent).toBe("Purging old-login, once you have said yes…");
   await act(async () => answer());
   expect(box().getByRole("status").textContent).toBe("old-login was purged. Its name is free again.");
   expect(box().getAllByRole("listitem").map((li) => within(li).getByRole("button", { name: /^Purge/ }).getAttribute("aria-label"))).toEqual(["Purge older-login"]);

@@ -139,8 +139,13 @@ export function DeletedDialog({ vault, back, close }: Props) {
         <p className="hint">{kinds.some((kind) => read[kind].busy) ? "Asking Azure…" : "There are none. One that was deleted just now can take a moment to show up."}</p>
       )}
       <div className="buttons">
+        {/* Go's question is open at first, and the answer to it may be a no. */}
         <p role="status">
-          {coming ? `Bringing ${called(coming)} back…` : going ? `Purging ${called(going)}…` : !trouble && purged.length > 0 && `${called(purged.at(-1)!, "The")} was purged. Its name is free again.`}
+          {coming
+            ? `Bringing ${called(coming)} back, once you have said yes…`
+            : going
+              ? `Purging ${called(going)}, once you have said yes…`
+              : !trouble && purged.length > 0 && `${called(purged.at(-1)!, "The")} was purged. Its name is free again.`}
         </p>
         <button onClick={cancel}>Close</button>
       </div>
