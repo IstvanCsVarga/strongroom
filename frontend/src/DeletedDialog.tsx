@@ -1,68 +1,90 @@
-import { useContext, useEffect, useRef, useState } from "react";
-import { problem, Reason, service, until, type Problem } from "./api";
+import { Fragment, useContext, useEffect, useRef, useState } from "react";
+import { Kind, problem, Reason, service, until, type Problem } from "./api";
 import { AppContext } from "./context";
 import { Dialog } from "./Dialog";
-import { away, date } from "./format";
+import { away, date, moment } from "./format";
 import { useLoad } from "./hooks";
-import { Trouble } from "./Trouble";
+import { capital, plural, roleFor, Trouble } from "./Trouble";
 
 type Props = {
   vault: string;
-  /** back gets the name of a secret that is back, or nothing if one may be. */
-  back: (name?: string) => void;
+  /** back gets what is back, or nothing if something may be. */
+  back: (kind?: Kind, name?: string) => void;
   close: () => void;
 };
 
-/** DeletedDialog lists the deleted secrets that Azure still keeps, brings them back and purges them. */
+const kinds = [Kind.Secret, Kind.Key, Kind.Certificate] as const;
+type Listed = (typeof kinds)[number];
+const recover = { [Kind.Secret]: service.RecoverSecret, [Kind.Key]: service.RecoverKey, [Kind.Certificate]: service.RecoverCertificate };
+const remove = { [Kind.Secret]: service.PurgeSecret, [Kind.Key]: service.PurgeKey, [Kind.Certificate]: service.PurgeCertificate };
+
+type Row = { kind: Listed; name: string };
+/** called is how the window names a row. A secret goes by its name alone. */
+const called = ({ kind, name }: Row, the = "the") => (kind === Kind.Secret ? name : `${the} ${kind} ${name}`);
+const same = (a: Row, b: Row) => a.kind === b.kind && a.name === b.name;
+
+/** DeletedDialog lists what is deleted and Azure still keeps, brings it back and purges it. */
 export function DeletedDialog({ vault, back, close }: Props) {
   const { session } = useContext(AppContext);
-  const deleted = useLoad("deleted", () => service.DeletedSecrets(vault), { again: `${session.connection}` });
-  const [coming, setComing] = useState(""); // the one that is on its way
-  const [going, setGoing] = useState(""); // the one that is being purged
-  const [purged, setPurged] = useState<string[]>([]);
-  const [trouble, setTrouble] = useState<{ problem: Problem; change: "recover" | "purge" } | null>(null);
-  const busy = !!coming || !!going;
-  const left = deleted.value?.filter((d) => !purged.includes(d.name));
+  const again = `${session.connection}`;
+  // Each kind is read on its own, so that one that cannot be read does not hide the others.
+  const read = {
+    [Kind.Secret]: useLoad("deleted secrets", () => service.DeletedSecrets(vault), { again }),
+    [Kind.Key]: useLoad("deleted keys", () => service.DeletedKeys(vault), { again }),
+    [Kind.Certificate]: useLoad("deleted certificates", () => service.DeletedCertificates(vault), { again }),
+  };
+  const [coming, setComing] = useState<Row | null>(null); // the one that is on its way
+  const [going, setGoing] = useState<Row | null>(null); // the one that is being purged
+  const [purged, setPurged] = useState<Row[]>([]);
+  const [trouble, setTrouble] = useState<{ problem: Problem; change: "recover" | "purge"; kind: Listed } | null>(null);
   const asking = useRef<AbortController>(null);
   useEffect(() => () => asking.current?.abort(), []);
+  const busy = !!coming || !!going;
+  // The last one that was deleted is first, whatever its kind.
+  const left = kinds
+    .flatMap((kind) => (read[kind].value ?? []).map((d) => ({ ...d, kind })))
+    .filter((d) => !purged.some((p) => same(p, d)))
+    .sort((a, b) => Date.parse(b.deleted) - Date.parse(a.deleted));
+  const unread = kinds.filter((kind) => read[kind].problem);
+  const kept = !unread.some((kind) => read[kind].problem!.reason === Reason.NotKept);
 
-  const bring = (name: string) => {
+  const bring = (row: Row) => {
     if (busy) return;
-    setComing(name);
+    setComing(row);
     setTrouble(null);
     const stop = (asking.current = new AbortController());
-    until(stop.signal, service.RecoverSecret(vault, name)).then(
+    until(stop.signal, recover[row.kind](vault, row.name)).then(
       (yes) => {
-        setComing("");
+        setComing(null);
         if (!yes) return;
-        back(name);
+        back(row.kind, row.name);
         close();
       },
       (e) => {
         if (stop.signal.aborted) return;
-        setComing("");
-        setTrouble({ problem: problem(e), change: "recover" });
+        setComing(null);
+        setTrouble({ problem: problem(e), change: "recover", kind: row.kind });
       },
     );
   };
   // Go asks the user before it purges anything.
-  const purge = (name: string) => {
+  const purge = (row: Row) => {
     if (busy) return;
-    setGoing(name);
+    setGoing(row);
     setTrouble(null);
     const stop = (asking.current = new AbortController());
-    until(stop.signal, service.PurgeSecret(vault, name)).then(
+    until(stop.signal, remove[row.kind](vault, row.name)).then(
       (yes) => {
-        setGoing("");
-        if (yes) setPurged((old) => [...old, name]);
+        setGoing(null);
+        if (yes) setPurged((old) => [...old, row]);
       },
       (e) => {
         if (stop.signal.aborted) return;
-        setGoing("");
+        setGoing(null);
         const p = problem(e);
-        setTrouble({ problem: p, change: "purge" });
+        setTrouble({ problem: p, change: "purge", kind: row.kind });
         // It may be purged all the same, or it is not what the list shows any more.
-        if (p.reason === Reason.Unsure || p.reason === Reason.NotFound) deleted.reload();
+        if (p.reason === Reason.Unsure || p.reason === Reason.NotFound) read[row.kind].reload();
       },
     );
   };
@@ -71,27 +93,41 @@ export function DeletedDialog({ vault, back, close }: Props) {
     close();
   };
   return (
-    <Dialog title={`Deleted secrets in ${vault}`} close={cancel}>
-      <p>Azure keeps them for a while. Until they are gone for good, nothing else can have their names.</p>
-      {left?.some((d) => d.protected) && <p className="hint">{vault} has purge protection, so nobody can purge what is deleted here. Azure removes it for good on its day.</p>}
-      {trouble && <Trouble problem={trouble.problem} vault={vault} change={trouble.change} />}
-      {deleted.problem && <Trouble problem={deleted.problem} vault={vault} retry={deleted.reload} />}
+    <Dialog title={`Deleted items in ${vault}`} close={cancel}>
+      {kept ? (
+        <p>Azure keeps them for a while. Until they are gone for good, nothing else can have their names.</p>
+      ) : (
+        <p>{vault} has no soft delete, so it keeps nothing that is deleted. There is nothing to bring back or to purge.</p>
+      )}
+      {left.some((d) => d.protected) && <p className="hint">{vault} has purge protection, so nobody can purge what is deleted here. Azure removes it for good on its day.</p>}
+      {left.some((d) => d.kind === Kind.Certificate) && (
+        <p className="hint">A certificate comes back with its key and its secret, and takes them along when it is purged. Azure does neither for one of the two alone, so they are not in this list.</p>
+      )}
+      {trouble && <Trouble problem={trouble.problem} vault={vault} change={trouble.change} kind={trouble.kind} />}
+      {kept &&
+        unread.map((kind) => (
+          <Fragment key={kind}>
+            <p>The deleted {plural(kind)} could not be listed.</p>
+            <Trouble problem={read[kind].problem!} vault={vault} role={roleFor(kind)} retry={read[kind].reload} />
+          </Fragment>
+        ))}
       <ul className="deleted">
-        {left?.map(({ name, deleted: at, until: end, protected: kept }) => (
-          <li key={name}>
+        {left.map(({ kind, name, deleted: at, until: end, protected: guarded }) => (
+          <li key={`${kind}/${name}`}>
             <div>
               <b>{name}</b>
-              <small>
+              <span className="badge">{capital(kind)}</span>
+              <small title={`Deleted on ${moment(at)}`}>
                 Deleted {away(at)}
                 {end && `, gone for good on ${date(end)}`}
               </small>
             </div>
             <span className="buttons">
-              <button aria-label={`Bring ${name} back`} aria-disabled={busy} onClick={() => bring(name)}>
+              <button aria-label={`Bring ${called({ kind, name })} back`} aria-disabled={busy} onClick={() => bring({ kind, name })}>
                 Bring back
               </button>
-              {!kept && (
-                <button className="purge" aria-label={`Purge ${name}`} aria-disabled={busy} onClick={() => purge(name)}>
+              {!guarded && (
+                <button className="purge" aria-label={`Purge ${called({ kind, name })}`} aria-disabled={busy} onClick={() => purge({ kind, name })}>
                   Purge
                 </button>
               )}
@@ -99,9 +135,13 @@ export function DeletedDialog({ vault, back, close }: Props) {
           </li>
         ))}
       </ul>
-      {!deleted.problem && !left?.length && <p className="hint">{deleted.busy ? "Asking Azure…" : "There are none. One that was deleted just now can take a moment to show up."}</p>}
+      {kept && !unread.length && !left.length && (
+        <p className="hint">{kinds.some((kind) => read[kind].busy) ? "Asking Azure…" : "There are none. One that was deleted just now can take a moment to show up."}</p>
+      )}
       <div className="buttons">
-        <p role="status">{coming ? `Bringing ${coming} back…` : going ? `Purging ${going}…` : !trouble && purged.length > 0 && `${purged.at(-1)} was purged. Its name is free again.`}</p>
+        <p role="status">
+          {coming ? `Bringing ${called(coming)} back…` : going ? `Purging ${called(going)}…` : !trouble && purged.length > 0 && `${called(purged.at(-1)!, "The")} was purged. Its name is free again.`}
+        </p>
         <button onClick={cancel}>Close</button>
       </div>
     </Dialog>

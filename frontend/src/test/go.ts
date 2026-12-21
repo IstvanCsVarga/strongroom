@@ -136,6 +136,18 @@ const company: Service = {
     return true;
   },
   PurgeSecret: async () => true,
+  DeletedKeys: async () => [],
+  DeletedCertificates: async () => [],
+  RecoverKey: async (vault, name) => {
+    contents[vault] = [...contents[vault], item(Kind.Key, name)];
+    return true;
+  },
+  RecoverCertificate: async (vault, name) => {
+    contents[vault] = [...contents[vault], item(Kind.Certificate, name)];
+    return true;
+  },
+  PurgeKey: async () => true,
+  PurgeCertificate: async () => true,
   ImportSecrets: async (vault) => {
     const created = ["smtp-login", "smtp-password"];
     contents[vault] = [...contents[vault], ...created.map((name) => item(Kind.Secret, name))];

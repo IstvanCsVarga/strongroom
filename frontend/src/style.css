@@ -1121,7 +1121,8 @@ dialog > .buttons {
 dialog > .buttons small {
   margin-right: auto;
 }
-dialog:has(> .looking) {
+dialog:has(> .looking),
+dialog:has(> .deleted) {
   width: min(600px, calc(100vw - 48px)); /* room for a date beside each name */
 }
 dialog > .wanted {
@@ -1373,8 +1374,13 @@ dialog:has(.comparison) {
 }
 .deleted b,
 .deleted small {
-  display: block;
   overflow-wrap: anywhere;
+}
+.deleted small {
+  display: block;
+}
+.deleted .badge {
+  margin-left: 6px;
 }
 .deleted b {
   font-weight: 500;

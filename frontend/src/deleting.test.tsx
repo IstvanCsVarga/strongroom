@@ -9,7 +9,7 @@ const remove = () => screen.findByRole("button", { name: "Delete secret" });
 const box = () => within(screen.getByRole("dialog"));
 const closed = () => waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 const bin = async (user: ReturnType<typeof start>) => {
-  await user.click(await screen.findByRole("button", { name: "Deleted secrets" }));
+  await user.click(await screen.findByRole("button", { name: "Deleted items" }));
   await box().findByText("old-login");
 };
 
@@ -29,8 +29,8 @@ test("a deleted secret leaves the list, and the window says how to get it back",
   expect(go.Items.mock.calls.length).toBeGreaterThan(reads);
   const notice = screen.getByText("db-password was deleted.", { exact: false }).closest("p")!;
   expect(notice.closest("[role=status]")).toBeTruthy();
-  await user.click(within(notice).getByRole("button", { name: "Deleted secrets" }));
-  expect(screen.getByRole("dialog", { name: "Deleted secrets in payments-prod" })).toBeTruthy();
+  await user.click(within(notice).getByRole("button", { name: "Deleted items" }));
+  expect(screen.getByRole("dialog", { name: "Deleted items in payments-prod" })).toBeTruthy();
   await user.click(box().getByRole("button", { name: "Close" }));
   await user.click(screen.getByRole("row", { name: /^api-token/ }));
   expect(screen.queryByText(/was deleted/)).toBeNull();
@@ -217,7 +217,7 @@ test("a purge that was not made says why, and none is sent twice", async () => {
 test("a vault with purge protection offers no purge, and says why", async () => {
   const user = await open("payments-prod");
   go.DeletedSecrets.mockResolvedValueOnce([{ name: "old-login", deleted: days(-3), until: days(87), protected: true }]);
-  await user.click(await screen.findByRole("button", { name: "Deleted secrets" }));
+  await user.click(await screen.findByRole("button", { name: "Deleted items" }));
   expect((await box().findByText(/purge protection/)).textContent).toBe("payments-prod has purge protection, so nobody can purge what is deleted here. Azure removes it for good on its day.");
   expect(box().getByRole("button", { name: "Bring old-login back" })).toBeTruthy();
   expect(box().queryByRole("button", { name: /Purge/ })).toBeNull();
@@ -233,14 +233,114 @@ test("closing the deleted secrets gives up a purge, and says nothing about it", 
   expect(cancelled).toContain("PurgeSecret");
 });
 
+// everything gives the vault a deleted key and a deleted certificate as well.
+const everything = () => {
+  go.DeletedKeys.mockResolvedValueOnce([{ name: "old-signing", deleted: days(-10), until: days(80), protected: false }]);
+  go.DeletedCertificates.mockResolvedValueOnce([{ name: "old-site", deleted: days(-1), until: days(89), protected: false }]);
+};
+
+test("one list has the deleted secrets, keys and certificates, the last one that was deleted first", async () => {
+  const user = await open("payments-prod");
+  everything();
+  await bin(user);
+  await box().findByText("old-site");
+  const rows = box().getAllByRole("listitem").map((li) => li.textContent);
+  expect(rows).toHaveLength(4);
+  expect(rows[0]).toMatch(/^old-siteCertificateDeleted 1 day ago, gone for good on /);
+  expect(rows[1]).toMatch(/^old-loginSecretDeleted 3 days ago, gone for good on /);
+  expect(rows[2]).toMatch(/^old-signingKeyDeleted 10 days ago, gone for good on /);
+  expect(rows[3]).toMatch(/^older-loginSecretDeleted 3 months ago/);
+  // What Azure does with a certificate, and why its key and its secret are not here.
+  expect(box().getByText(/A certificate comes back with its key and its secret/).textContent).toMatch(/takes them along when it is purged.*not in this list/);
+  for (const name of ["Bring the key old-signing back", "Purge the key old-signing", "Bring the certificate old-site back", "Purge the certificate old-site", "Bring old-login back", "Purge old-login"])
+    expect(box().getByRole("button", { name })).toBeTruthy();
+});
+
+test("a deleted key comes back and is opened, and a certificate says what comes with it", async () => {
+  const user = await open("payments-prod");
+  everything();
+  await bin(user);
+  await user.click(await box().findByRole("button", { name: "Bring the key old-signing back" }));
+  await closed();
+  expect(go.RecoverKey).toHaveBeenCalledExactlyOnceWith("payments-prod", "old-signing");
+  expect(await screen.findByRole("region", { name: "old-signing" })).toBeTruthy();
+  expect(screen.getByText("old-signing is back.").closest("[role=status]")).toBeTruthy();
+  everything();
+  await bin(user);
+  await user.click(await box().findByRole("button", { name: "Bring the certificate old-site back" }));
+  await closed();
+  expect(go.RecoverCertificate).toHaveBeenCalledExactlyOnceWith("payments-prod", "old-site");
+  expect(await screen.findByRole("region", { name: "old-site" })).toBeTruthy();
+  expect(screen.getByText("old-site is back, with its key and its secret.").closest("[role=status]")).toBeTruthy();
+  expect(go.RecoverSecret).not.toHaveBeenCalled();
+});
+
+test("a key and a certificate are purged as a secret is, and a refusal names their kind", async () => {
+  const user = await open("payments-prod");
+  everything();
+  await bin(user);
+  await user.click(await box().findByRole("button", { name: "Purge the key old-signing" }));
+  await waitFor(() => expect(box().getByRole("status").textContent).toBe("The key old-signing was purged. Its name is free again."));
+  expect(go.PurgeKey).toHaveBeenCalledExactlyOnceWith("payments-prod", "old-signing");
+  await user.click(box().getByRole("button", { name: "Purge the certificate old-site" }));
+  await waitFor(() => expect(box().getByRole("status").textContent).toBe("The certificate old-site was purged. Its name is free again."));
+  expect(go.PurgeCertificate).toHaveBeenCalledExactlyOnceWith("payments-prod", "old-site");
+  expect(box().getAllByRole("listitem")).toHaveLength(2);
+  expect(go.PurgeSecret).not.toHaveBeenCalled();
+  await user.click(box().getByRole("button", { name: "Close" }));
+  await closed();
+
+  everything();
+  await bin(user);
+  go.PurgeKey.mockRejectedValueOnce(trouble(Reason.NoRole));
+  await user.click(await box().findByRole("button", { name: "Purge the key old-signing" }));
+  expect((await box().findByRole("alert")).textContent).toMatch(/You may not purge here.*Key Vault Crypto Officer/);
+  go.PurgeCertificate.mockRejectedValueOnce(trouble(Reason.NoPolicy));
+  await user.click(box().getByRole("button", { name: "Purge the certificate old-site" }));
+  await waitFor(() => expect(box().getByRole("alert").textContent).toMatch(/You may not purge here.*the permission Purge for certificates/));
+  const lists = go.DeletedKeys.mock.calls.length;
+  go.RecoverKey.mockRejectedValueOnce(trouble(Reason.NoRole));
+  await user.click(box().getByRole("button", { name: "Bring the key old-signing back" }));
+  await waitFor(() => expect(box().getByRole("alert").textContent).toMatch(/You may not change keys here.*Key Vault Crypto Officer/));
+  go.PurgeKey.mockRejectedValueOnce(trouble(Reason.Unsure));
+  await user.click(box().getByRole("button", { name: "Purge the key old-signing" }));
+  await waitFor(() => expect(box().getByRole("alert").textContent).toMatch(/The key may be purged/));
+  expect(go.DeletedKeys.mock.calls.length).toBe(lists + 1);
+});
+
+test("a kind that cannot be listed says so in its place, and the others are there", async () => {
+  const user = await open("payments-prod");
+  go.DeletedKeys.mockRejectedValueOnce(trouble(Reason.NoRole));
+  go.DeletedCertificates.mockResolvedValueOnce([{ name: "old-site", deleted: days(-1), until: days(89), protected: false }]);
+  await bin(user);
+  expect(await box().findByText("The deleted keys could not be listed.")).toBeTruthy();
+  expect(box().getByRole("alert").textContent).toMatch(/You don't have access to this/);
+  expect(box().getAllByRole("listitem")).toHaveLength(3);
+  expect(box().queryByText(/There are none/)).toBeNull();
+  await user.click(box().getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(box().queryByText("The deleted keys could not be listed.")).toBeNull());
+  expect(box().queryByRole("alert")).toBeNull();
+  expect(box().getAllByRole("listitem")).toHaveLength(3);
+});
+
+test("a vault without soft delete has no list of what is deleted, and says so", async () => {
+  const user = await open("payments-prod");
+  for (const list of [go.DeletedSecrets, go.DeletedKeys, go.DeletedCertificates]) list.mockRejectedValueOnce(trouble(Reason.NotKept));
+  await user.click(await screen.findByRole("button", { name: "Deleted items" }));
+  expect((await box().findByText(/no soft delete/)).textContent).toBe("payments-prod has no soft delete, so it keeps nothing that is deleted. There is nothing to bring back or to purge.");
+  expect(box().queryByRole("listitem")).toBeNull();
+  expect(box().queryByRole("alert")).toBeNull();
+  expect(box().queryByText(/There are none|Azure keeps them/)).toBeNull();
+});
+
 test("no deleted secrets, or none that can be listed", async () => {
   const user = await open("payments-prod");
   go.DeletedSecrets.mockResolvedValueOnce([]);
-  await user.click(await screen.findByRole("button", { name: "Deleted secrets" }));
+  await user.click(await screen.findByRole("button", { name: "Deleted items" }));
   expect(await box().findByText(/There are none/)).toBeTruthy();
   await user.click(box().getByRole("button", { name: "Close" }));
   go.DeletedSecrets.mockRejectedValueOnce(trouble(Reason.NoRole));
-  await user.click(screen.getByRole("button", { name: "Deleted secrets" }));
+  await user.click(screen.getByRole("button", { name: "Deleted items" }));
   await user.click(await box().findByRole("button", { name: "Try again" }));
   expect(await box().findByText("old-login")).toBeTruthy();
 });
@@ -252,5 +352,5 @@ test("a new secret with the name of a deleted one says where that is", async () 
   await user.type(box().getByLabelText("Value"), "x");
   go.SaveSecret.mockRejectedValueOnce(trouble(Reason.Deleted));
   await user.click(box().getByRole("button", { name: "Create" }));
-  expect((await box().findByRole("alert")).textContent).toMatch(/A deleted secret has this name.*Deleted secrets/);
+  expect((await box().findByRole("alert")).textContent).toMatch(/A deleted secret has this name.*Deleted items/);
 });
