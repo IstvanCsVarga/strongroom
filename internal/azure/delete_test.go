@@ -626,3 +626,17 @@ func TestPurgeKeysAndCertificates(t *testing.T) {
 		}
 	}
 }
+
+// An old vault without soft delete keeps nothing that is deleted, so it has no
+// list of that. That is not a fault, and the user can do nothing about it here.
+func TestAVaultThatKeepsNothing(t *testing.T) {
+	v := vault("myvault")
+	v.Forgets = true
+	client, _ := connect(fakeazure.New(v))
+	for _, kind := range []Kind{Secret, Key, Certificate} {
+		gone, err := client.DeletedItems(t.Context(), "myvault", kind)
+		if p := Explain(err); gone != nil || p == nil || p.Reason != NotKept {
+			t.Errorf("%s: got %+v, %+v", kind, gone, p)
+		}
+	}
+}
