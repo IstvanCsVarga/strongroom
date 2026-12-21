@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { Kind, Reason } from "./api";
 import { ada, cancelled, contents, contoso, days, fabrikam, go, item, next, trouble, vault } from "./test/go";
 import { later, open, start } from "./test/setup";
@@ -105,6 +105,39 @@ test("a vault that could not be pinned says why", async () => {
   await user.click(await screen.findByRole("button", { name: "Pin sandbox" }));
   expect(await screen.findByText(/the settings could not be saved/i)).toBeTruthy();
   expect(document.body.textContent).not.toContain("[object");
+});
+
+// The name sticks to the top while its vaults go by. Folded away, it is back at
+// its place, which can be far above what the list shows.
+test("a subscription that was folded away is brought back into view", async () => {
+  folding();
+  const seen: [Element, boolean][] = [];
+  vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element, how) {
+    seen.push([this, (how as ScrollIntoViewOptions).block === "nearest" && !!this.querySelector("div[hidden]")]);
+  });
+  const user = start();
+  const nav = within(await screen.findByRole("navigation", { name: "Vaults" }));
+  const name = await nav.findByRole("button", { name: "Production", expanded: true });
+  seen.length = 0;
+  await user.click(name);
+  await nav.findByRole("button", { name: /^Production/, expanded: false });
+  // Not before its vaults are away: until then the name is still where it sticks.
+  expect(seen).toEqual([[nav.getByRole("group", { name: "Production" }), true]]);
+  seen.length = 0;
+  await user.click(name);
+  await nav.findByRole("button", { name: "Production", expanded: true });
+  expect(seen).toEqual([]);
+});
+
+test("a subscription that could not be folded away says why, and stays open", async () => {
+  folding();
+  go.SetFolded.mockRejectedValueOnce(trouble(Reason.Other, { message: "the settings could not be saved" }));
+  const user = start();
+  const name = await screen.findByRole("button", { name: "Production", expanded: true });
+  await user.click(name);
+  expect(await screen.findByText(/the settings could not be saved/i)).toBeTruthy();
+  expect(name.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByRole("button", { name: "payments-prod" })).toBeTruthy();
 });
 
 // A screen reader says what the number counts.

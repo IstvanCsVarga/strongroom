@@ -1,4 +1,4 @@
-import { useContext, useId, useState, type KeyboardEvent, type RefObject } from "react";
+import { useContext, useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { address, possible, type Target } from "./address";
 import { service, type Vault } from "./api";
 import { AppContext } from "./context";
@@ -31,6 +31,13 @@ export function Sidebar({ vaults, active, open, search, ask, look }: Props) {
   const all = vaults.value ?? [];
   const pins = [...(app.settings.pins ?? [])].sort();
   const folded = app.settings.folded?.[app.session.tenant] ?? [];
+  // A name sticks to the top while its vaults go by. Once they are folded away
+  // it is back at its place, which can be far above what the list shows.
+  const away = useRef<Element | null>(null);
+  useEffect(() => {
+    away.current?.scrollIntoView({ block: "nearest" });
+    away.current = null;
+  }, [folded.join(" ")]);
   const listed = (name: string) => all.some((v) => v.name.toLowerCase() === name.toLowerCase());
   const matches = all.filter((v) => !exact && (!found || found.has(v.name)));
   const pinned = exact ? [] : found ? pins.filter((p) => !listed(p) && p.toLowerCase().includes(wanted.toLowerCase())) : pins;
@@ -76,7 +83,14 @@ export function Sidebar({ vaults, active, open, search, ask, look }: Props) {
             <section key={id} role="group" aria-label={group}>
               <h3 title={id ? `${group}, subscription ${id}` : undefined}>
                 {id && !found ? (
-                  <button aria-expanded={shown} aria-controls={lists + i} onClick={() => void app.save(service.SetFolded(id, shown)).then(null, app.fail)}>
+                  <button
+                    aria-expanded={shown}
+                    aria-controls={lists + i}
+                    onClick={(e) => {
+                      away.current = shown ? e.currentTarget.closest("section") : null;
+                      void app.save(service.SetFolded(id, shown)).then(null, app.fail);
+                    }}
+                  >
                     <span>{group}</span>
                     {!shown && (
                       <>
