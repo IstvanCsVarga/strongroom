@@ -49,7 +49,7 @@ func TestMain(m *testing.M) {
 	}
 	page := fstest.MapFS{"index.html": {Data: []byte(`<!doctype html><head></head><body>`)}}
 	// On Windows, the app's page itself refuses to be left.
-	if name == "user" || name == "changes" || name == "paste" || name == "hostile" && runtime.GOOS == "windows" {
+	if name == "user" || name == "changes" || name == "quitting" || name == "paste" || name == "hostile" && runtime.GOOS == "windows" {
 		page = ownPage()
 	}
 	for _, file := range []string{"person.js", "service.js", name + ".js"} {
@@ -120,6 +120,15 @@ func (r reports) Open(name string) (fs.File, error) {
 		if key, ok := strings.CutPrefix(text, "key "); ok {
 			if err := pressing.Key(key); err != nil {
 				text += ": " + err.Error()
+			}
+		}
+		// As the menu and the button of the window do it.
+		if text == "quit" {
+			application.Get().Quit()
+		}
+		if text == "close" {
+			for _, window := range application.Get().Window.GetAll() {
+				window.Close()
 			}
 		}
 		fmt.Println(strings.ReplaceAll(text, "\n", " "))
@@ -423,6 +432,27 @@ func TestChangesInTheWindow(t *testing.T) {
 		}
 	}
 	nothingKept(t, "typed by", password)
+}
+
+// Quitting cuts off the secret that is on its way to another vault. So whoever
+// quits the app or closes its window meanwhile is asked first. After a no the
+// copy goes on, and the page says what has come of it.
+func TestQuittingInTheWindow(t *testing.T) {
+	needAlerts(t)
+	said, quit := watch(t, "quitting", fmt.Sprintf("quitting-%d", os.Getpid()), func(string) {})
+	for name, want := range map[string]string{
+		"broken": "", "after quitting": "15 secrets were copied to sandbox.", "after closing": "15 secrets were copied to web-dev.",
+	} {
+		if said[name] != want {
+			t.Errorf("%s: %q, want %q", name, said[name], want)
+		}
+	}
+	for _, button := range []string{"Cancel", "Cancel at once"} {
+		if asked := said["asked before "+button]; !strings.HasPrefix(asked, "Quit while secrets are copied?") {
+			t.Errorf("before %s the question was %q", button, asked)
+		}
+	}
+	quit()
 }
 
 // A script that gets into the page must not be able to send anything anywhere.
