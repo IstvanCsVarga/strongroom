@@ -59,12 +59,13 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 		return dark
 	}
 	o.ShowTheme = func() { showTheme() }
+	service := app.New(o)
 
 	wails = application.New(application.Options{
 		Name:        "Strongroom",
 		Description: "A desktop app for Azure Key Vault",
 		Logger:      logger(),
-		Services:    []application.Service{application.NewService(app.New(o))},
+		Services:    []application.Service{application.NewService(service)},
 		Assets: application.AssetOptions{
 			Handler:    application.AssetFileServerFS(page),
 			Middleware: protect,
@@ -80,6 +81,8 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 				}
 			},
 		},
+		// Quitting would cut off a secret that is on its way to Azure.
+		ShouldQuit: func() bool { return app.MayQuit(service) },
 		OnShutdown: o.Close,
 		Mac:        application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
 		Linux:      application.LinuxOptions{ApplicationID: id}, // also the name of its icon
@@ -107,6 +110,13 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 			log.Fatal(err)
 		}
 		window = wails.Window.NewWithOptions(windowOptions(showTheme()))
+		// Closing the window quits as well, and on Windows Wails does not ask
+		// ShouldQuit then.
+		window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+			if !app.MayQuit(service) {
+				e.Cancel()
+			}
+		})
 	})
 	wails.Event.OnApplicationEvent(events.Common.ThemeChanged, func(*application.ApplicationEvent) { showTheme() })
 	return wails.Run()

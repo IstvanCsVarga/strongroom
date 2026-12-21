@@ -77,7 +77,7 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 		err = errors.New("a copy in the same vault needs another name")
 	}
 	if err == nil {
-		err = c.begin()
+		err = c.begin("copied")
 	}
 	if err != nil {
 		return nil, s.fail(c, err)
@@ -198,13 +198,15 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 // begin is for a copy and for an import of secrets. Only one of them runs at a
 // time in a session, so that a stop and the progress are about that one. Whoever
 // signs in again has another session, and what still runs in the old one ends
-// before its next secret. Without an error, end has to follow.
-func (c *connection) begin() error {
+// before its next secret. Without an error, end has to follow. doing is what
+// happens to the secrets, for whoever wants to quit meanwhile.
+func (c *connection) begin(doing string) error {
 	if !c.creating.TryLock() {
 		return errors.New("Strongroom is already copying or importing secrets")
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.doing = doing
 	c.stop = false // that was for the one before, or for none
 	return nil
 }

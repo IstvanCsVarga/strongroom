@@ -1,0 +1,94 @@
+package app
+
+import (
+	"net/http"
+	"testing"
+	"testing/synctest"
+)
+
+// Quitting cuts off the secret that is on its way: nobody would hear whether
+// it was created, and what Strongroom has to say about the ones before is gone
+// with the window. So whoever quits or closes the window meanwhile is asked
+// first, and only a yes quits. Nothing is on its way before the yes to the copy
+// or the import, nor after its end, and nobody is asked then.
+func TestQuittingAsksWhileSecretsAreOnTheirWay(t *testing.T) {
+	const rest = " is lost.\nStop ends it after that secret, and keeps the list."
+	for name, tt := range map[string]struct {
+		run  func(*testing.T, *fixture) error
+		want Question
+	}{
+		"an import": {func(t *testing.T, f *fixture) error {
+			_, err := f.ImportSecrets(t.Context(), "payments-prod")
+			return err
+		}, Question{"Quit while secrets are imported?", "0 of 2 so far. If Strongroom quits now, the secret that is on its way may be created or not, and the list of what was imported" + rest, "Quit"}},
+		"a copy": {func(t *testing.T, f *fixture) error {
+			_, err := f.CopySecrets(t.Context(), "payments-prod", []string{"api-key-00", "api-key-01"}, "payments-dev", "")
+			return err
+		}, Question{"Quit while secrets are copied?", "0 of 2 so far. If Strongroom quits now, the secret that is on its way may be created or not, and the list of what was copied" + rest, "Quit"}},
+	} {
+		for answer, yes := range map[string]bool{"no": false, "yes": true} {
+			t.Run(name+", "+answer, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					f := signedIn(t)
+					f.opens(t, "name,value\na,hunter2\nb,hunter2\n")
+					f.o.Quit = func() { f.quits++ }
+					if !MayQuit(f.Service) {
+						t.Error("it may not quit before anything has begun")
+					}
+					var asked []Question // about quitting
+					f.answer = func(q Question) bool {
+						if q.Action != "Quit" {
+							// Nothing is on its way while its own question is open.
+							if !MayQuit(f.Service) {
+								t.Error("it may not quit before the yes to it")
+							}
+							return true
+						}
+						asked = append(asked, q)
+						// Whoever tries again meanwhile has one question to answer, not two.
+						if MayQuit(f.Service) {
+							t.Error("it may quit while the question is open")
+						}
+						return yes
+					}
+					writes := 0
+					f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+						if r.Method != http.MethodPut || r.Header.Get("Authorization") == "" {
+							return false
+						}
+						if writes++; writes > 1 {
+							return false
+						}
+						// The first secret is on its way.
+						if MayQuit(f.Service) {
+							t.Error("it may quit at once while a secret is on its way")
+						}
+						synctest.Wait() // for the user's answer
+						if len(asked) != 1 || asked[0] != tt.want {
+							t.Errorf("asked %+v, want %+v", asked, tt.want)
+						}
+						if !yes && f.quits != 0 {
+							t.Error("it has quit after a no")
+						}
+						// After a yes it quits. The system asks once more then, and the user is not.
+						if yes && (f.quits != 1 || !MayQuit(f.Service)) {
+							t.Errorf("it has quit %d times after a yes", f.quits)
+						}
+						return false
+					}
+					if err := tt.run(t, f); err != nil || writes != 2 {
+						t.Fatalf("got %v after %d writes", err, writes)
+					}
+					// It has ended, so there is nothing to lose any more.
+					if !MayQuit(f.Service) {
+						t.Error("it may not quit after the end")
+					}
+					synctest.Wait()
+					if len(asked) != 1 {
+						t.Errorf("asked %d times: %+v", len(asked), asked)
+					}
+				})
+			})
+		}
+	}
+}
