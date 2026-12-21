@@ -66,7 +66,7 @@ func changed(t *testing.T) string {
 func pack(t *testing.T, folder string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "image.dmg")
-	tool(t, "hdiutil", "create", "-quiet", "-volname", "Strongroom", "-srcfolder", folder, "-fs", "HFS+", "-format", "ULFO", path)
+	tool(t, "hdiutil", "create", "-volname", "Strongroom", "-srcfolder", folder, "-fs", "HFS+", "-format", "ULFO", path)
 	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

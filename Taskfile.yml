@@ -49,7 +49,7 @@ tasks:
       - codesign --force --options runtime --sign - {{.STAGE}}/Strongroom.app
       - codesign --verify --strict {{.STAGE}}/Strongroom.app
       - ln -s /Applications {{.STAGE}}/Applications
-      - hdiutil create -quiet -ov -volname Strongroom -srcfolder {{.STAGE}} -fs HFS+ -format ULFO bin/Strongroom-{{.VERSION}}.dmg
+      - hdiutil create -ov -volname Strongroom -srcfolder {{.STAGE}} -fs HFS+ -format ULFO bin/Strongroom-{{.VERSION}}.dmg
 
   package:linux:
     internal: true
