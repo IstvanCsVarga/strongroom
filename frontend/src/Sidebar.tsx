@@ -78,7 +78,14 @@ export function Sidebar({ vaults, active, open, search, ask, look }: Props) {
                 {id && !found ? (
                   <button aria-expanded={shown} aria-controls={lists + i} onClick={() => void app.save(service.SetFolded(id, shown)).then(null, app.fail)}>
                     <span>{group}</span>
-                    {!shown && <> <small>{vaults.length}</small></>}
+                    {!shown && (
+                      <>
+                        {" "}
+                        <small>
+                          {vaults.length} <span className="unseen">{vaults.length === 1 ? "vault" : "vaults"}</span>
+                        </small>
+                      </>
+                    )}
                     <Icon.Chevron />
                   </button>
                 ) : (
