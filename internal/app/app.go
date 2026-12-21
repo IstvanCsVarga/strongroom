@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -416,12 +417,14 @@ type Settings struct {
 	Version          string   `json:"version"`
 	Demo             bool     `json:"demo"`
 	Notice           string   `json:"notice"`
+	// Folded are the subscriptions whose vaults the list leaves out, by tenant.
+	Folded map[string][]string `json:"folded"`
 }
 
 func (s *Service) Settings() Settings {
 	v := s.o.Store.Get()
 	app := app(v)
-	return Settings{v.Theme, v.ClipboardSeconds, v.Pins, v.Columns, app.ID, string(app.Tenant), v.Updates, s.canInstall(), s.o.FromStore, s.o.Version, s.o.Demo, s.o.Notice}
+	return Settings{v.Theme, v.ClipboardSeconds, v.Pins, v.Columns, app.ID, string(app.Tenant), v.Updates, s.canInstall(), s.o.FromStore, s.o.Version, s.o.Demo, s.o.Notice, v.Folded}
 }
 
 func (s *Service) SetTheme(theme string) error {
@@ -460,6 +463,23 @@ func (s *Service) SetPinned(vault string, pinned bool) error {
 		}
 	}
 	return s.fail(nil, s.o.Store.SetPinned(vault, pinned))
+}
+
+// Azure gives every subscription a GUID.
+var subscriptionID = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+// SetFolded has the list of vaults leave out those of a subscription, or show
+// them again, in the tenant of the session.
+func (s *Service) SetFolded(subscription string, folded bool) error {
+	c, err := s.current()
+	if err != nil {
+		return err
+	}
+	id := strings.ToLower(subscription)
+	if !subscriptionID.MatchString(id) {
+		return s.fail(c, fmt.Errorf("%q is not the ID of a subscription", subscription))
+	}
+	return s.fail(c, s.o.Store.SetFolded(string(c.session.Tenant), id, folded))
 }
 
 // Vaults lists the vaults that Azure shows the user in this tenant.

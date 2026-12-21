@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1143,6 +1144,57 @@ func TestSettings(t *testing.T) {
 	f = start(t, `{"pins":["not a vault"]}`)
 	if err := f.SetPinned("not a vault", false); err != nil || len(f.Settings().Pins) != 0 {
 		t.Errorf("cannot unpin: %v, %v", err, f.Settings().Pins)
+	}
+}
+
+// The window names a subscription to fold away, and nothing else. Go knows the
+// tenant, and keeps only what could be the ID of a subscription.
+func TestSetFolded(t *testing.T) {
+	f := signedIn(t)
+	const production, development = "00000000-0000-0000-0000-00000000000a", "00000000-0000-0000-0000-00000000000b"
+	folded := func() map[string][]string { return f.Settings().Folded }
+	same := func(want map[string][]string) bool {
+		return folded() != nil && maps.EqualFunc(folded(), want, slices.Equal[[]string])
+	}
+	if !same(map[string][]string{}) {
+		t.Errorf("starts with %v", folded())
+	}
+	if err := errors.Join(f.SetFolded(production, true), f.SetFolded(strings.ToUpper(development), true), f.SetFolded(production, true)); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{string(home): {development, production}}
+	if !same(want) {
+		t.Errorf("got %v, want %v", folded(), want)
+	}
+	// What is folded away in one tenant is open in the next one.
+	if _, err := f.SwitchTenant(t.Context(), string(other)); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(f.SetFolded(production, true), f.SetFolded(development, false)); err != nil {
+		t.Fatal(err)
+	}
+	want[string(other)] = []string{production}
+	if !same(want) {
+		t.Errorf("got %v, want %v", folded(), want)
+	}
+
+	for _, bad := range []string{
+		"", "Production", production[1:], production + "0", production + "\n", " " + production, "{" + production + "}",
+		strings.ReplaceAll(production, "-", ""), strings.ReplaceAll(production, "-", "/"), "g" + production[1:], "../" + production[3:],
+		"/subscriptions/" + production, strings.Repeat(production, 2), strings.Repeat("a", 4096),
+	} {
+		for _, fold := range []bool{true, false} {
+			if err := f.SetFolded(bad, fold); err == nil {
+				t.Errorf("took %.60q for a subscription", bad)
+			}
+		}
+	}
+	f.SignOut(t.Context())
+	if err := f.SetFolded(development, true); err == nil {
+		t.Error("folded a subscription away for nobody")
+	}
+	if !same(want) {
+		t.Errorf("a refused value was kept: %v, want %v", folded(), want)
 	}
 }
 
