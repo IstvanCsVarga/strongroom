@@ -31,10 +31,14 @@ func (v Vault) Path() string {
 
 // settings are what Azure says about a vault itself.
 type settings struct {
+	Name       string `json:"name"`
 	Properties struct {
-		RBAC    bool                       `json:"enableRbacAuthorization"` // old vaults leave it out, and use access policies
-		Access  string                     `json:"publicNetworkAccess"`
-		Network map[string]json.RawMessage `json:"networkAcls"`
+		RBAC       bool                       `json:"enableRbacAuthorization"` // old vaults leave it out, and use access policies
+		Access     string                     `json:"publicNetworkAccess"`
+		Network    map[string]json.RawMessage `json:"networkAcls"`
+		SoftDelete *bool                      `json:"enableSoftDelete"` // very old vaults leave it out
+		Days       int                        `json:"softDeleteRetentionInDays"`
+		NoPurge    bool                       `json:"enablePurgeProtection"` // left out unless it is on
 	} `json:"properties"`
 }
 
