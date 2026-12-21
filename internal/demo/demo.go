@@ -184,6 +184,10 @@ func payments(v *fakeazure.Vault) {
 	}
 	certificate(v, "pay-contoso-example", -340, 25)
 	certificate(v, "bank-mutual-tls", -100, 265)
+	// What was replaced, and deleted once nothing used it any more.
+	v.DeletedKeys = append(v.DeletedKeys, &fakeazure.Deleted{Object: key("receipt-signing-2022", 900), At: days(-12)})
+	certificate(v, "pay-contoso-example-2024", -700, -335)
+	v.DeleteCertificate("pay-contoso-example-2024", days(-20))
 }
 
 // drifted is payments as staging has it: apart from the others in every way
