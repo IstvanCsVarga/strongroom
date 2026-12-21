@@ -297,6 +297,31 @@ func (s *Service) RecoverSecret(ctx context.Context, vault, name string) (bool, 
 	return true, nil
 }
 
+// PurgeSecret removes a deleted secret for good, if the user says yes and the
+// vault lets anybody do that. Nothing brings it back.
+func (s *Service) PurgeSecret(ctx context.Context, vault, name string) (bool, error) {
+	c, err := s.with(ctx, vault)
+	if err != nil {
+		return false, err
+	}
+	seen, err := c.azure.Purgeable(ctx, vault, name)
+	if err != nil {
+		return false, s.fail(c, err)
+	}
+	q := Question{
+		Title:  "Purge " + name + "?",
+		Text:   "In " + vault + ", where it was deleted on " + seen.Deleted.Local().Format(moment) + ".\nThis cannot be undone. The secret is gone for good with all its versions, and nothing brings it back. Its name is free again at once.",
+		Action: "Purge",
+	}
+	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {
+		return false, s.fail(c, err)
+	}
+	if err := c.azure.PurgeSecret(ctx, vault, name, seen); err != nil {
+		return false, s.fail(c, err)
+	}
+	return true, nil
+}
+
 // checkContentType refuses a new content type that a question could not show as
 // a whole. It is the only text in one that the window can choose freely.
 func checkContentType(from, to azure.Properties) error {
