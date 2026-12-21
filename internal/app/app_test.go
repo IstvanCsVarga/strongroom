@@ -1107,6 +1107,73 @@ func TestPortal(t *testing.T) {
 	}
 }
 
+// Strongroom shows how a vault is set up, and changes none of it.
+func TestProtection(t *testing.T) {
+	f := signedIn(t)
+	f.azure.Change(func() {
+		f.vaults[0].Protected, f.vaults[0].PublicAccess = true, "Enabled"
+		f.vaults[0].Network = map[string]any{"defaultAction": "Deny", "ipRules": []any{map[string]any{"value": "198.51.100.0/24"}}}
+		f.vaults[1].Forgets = true
+	})
+	want := azure.Protection{SoftDelete: azure.On, Days: 90, PurgeProtection: true, Roles: true, Reach: azure.Chosen, Addresses: 1, Trusted: true}
+	if got, err := f.Protection(t.Context(), "Payments-Prod"); err != nil || got != want {
+		t.Errorf("got  %+v, %v\nwant %+v", got, err, want)
+	}
+	if got, err := f.Protection(t.Context(), "payments-dev"); err != nil || got != (azure.Protection{SoftDelete: azure.Off, Reach: azure.Internet}) {
+		t.Errorf("got %+v, %v", got, err)
+	}
+	if len(f.questions) != 0 || len(f.changes()) != 0 {
+		t.Errorf("asked %+v, sent %v", f.questions, f.changes())
+	}
+	// Azure only says how a vault is set up to those for whom it lists it.
+	f.azure.Add(&fakeazure.Vault{Name: "build-agents", Unlisted: true})
+	if ok, err := f.AllowVault(t.Context(), "build-agents"); !ok || err != nil {
+		t.Fatalf("got %v, %v", ok, err)
+	}
+	before := len(f.azure.Requests())
+	if got, err := f.Protection(t.Context(), "build-agents"); err == nil || !strings.Contains(err.Error(), "does not list") || got != (azure.Protection{}) {
+		t.Errorf("got %+v, %v", got, err)
+	}
+	for _, name := range []string{"", "evil.example/", "x y", "never-opened"} {
+		if got, err := f.Protection(t.Context(), name); err == nil || got != (azure.Protection{}) {
+			t.Errorf("%q: got %+v, %v", name, got, err)
+		}
+	}
+	// Go may look at Azure's list once more for a name that it does not know.
+	if sent := slices.DeleteFunc(f.azure.Requests()[before:], func(r string) bool { return strings.Contains(r, "ResourceGraph") }); len(sent) != 0 {
+		t.Errorf("asked Azure for %v", sent)
+	}
+}
+
+// The window names what it wants Microsoft's advice on, and Go has the address.
+func TestAdvice(t *testing.T) {
+	f := signedIn(t)
+	// A page of another topic, or one that is not Microsoft's, would be the
+	// wrong advice at the moment when somebody is about to act on it.
+	const learn = "https://learn.microsoft.com/azure/key-vault/general/"
+	for _, page := range [][2]string{
+		{"softDelete", learn + "soft-delete-overview"},
+		{"purgeProtection", learn + "soft-delete-overview#purge-protection"},
+		{"roles", learn + "rbac-access-policy"},
+		{"network", learn + "network-security"},
+	} {
+		if err := f.OpenAdvice(page[0]); err != nil || f.opened[len(f.opened)-1] != page[1] {
+			t.Errorf("%s: opened %q, %v", page[0], f.opened, err)
+		}
+	}
+	if len(f.opened) != 4 {
+		t.Fatalf("opened %q", f.opened)
+	}
+	for _, topic := range []string{"", "Roles", "https://evil.example/", "learn.microsoft.com", "../network"} {
+		if err := f.OpenAdvice(topic); err == nil {
+			t.Errorf("opened %q for %q", f.opened[len(f.opened)-1], topic)
+		}
+	}
+	if len(f.opened) != 4 {
+		t.Errorf("opened %q", f.opened)
+	}
+}
+
 func TestSettings(t *testing.T) {
 	f := start(t, "")
 	if got := f.Settings(); got.Theme != "system" || got.ClipboardSeconds != 30 || got.Pins == nil || got.Version != "2.0.0" || got.Demo {

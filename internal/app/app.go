@@ -658,3 +658,36 @@ func (s *Service) OpenPortal(ctx context.Context, vault string, kind azure.Kind,
 	}
 	return s.fail(c, s.o.OpenURL(link))
 }
+
+// Protection says how a vault is set up to keep what is in it. Strongroom
+// shows that and changes none of it.
+func (s *Service) Protection(ctx context.Context, vault string) (azure.Protection, error) {
+	c, err := s.with(ctx, vault)
+	if err != nil {
+		return azure.Protection{}, err
+	}
+	v, ok := c.listed(vault)
+	if !ok {
+		return azure.Protection{}, s.fail(c, fmt.Errorf("Azure does not list %q among your vaults, so it does not say how it is set up", vault))
+	}
+	now, err := c.azure.Protection(ctx, v)
+	return now, s.fail(c, err)
+}
+
+// What Microsoft advises on the parts of a vault's protection.
+var advice = map[string]string{
+	"softDelete":      "https://learn.microsoft.com/azure/key-vault/general/soft-delete-overview",
+	"purgeProtection": "https://learn.microsoft.com/azure/key-vault/general/soft-delete-overview#purge-protection",
+	"roles":           "https://learn.microsoft.com/azure/key-vault/general/rbac-access-policy",
+	"network":         "https://learn.microsoft.com/azure/key-vault/general/network-security",
+}
+
+// OpenAdvice shows Microsoft's advice on one of these in the user's browser.
+// The window names which, and never an address.
+func (s *Service) OpenAdvice(topic string) error {
+	link, ok := advice[topic]
+	if !ok {
+		return s.fail(nil, fmt.Errorf("there is no advice on %q", topic))
+	}
+	return s.fail(nil, s.o.OpenURL(link))
+}
