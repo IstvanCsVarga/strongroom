@@ -119,14 +119,14 @@ export function Details({ vault, item, version: wanted = "", again, made, write,
       <div className="buttons address">
         <button onClick={() => app.copyAddress({ ...place, version })}>Copy address</button>
         {!version && (
-          <button aria-label="Copy address with version" aria-disabled={!shown.version} onClick={() => shown.version && app.copyAddress({ ...place, version: shown.version })}>
+          <button aria-label="Copy address with version" aria-disabled={!shown.version} title={shown.version ? undefined : "The current version is not known yet"} onClick={() => shown.version && app.copyAddress({ ...place, version: shown.version })}>
             With version
           </button>
         )}
         {item.kind === Kind.Secret && (
           <button
             aria-label="Copy address as reference for an App Service"
-            title="What the settings of an App Service take in place of the value"
+            title={`What the settings of an App Service take in place of the value${version && ". With this version, the app stays with it"}`}
             onClick={() => app.copyAddress({ ...place, version, reference: true })}
           >
             As reference

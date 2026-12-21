@@ -44,7 +44,8 @@ export function useClipboard() {
       take(name, `${name} from ${vault}${only && ` (only ${only})`}`, service.Copy(vault, name, version, part));
     },
     copyAddress: ({ vault, kind, name, version = "", reference = false }: Place) => {
-      const what = `${reference ? "the reference to" : "the address of"} ${name}`;
+      // With a version it stays with that version, also when the item gets a new one.
+      const what = `${reference ? "the reference to" : "the address of"} ${name}${version && " with its version"}`;
       // Go never clears an address, and has no answer to this call.
       take(what, capital(what), service.CopyAddress(vault, kind, name, version, reference).then(() => 0), true);
     },
