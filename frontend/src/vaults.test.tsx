@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, onTestFinished, test } from "vitest";
 import { Kind, Reason } from "./api";
-import { ada, cancelled, contents, days, fabrikam, go, item, next, trouble, vault } from "./test/go";
+import { ada, cancelled, contents, contoso, days, fabrikam, go, item, next, trouble, vault } from "./test/go";
 import { later, open, start } from "./test/setup";
 
 const settings = { theme: "system", clipboardSeconds: 30, pins: [] as string[], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {} };
@@ -68,6 +68,85 @@ test("pinning a vault is saved", async () => {
   expect(go.SetPinned).toHaveBeenCalledExactlyOnceWith("sandbox", true);
   await user.click((await screen.findAllByRole("button", { name: "Unpin sandbox" }))[0]);
   expect(go.SetPinned).toHaveBeenLastCalledWith("sandbox", false);
+});
+
+/** folding has Go keep what is folded away in Contoso, in lower case as it does. */
+function folding(folded: string[] = []) {
+  go.Settings.mockImplementation(async () => ({ ...settings, folded: { [contoso]: folded, [fabrikam]: ["development"] } }));
+  go.SetFolded.mockImplementation(async (id, fold) => void (folded = [...folded.filter((f) => f !== id.toLowerCase()), ...(fold ? [id.toLowerCase()] : [])]));
+}
+
+test("the name of a subscription folds its vaults away, and shows them again", async () => {
+  folding();
+  const user = start();
+  const nav = within(await screen.findByRole("navigation", { name: "Vaults" }));
+  const name = await nav.findByRole("button", { name: "Production", expanded: true });
+  const list = document.getElementById(name.getAttribute("aria-controls")!)!;
+  expect(within(list).getAllByRole("button", { name: /^[a-z-]+$/ }).map((b) => b.textContent)).toEqual(["payments-prod", "web-prod"]);
+  await user.click(name);
+  expect(go.SetFolded).toHaveBeenCalledExactlyOnceWith("Production", true);
+  // Folded away, it says how many vaults it has.
+  expect(await nav.findByRole("button", { name: "Production 2", expanded: false })).toBe(name);
+  expect(list.hidden).toBe(true);
+  expect(nav.queryByRole("button", { name: "payments-prod" })).toBeNull();
+  // The other one is open, though another tenant has it folded away.
+  expect(nav.getByRole("button", { name: "Development", expanded: true })).toBeTruthy();
+  expect(nav.getByRole("button", { name: "sandbox" })).toBeTruthy();
+  await user.click(name);
+  expect(go.SetFolded).toHaveBeenLastCalledWith("Production", false);
+  expect(await nav.findByRole("button", { name: "payments-prod" })).toBeTruthy();
+  expect(nav.getByRole("button", { name: "Production", expanded: true })).toBe(name);
+  expect(list.hidden).toBe(false);
+});
+
+test("folding takes only the keyboard", async () => {
+  folding();
+  const user = start();
+  const name = await screen.findByRole("button", { name: "Development", expanded: true });
+  name.focus();
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(name.getAttribute("aria-expanded")).toBe("false"));
+  expect(screen.queryByRole("button", { name: "sandbox" })).toBeNull();
+  expect(document.activeElement).toBe(name);
+  await user.keyboard(" ");
+  expect(await screen.findByRole("button", { name: "sandbox" })).toBeTruthy();
+  expect(document.activeElement).toBe(name);
+  expect(go.SetFolded.mock.calls).toEqual([["Development", true], ["Development", false]]);
+});
+
+// Whoever searches wants every match, whatever was folded away before.
+test("a search shows what it finds in a folded subscription, and opens it", async () => {
+  folding(["production"]);
+  const user = start();
+  const nav = within(await screen.findByRole("navigation", { name: "Vaults" }));
+  await nav.findByRole("button", { name: "Production 2", expanded: false });
+  const search = nav.getByRole("searchbox", { name: "Find a vault" });
+  await user.type(search, "prod");
+  await waitFor(() => expect(nav.queryByRole("button", { name: "sandbox" })).toBeNull());
+  expect(within(nav.getByRole("group", { name: "Production" })).getAllByRole("button", { name: /^[a-z-]+$/ }).map((b) => b.textContent)).toEqual(["payments-prod", "web-prod"]);
+  // A name that could hide a match is no button for as long.
+  expect(nav.queryByRole("button", { name: /^Production/ })).toBeNull();
+  await user.click(nav.getByRole("button", { name: "web-prod" }));
+  expect(await screen.findByRole("tab", { name: "web-prod", selected: true })).toBeTruthy();
+  // Without a search, it is folded away as before.
+  expect(await nav.findByRole("button", { name: "Production 2", expanded: false })).toBeTruthy();
+  expect(nav.queryByRole("button", { name: "payments-prod" })).toBeNull();
+  await user.type(search, "pay{Enter}");
+  expect(await screen.findByRole("tab", { name: "payments-prod", selected: true })).toBeTruthy();
+  expect(go.SetFolded).not.toHaveBeenCalled();
+});
+
+test("a pinned vault stays where it is pinned when its subscription is folded away", async () => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["web-prod"], folded: { [contoso]: ["production", ""] } });
+  start();
+  const nav = within(await screen.findByRole("navigation", { name: "Vaults" }));
+  await nav.findByRole("button", { name: "Production 2", expanded: false });
+  expect(nav.getAllByRole("group").map((g) => [g.getAttribute("aria-label"), within(g).queryAllByRole("button", { name: /^[a-z-]+$/ }).map((b) => b.textContent)])).toEqual([
+    ["Pinned", ["web-prod"]],
+    ["Development", ["sandbox"]],
+    ["Production", []],
+  ]);
+  expect(nav.queryByRole("button", { name: /^Pinned/ })).toBeNull(); // nothing folds these away
 });
 
 test("searching and opening a vault takes only the keyboard", async () => {

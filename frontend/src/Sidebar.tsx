@@ -1,4 +1,4 @@
-import { useContext, useState, type KeyboardEvent, type RefObject } from "react";
+import { useContext, useId, useState, type KeyboardEvent, type RefObject } from "react";
 import { address, possible, type Target } from "./address";
 import { service, type Vault } from "./api";
 import { AppContext } from "./context";
@@ -22,6 +22,7 @@ type Props = {
 
 export function Sidebar({ vaults, active, open, search, ask, look }: Props) {
   const app = useContext(AppContext);
+  const lists = useId();
   const [query, setQuery] = useState("");
   const wanted = query.trim();
   const exact = address(query); // which is not a name to search for
@@ -29,6 +30,7 @@ export function Sidebar({ vaults, active, open, search, ask, look }: Props) {
 
   const all = vaults.value ?? [];
   const pins = [...(app.settings.pins ?? [])].sort();
+  const folded = app.settings.folded?.[app.session.tenant] ?? [];
   const listed = (name: string) => all.some((v) => v.name.toLowerCase() === name.toLowerCase());
   const matches = all.filter((v) => !exact && (!found || found.has(v.name)));
   const pinned = exact ? [] : found ? pins.filter((p) => !listed(p) && p.toLowerCase().includes(wanted.toLowerCase())) : pins;
@@ -67,24 +69,40 @@ export function Sidebar({ vaults, active, open, search, ask, look }: Props) {
         </label>
       </header>
       <div className="vaults">
-        {groups.map(({ id, name: group, vaults }) => (
-          <section key={id} role="group" aria-label={group}>
-            <h3 title={id ? `${group}, subscription ${id}` : undefined}>
-              {!id && <Icon.Pinned />}
-              {group}
-            </h3>
-            {vaults.map((name) => (
-              <div key={name} className="vault" data-active={name.toLowerCase() === active}>
-                <button aria-current={name.toLowerCase() === active} onClick={() => go(name)} title={name}>
-                  <Icon.Vault />
-                  <span>{name}</span>
-                </button>
-                {name === first && <Enter />}
-                <Pin name={name} />
+        {groups.map(({ id, name: group, vaults }, i) => {
+          // A search shows all that it has found, and nothing folds the pinned ones away.
+          const shown = !id || !!found || !folded.includes(id.toLowerCase());
+          return (
+            <section key={id} role="group" aria-label={group}>
+              <h3 title={id ? `${group}, subscription ${id}` : undefined}>
+                {id && !found ? (
+                  <button aria-expanded={shown} aria-controls={lists + i} onClick={() => void app.save(service.SetFolded(id, shown)).then(null, app.fail)}>
+                    <span>{group}</span>
+                    {!shown && <> <small>{vaults.length}</small></>}
+                    <Icon.Chevron />
+                  </button>
+                ) : (
+                  <>
+                    {!id && <Icon.Pinned />}
+                    {group}
+                  </>
+                )}
+              </h3>
+              <div id={lists + i} hidden={!shown}>
+                {vaults.map((name) => (
+                  <div key={name} className="vault" data-active={name.toLowerCase() === active}>
+                    <button aria-current={name.toLowerCase() === active} onClick={() => go(name)} title={name}>
+                      <Icon.Vault />
+                      <span>{name}</span>
+                    </button>
+                    {name === first && <Enter />}
+                    <Pin name={name} />
+                  </div>
+                ))}
               </div>
-            ))}
-          </section>
-        ))}
+            </section>
+          );
+        })}
         {exact && (
           <button className="by-name" onClick={() => go(exact.vault, exact.item)}>
             <span>
