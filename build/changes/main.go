@@ -1,4 +1,4 @@
-// Command changes says which jobs of the workflows a pull request needs. It
+// Command changes says which jobs of the build a pull request needs. It
 // reads the names of the files that the pull request changes, one in a line, and
 // writes the outputs of the job "Changes". With -all it says what everything
 // else gets: all of them.
@@ -22,14 +22,10 @@ type plan struct {
 	linux, linuxARM     bool
 	macOS, macOSIntel   bool
 	windows, windowsARM bool
-	// What CodeQL reads. It reads Go as one system builds it, so there is one
-	// reading for each.
-	goCode, goWindows, goMac bool
-	page, actions            bool
 }
 
 func everything() plan {
-	return plan{true, true, true, true, true, true, true, true, true, true, true, true}
+	return plan{true, true, true, true, true, true, true}
 }
 
 func planFor(files []string) plan {
@@ -51,30 +47,21 @@ func (p *plan) add(file string) {
 	}
 	three := func() { p.checks, p.linux, p.macOS, p.windows = true, true, true, true }
 	stem := strings.TrimSuffix(strings.TrimSuffix(name, ".go"), "_test")
-	read := stem+".go" == name // CodeQL leaves tests out
 	switch {
 	case stem != name && (strings.HasSuffix(stem, "_amd64") || strings.HasSuffix(stem, "_arm64")): // Go for one processor
 		*p = everything()
 	case only("darwin"):
 		p.checks, p.macOS, p.macOSIntel = true, true, true
-		p.goMac = p.goMac || read
 	case only("windows"):
 		p.checks, p.windows, p.windowsARM = true, true, true
-		p.goWindows = p.goWindows || read
 	case only("linux"), under("internal/clipboard/linux"):
 		p.checks, p.linux, p.linuxARM = true, true, true
-		p.goCode = p.goCode || read
 	case under("build"): // how all of them are built and packaged, and this program
 		*p = everything()
-	case under("testdata"): // the tests of the window read it, and there is a page in it
+	case under("testdata"), // the tests of the window read it
+		strings.HasSuffix(name, ".go"),
+		under("frontend"): // every system shows the page with a web view of its own
 		three()
-		p.goCode, p.page = true, true
-	case strings.HasSuffix(name, ".go"): // a pull request has it read for Linux, and master for the others too
-		three()
-		p.goCode = p.goCode || read
-	case under("frontend"): // every system shows the page with a web view of its own
-		three()
-		p.page = true
 	case under("docs"), !strings.Contains(file, "/") && strings.HasSuffix(name, ".md"):
 	case under(".github/ISSUE_TEMPLATE"), file == ".github/PULL_REQUEST_TEMPLATE.md", file == ".github/CODEOWNERS",
 		file == ".github/release.yml", file == ".github/dependabot.yml", file == ".gitignore": // only GitHub and git read these
@@ -85,17 +72,8 @@ func (p *plan) add(file string) {
 
 // outputs has a line for each output of the job.
 func (p plan) outputs() string {
-	var languages []string
-	for _, language := range []struct {
-		name string
-		read bool
-	}{{"go", p.goCode}, {"go-windows", p.goWindows}, {"go-darwin", p.goMac}, {"javascript-typescript", p.page}, {"actions", p.actions}} {
-		if language.read {
-			languages = append(languages, `"`+language.name+`"`)
-		}
-	}
-	return fmt.Sprintf("checks=%t\nlinux=%t\nlinux_arm=%t\nmacos=%t\nmacos_intel=%t\nwindows=%t\nwindows_arm=%t\ncodeql=[%s]\n",
-		p.checks, p.linux, p.linuxARM, p.macOS, p.macOSIntel, p.windows, p.windowsARM, strings.Join(languages, ","))
+	return fmt.Sprintf("checks=%t\nlinux=%t\nlinux_arm=%t\nmacos=%t\nmacos_intel=%t\nwindows=%t\nwindows_arm=%t\n",
+		p.checks, p.linux, p.linuxARM, p.macOS, p.macOSIntel, p.windows, p.windowsARM)
 }
 
 func main() {

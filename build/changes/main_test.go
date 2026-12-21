@@ -16,7 +16,7 @@ func short(p plan) string {
 		switch value {
 		case "true":
 			runs = append(runs, name)
-		case "false", "[]":
+		case "false":
 		default:
 			runs = append(runs, name+"="+value)
 		}
@@ -26,7 +26,7 @@ func short(p plan) string {
 
 const (
 	three = "checks linux macos windows"
-	all   = `checks linux linux_arm macos macos_intel windows windows_arm codeql=["go","go-windows","go-darwin","javascript-typescript","actions"]`
+	all   = "checks linux linux_arm macos macos_intel windows windows_arm"
 )
 
 func TestWhatAChangeRuns(t *testing.T) {
@@ -42,32 +42,32 @@ func TestWhatAChangeRuns(t *testing.T) {
 			".github/release.yml", ".github/dependabot.yml", ".gitignore",
 		}, ""},
 
-		{"the page", []string{"frontend/src/App.tsx"}, three + ` codeql=["javascript-typescript"]`},
-		{"what the page is built from", []string{"frontend/package-lock.json"}, three + ` codeql=["javascript-typescript"]`},
-		{"Go for every system", []string{"internal/app/changes.go"}, three + ` codeql=["go"]`},
-		{"Go for two systems", []string{"internal/auth/cli_unix.go"}, three + ` codeql=["go"]`},
-		{"what the tests of the window read", []string{"testdata/hostile.js"}, three + ` codeql=["go","javascript-typescript"]`},
-		{"the page and Go", []string{"frontend/src/api.ts", "backend.go"}, three + ` codeql=["go","javascript-typescript"]`},
+		{"the page", []string{"frontend/src/App.tsx"}, three},
+		{"what the page is built from", []string{"frontend/package-lock.json"}, three},
+		{"Go for every system", []string{"internal/app/changes.go"}, three},
+		{"Go for two systems", []string{"internal/auth/cli_unix.go"}, three},
+		{"what the tests of the window read", []string{"testdata/hostile.js"}, three},
+		{"the page and Go", []string{"frontend/src/api.ts", "backend.go"}, three},
 
-		{"Go for macOS", []string{"native_darwin.go"}, `checks macos macos_intel codeql=["go-darwin"]`},
+		{"Go for macOS", []string{"native_darwin.go"}, `checks macos macos_intel`},
 		{"a test for macOS", []string{"window_darwin_test.go"}, "checks macos macos_intel"},
 		{"the package for macOS", []string{"build/darwin/Info.plist"}, "checks macos macos_intel"},
-		{"Go for Windows", []string{"internal/auth/cli_windows.go"}, `checks windows windows_arm codeql=["go-windows"]`},
+		{"Go for Windows", []string{"internal/auth/cli_windows.go"}, `checks windows windows_arm`},
 		{"a test for Windows", []string{"build/windows/store_test.go"}, "checks windows windows_arm"},
 		{"the packages for Windows", []string{"build/windows/installer.nsi", "build/windows/store/AppxManifest.xml"}, "checks windows windows_arm"},
-		{"Go for Linux", []string{"internal/auth/tokens_linux.go"}, `checks linux linux_arm codeql=["go"]`},
+		{"Go for Linux", []string{"internal/auth/tokens_linux.go"}, `checks linux linux_arm`},
 		{"a test for Linux", []string{"mouse_linux_test.go"}, "checks linux linux_arm"},
-		{"a folder for Linux", []string{"internal/clipboard/linux/wayland.go"}, `checks linux linux_arm codeql=["go"]`},
+		{"a folder for Linux", []string{"internal/clipboard/linux/wayland.go"}, `checks linux linux_arm`},
 		{"a test in the folder for Linux", []string{"internal/clipboard/linux/board_test.go"}, "checks linux linux_arm"},
 		{"the packages for Linux", []string{"build/linux/nfpm.yaml"}, "checks linux linux_arm"},
-		{"two systems", []string{"native_darwin.go", "native_windows.go"}, `checks macos macos_intel windows windows_arm codeql=["go-windows","go-darwin"]`},
-		{"one system and all", []string{"native_darwin.go", "main.go"}, `checks linux macos macos_intel windows codeql=["go","go-darwin"]`},
+		{"two systems", []string{"native_darwin.go", "native_windows.go"}, `checks macos macos_intel windows windows_arm`},
+		{"one system and all", []string{"native_darwin.go", "main.go"}, `checks linux macos macos_intel windows`},
 		{"a test for every system", []string{"internal/app/changes_test.go"}, three},
-		{"a test and what it tests", []string{"internal/app/changes_test.go", "internal/app/changes.go"}, three + ` codeql=["go"]`},
+		{"a test and what it tests", []string{"internal/app/changes_test.go", "internal/app/changes.go"}, three},
 
-		{"a document next to code", []string{"README.md", "main.go"}, three + ` codeql=["go"]`},
-		{"a file that moved", []string{"docs/notes.md", "internal/app/notes.go"}, three + ` codeql=["go"]`},
-		{"Go where documents are", []string{"docs/example.go"}, three + ` codeql=["go"]`},
+		{"a document next to code", []string{"README.md", "main.go"}, three},
+		{"a file that moved", []string{"docs/notes.md", "internal/app/notes.go"}, three},
+		{"Go where documents are", []string{"docs/example.go"}, three},
 		{"a document in the code", []string{"internal/app/README.md"}, all},
 
 		{"Go for one processor", []string{"internal/egress/proxy_linux_arm64.go"}, all},
@@ -101,7 +101,7 @@ func TestEverything(t *testing.T) {
 
 // A name that only one side knows would be empty for the other, and a job that
 // asks for it would then always run, or its second processor never.
-func TestTheWorkflowsReadWhatIsWritten(t *testing.T) {
+func TestTheBuildReadsWhatIsWritten(t *testing.T) {
 	var written []string
 	for line := range strings.Lines(everything().outputs()) {
 		name, _, _ := strings.Cut(line, "=")
@@ -109,27 +109,26 @@ func TestTheWorkflowsReadWhatIsWritten(t *testing.T) {
 	}
 
 	var read []string
-	for _, file := range []string{"build.yml", "codeql.yml"} {
-		text := workflow(t, file)
-		asked := regexp.MustCompile(`needs\.changes\.outputs\.(\w+)`).FindAllStringSubmatch(text, -1)
-		if len(asked) == 0 {
-			t.Errorf("%s asks nothing of what this program says", file)
+	const file = "build.yml"
+	text := workflow(t, file)
+	asked := regexp.MustCompile(`needs\.changes\.outputs\.(\w+)`).FindAllStringSubmatch(text, -1)
+	if len(asked) == 0 {
+		t.Errorf("%s asks nothing of what this program says", file)
+	}
+	for _, found := range asked {
+		name := found[1]
+		read = append(read, name)
+		if !slices.Contains(written, name) {
+			t.Errorf("%s asks for %q, which this program does not write: it writes %q", file, name, written)
 		}
-		for _, found := range asked {
-			name := found[1]
-			read = append(read, name)
-			if !slices.Contains(written, name) {
-				t.Errorf("%s asks for %q, which this program does not write: it writes %q", file, name, written)
-			}
-			// What a job asks for comes from the job "Changes", which has to pass it on.
-			if !strings.Contains(text, name+": ${{ steps.sort.outputs."+name+" }}") {
-				t.Errorf("%s: the job Changes does not pass %q on", file, name)
-			}
+		// What a job asks for comes from the job "Changes", which has to pass it on.
+		if !strings.Contains(text, name+": ${{ steps.sort.outputs."+name+" }}") {
+			t.Errorf("%s: the job Changes does not pass %q on", file, name)
 		}
-		// Whoever waits for "true" does not run when the name is not known.
-		if wrong := regexp.MustCompile(`needs\.changes\.outputs\.\w+ *[!=]= *'true'`).FindString(text); wrong != "" {
-			t.Errorf("%s: %s: a job has to run unless the answer is 'false'", file, wrong)
-		}
+	}
+	// Whoever waits for "true" does not run when the name is not known.
+	if wrong := regexp.MustCompile(`needs\.changes\.outputs\.\w+ *[!=]= *'true'`).FindString(text); wrong != "" {
+		t.Errorf("%s: %s: a job has to run unless the answer is 'false'", file, wrong)
 	}
 	for _, name := range written {
 		if !slices.Contains(read, name) {
@@ -139,18 +138,32 @@ func TestTheWorkflowsReadWhatIsWritten(t *testing.T) {
 }
 
 // Branch protection only waits for the job CI. A job that it does not wait for
-// could fail without anybody being stopped.
+// could fail without anybody being stopped. So it is the last job of the
+// build, waits for all the others, and is word for word what is written here:
+// whoever changes it has to change it here as well, and nothing gets into it by
+// the way that lets a failure pass.
 func TestCIWaitsForEveryJob(t *testing.T) {
 	text := workflow(t, "build.yml")
 	_, jobs, _ := strings.Cut(text, "\njobs:\n")
 	var names []string
-	for _, found := range regexp.MustCompile(`(?m)^  (\w+):$`).FindAllStringSubmatch(jobs, -1) {
+	for _, found := range regexp.MustCompile(`(?m)^  ([^\s#][^:]*):`).FindAllStringSubmatch(jobs, -1) {
 		names = append(names, found[1])
 	}
 	if len(names) < 8 || names[len(names)-1] != "ci" {
 		t.Fatalf("the jobs are %q, and the last one is not ci", names)
 	}
-	last := jobs[strings.Index(jobs, "\n  ci:\n"):]
+	last := jobs[strings.Index(jobs, "\n  ci:\n")+1:]
+	if got, want := strings.Split(last, "\n"), strings.Split(ciJob, "\n"); !slices.Equal(got, want) {
+		for i := range got {
+			if i >= len(want) || got[i] != want[i] {
+				t.Errorf("ci is not what it was, from its line %d: %q", i+1, got[i])
+				break
+			}
+		}
+		if len(got) < len(want) {
+			t.Error("ci has lost its end")
+		}
+	}
 	needs := regexp.MustCompile(`(?m)^    needs: \[(.*)\]$`).FindStringSubmatch(last)
 	if needs == nil {
 		t.Fatal("ci does not say what it waits for")
@@ -158,21 +171,33 @@ func TestCIWaitsForEveryJob(t *testing.T) {
 	if got, want := strings.Split(needs[1], ", "), names[:len(names)-1]; !slices.Equal(got, want) {
 		t.Errorf("ci waits for %q\nand the jobs are %q", got, want)
 	}
-	for _, line := range []string{
-		"    name: CI\n",
-		"    if: ${{ always() }}\n",
-		"      actions: read ",
-		`          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS"` + "\n",
-		"          NEEDS: ${{ toJSON(needs) }}\n",
-		`/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \` + "\n",
-		`            --jq '.jobs[] | select(.status == "completed") | "\(.conclusion) \(.name)"' | tee jobs` + "\n",
-		"          if [ ! -s jobs ] || grep -v -E '^(success|skipped) ' jobs; then exit 1; fi\n",
-	} {
-		if !strings.Contains(last, line) {
-			t.Errorf("ci has no %q", line)
-		}
+	// The step of ci has no shell of its own.
+	if !strings.Contains(text, "\ndefaults:\n  run:\n    shell: bash\n") {
+		t.Error("build.yml has no shell that fails if one side of a pipe does")
 	}
 }
+
+const ciJob = `  ci:
+    name: CI
+    needs: [changes, checks, linux, macos, installer, store, windows]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read # for the list of the jobs of this run
+    steps:
+      - run: |
+          echo "$NEEDS"
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS"
+          # GitHub's own list as well. It once cancelled a job for which it had
+          # found no runner, and this job was told nothing of it.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.status == "completed") | "\(.conclusion) \(.name)"' | tee jobs
+          if [ ! -s jobs ] || grep -v -E '^(success|skipped) ' jobs; then exit 1; fi
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
+`
 
 // A called workflow gets no more than its caller lets it have. If a job of
 // build.yml asks for more than the release gives, GitHub starts none of the
@@ -217,49 +242,55 @@ func permissions(text string) map[string]string {
 	return found
 }
 
-// CodeQL reads Go as one system builds it. A reading that the workflow does not
-// know would be one more for Linux under another name.
-func TestCodeQLKnowsEveryReading(t *testing.T) {
+// master only takes a pull request that every reading of CodeQL has reported
+// on, so every pull request gets them all: nothing picks among them. That is
+// GitHub's to hold, with a rule of the repository. This is about what a
+// reading gets to read: Go as one system builds it, and as a release builds
+// it. A reading that the workflow does not know would be one more for Linux
+// under another name.
+func TestCodeQLHasEveryReading(t *testing.T) {
 	text := workflow(t, "codeql.yml")
 	for _, line := range []string{
-		"    runs-on: ${{ matrix.language == 'go-darwin' && 'macos-26' || 'ubuntu-24.04' }}\n",
+		"\n  analyze:\n    name: Analyze\n    runs-on: ${{ matrix.language == 'go-darwin' && 'macos-26' || 'ubuntu-24.04' }}\n",
+		"        language: [go, go-windows, go-darwin, javascript-typescript, actions]\n",
 		"      - if: matrix.language == 'go-windows'\n        run: echo GOOS=windows >> \"$GITHUB_ENV\"\n",
 		"          languages: ${{ startsWith(matrix.language, 'go') && 'go' || matrix.language }}\n",
+		"        run: |\n          go build ./...\n          go build -tags production ./...\n",
 		"          category: /language:${{ matrix.language }}\n",
 	} {
 		if !strings.Contains(text, line) {
 			t.Errorf("codeql.yml has no %q", line)
 		}
 	}
-	_, list, _ := strings.Cut(everything().outputs(), "codeql=")
-	for _, reading := range regexp.MustCompile(`"(go-[^"]*)"`).FindAllStringSubmatch(list, -1) {
-		if !strings.Contains(text, "matrix.language == '"+reading[1]+"'") {
-			t.Errorf("codeql.yml does not know the reading %q", reading[1])
-		}
+	// If a release is built with other tags one day, CodeQL has to read those.
+	how, err := os.ReadFile("../../Taskfile.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(how), "{{else}}-tags production -trimpath ") {
+		t.Error("Taskfile.yml no longer builds a release with the tag production alone")
 	}
 }
 
 // Nothing may have to be fetched before the first job can say what runs.
 func TestSortingNeedsNothingButTheRunner(t *testing.T) {
-	for _, file := range []string{"build.yml", "codeql.yml"} {
-		text := workflow(t, file)
-		_, rest, _ := strings.Cut(text, "\n  changes:\n")
-		job := regexp.MustCompile(`\n  \w+:\n`).Split(rest, 2)[0]
-		if uses := regexp.MustCompile(`uses: (\S+)`).FindAllStringSubmatch(job, -1); len(uses) != 1 || !strings.HasPrefix(uses[0][1], "actions/checkout@") {
-			t.Errorf("%s: the job Changes uses %q, and may only use actions/checkout", file, uses)
+	text := workflow(t, "build.yml")
+	_, rest, _ := strings.Cut(text, "\n  changes:\n")
+	job := regexp.MustCompile(`\n  \w+:\n`).Split(rest, 2)[0]
+	if uses := regexp.MustCompile(`uses: (\S+)`).FindAllStringSubmatch(job, -1); len(uses) != 1 || !strings.HasPrefix(uses[0][1], "actions/checkout@") {
+		t.Errorf("the job Changes uses %q, and may only use actions/checkout", uses)
+	}
+	for _, line := range []string{
+		`          cp build/changes/main.go "$RUNNER_TEMP/changes.go"` + "\n",
+		`GOTOOLCHAIN=local GOPROXY=off go run changes.go "$@"`,
+	} {
+		if !strings.Contains(job, line) {
+			t.Errorf("the job Changes has no %q", line)
 		}
-		for _, line := range []string{
-			`          cp build/changes/main.go "$RUNNER_TEMP/changes.go"` + "\n",
-			`GOTOOLCHAIN=local GOPROXY=off go run changes.go "$@"`,
-		} {
-			if !strings.Contains(job, line) {
-				t.Errorf("%s: the job Changes has no %q", file, line)
-			}
-		}
-		// Without it, a pipe passes when the program on its left has failed.
-		if !strings.Contains(job, "        shell: bash") && !strings.Contains(text, "\ndefaults:\n  run:\n    shell: bash\n") {
-			t.Errorf("%s: the job Changes does not say which shell runs it", file)
-		}
+	}
+	// Without it, a pipe passes when the program on its left has failed.
+	if !strings.Contains(text, "\ndefaults:\n  run:\n    shell: bash\n") {
+		t.Error("build.yml does not say which shell runs its steps")
 	}
 }
 
