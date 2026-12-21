@@ -245,3 +245,43 @@ func TestRecoverWaitsUntilItIsThere(t *testing.T) {
 		}
 	})
 }
+
+// A vault with purge protection keeps what is deleted until its day, and Azure
+// says so with each deleted secret: only a level with "Purgeable" in it lets
+// anybody purge. What Azure does not say, nobody knows.
+func TestDeletedSecretsSayWhetherTheyAreProtected(t *testing.T) {
+	for attributes, want := range map[string]bool{
+		`"recoveryLevel":"Recoverable+Purgeable"`:                       false,
+		`"recoveryLevel":"CustomizedRecoverable+Purgeable"`:             false,
+		`"recoveryLevel":"Recoverable"`:                                 true,
+		`"recoveryLevel":"CustomizedRecoverable"`:                       true,
+		`"recoveryLevel":"Recoverable+ProtectedSubscription"`:           true,
+		`"recoveryLevel":"CustomizedRecoverable+ProtectedSubscription"`: true,
+		`"recoveryLevel":"Something"`:                                   true,
+		`"enabled":true`:                                                false, // it does not say
+	} {
+		az := fakeazure.New(vault("myvault"))
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" {
+				return false
+			}
+			_, _ = w.Write([]byte(`{"value":[{"id":"https://myvault.vault.azure.net/secrets/a","deletedDate":1,"attributes":{` + attributes + `}}]}`))
+			return true
+		}
+		client, _ := connect(az)
+		if gone, err := client.DeletedSecrets(t.Context(), "myvault"); err != nil || len(gone) != 1 || gone[0].Protected != want {
+			t.Errorf("%s: got %+v, %v", attributes, gone, err)
+		}
+	}
+	for _, tt := range []struct {
+		protected bool
+		keeps     int
+	}{{false, 0}, {false, 7}, {true, 0}, {true, 7}} {
+		v := vault("myvault")
+		v.Protected, v.Keeps, v.Deleted = tt.protected, tt.keeps, []*fakeazure.Deleted{{Object: secret("a")}}
+		client, _ := connect(fakeazure.New(v))
+		if gone, err := client.DeletedSecrets(t.Context(), "myvault"); err != nil || len(gone) != 1 || gone[0].Protected != tt.protected {
+			t.Errorf("%+v: got %+v, %v", tt, gone, err)
+		}
+	}
+}

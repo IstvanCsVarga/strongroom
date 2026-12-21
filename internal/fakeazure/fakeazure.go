@@ -436,11 +436,14 @@ func describe(v *Vault, kind string, o *Object, ver *Version, withVersion bool) 
 	if withVersion {
 		id += "/" + ver.ID
 	}
-	attributes := map[string]any{"enabled": !ver.Disabled, "recoveryLevel": "Recoverable+Purgeable", "recoverableDays": days}
+	attributes := map[string]any{"enabled": !ver.Disabled, "recoveryLevel": "Recoverable", "recoverableDays": days}
+	if v.Keeps > 0 {
+		attributes["recoveryLevel"], attributes["recoverableDays"] = "CustomizedRecoverable", v.Keeps
+	}
 	if v.Forgets {
 		attributes["recoveryLevel"], attributes["recoverableDays"] = "Purgeable", 0
-	} else if v.Keeps > 0 {
-		attributes["recoveryLevel"], attributes["recoverableDays"] = "CustomizedRecoverable+Purgeable", v.Keeps
+	} else if !v.Protected {
+		attributes["recoveryLevel"] = attributes["recoveryLevel"].(string) + "+Purgeable"
 	}
 	for name, t := range map[string]time.Time{"created": ver.Created, "updated": ver.Updated, "exp": ver.Expires, "nbf": ver.NotBefore} {
 		if !t.IsZero() {

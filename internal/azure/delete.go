@@ -98,6 +98,16 @@ type DeletedSecret struct {
 	Name    string     `json:"name"`
 	Deleted time.Time  `json:"deleted"`
 	Until   *time.Time `json:"until"` // when it will be gone for good
+	// Protected says that the vault has purge protection: nobody can remove the
+	// secret for good before Until.
+	Protected bool `json:"protected"`
+}
+
+// protected tells whether Azure says that nobody can purge what is deleted.
+// Only a level with "Purgeable" in it lets somebody do that. Without a level,
+// nobody knows.
+func protected(level *string) bool {
+	return level != nil && !strings.Contains(*level, "Purgeable")
 }
 
 // DeletedSecrets lists the secrets that can be brought back, the last one that
@@ -119,7 +129,7 @@ func (c *Client) DeletedSecrets(ctx context.Context, vault string) ([]DeletedSec
 				continue
 			}
 			if i := newItem(Secret, (*string)(s.ID), nil); i.Name != "" {
-				deleted = append(deleted, DeletedSecret{i.Name, value(s.DeletedDate), s.ScheduledPurgeDate})
+				deleted = append(deleted, DeletedSecret{i.Name, value(s.DeletedDate), s.ScheduledPurgeDate, protected(value(s.Attributes).RecoveryLevel)})
 			}
 		}
 	}

@@ -128,8 +128,8 @@ const company: Service = {
     return true;
   },
   DeletedSecrets: async () => [
-    { name: "old-login", deleted: days(-3), until: days(87) },
-    { name: "older-login", deleted: days(-80), until: null },
+    { name: "old-login", deleted: days(-3), until: days(87), protected: false },
+    { name: "older-login", deleted: days(-80), until: null, protected: false },
   ],
   RecoverSecret: async (vault, name) => {
     contents[vault] = [...contents[vault], item(Kind.Secret, name)];
