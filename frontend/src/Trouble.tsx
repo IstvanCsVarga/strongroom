@@ -146,10 +146,12 @@ type TroubleProps = {
   /** fix is something that Strongroom can do about it here. */
   fix?: Action;
   retry?: () => void;
+  /** says is what the problem means where it happened, if that is not what it usually means. */
+  says?: Pick<Help, "title" | "text">;
 };
 
-export function Trouble({ problem, vault = "", change, role, fix, retry }: TroubleProps) {
-  const { title, text, action = fix } = help(problem, vault, useContext(AppContext), change, role);
+export function Trouble({ problem, vault = "", change, role, fix, retry, says }: TroubleProps) {
+  const { title, text, action = fix } = { ...help(problem, vault, useContext(AppContext), change, role), ...says };
   return (
     <div className="trouble" role="alert">
       <Icon.Warning />
