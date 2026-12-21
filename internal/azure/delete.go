@@ -272,28 +272,25 @@ func (c *Client) Purge(ctx context.Context, vault string, kind Kind, name string
 		return unsure(change, err)
 	}
 	// Azure's yes to this has no words, so it cannot say what it is about, and
-	// anything could pass for it. Whether the item is still there tells. Nobody
-	// waits because of an answer that will stay the same.
-	there := true
+	// anything could pass for it. Only the list that the user has read tells
+	// whether the item is gone, and a look that fails says nothing about it.
+	listed, there := false, true
 	settle(ctx, func() bool {
-		there = v.deleted(ctx, kind, name) == nil
+		now, err := c.DeletedItems(ctx, vault, kind)
+		if err != nil {
+			return false
+		}
+		listed = true
+		there = slices.ContainsFunc(now, func(d DeletedItem) bool {
+			return strings.EqualFold(d.Name, name) && d.Deleted.Equal(seen.Deleted)
+		})
 		return !there
 	})
-	if there {
+	switch {
+	case !listed:
+		return &finding{Unsure, "Azure said yes to the purge, but did not say whether " + name + " is gone. Look at the deleted items once more"}
+	case there:
 		return &finding{Unsure, "Azure said yes, but " + name + " is still among the deleted " + string(kind) + "s of " + vault}
 	}
 	return nil
-}
-
-// deleted has no error if the vault still keeps something deleted of that name.
-func (v *vaultClient) deleted(ctx context.Context, kind Kind, name string) (err error) {
-	switch kind {
-	case Secret:
-		_, err = v.secrets.GetDeletedSecret(ctx, name, nil)
-	case Key:
-		_, err = v.keys.GetDeletedKey(ctx, name, nil)
-	case Certificate:
-		_, err = v.certificates.GetDeletedCertificate(ctx, name, nil)
-	}
-	return err
 }

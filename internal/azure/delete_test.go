@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/IstvanCsVarga/strongroom/internal/egress"
 	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
 )
 
@@ -445,40 +446,129 @@ func TestPurgeWithoutKnowingWhetherTheVaultIsProtected(t *testing.T) {
 	}
 }
 
+// old makes what a vault keeps an hour old, for tests whose clock is made up
+// and stands before t0.
+func old(v *fakeazure.Vault) *fakeazure.Vault {
+	for _, d := range slices.Concat(v.Deleted, v.DeletedKeys, v.DeletedCertificates) {
+		d.At = time.Now().Add(-time.Hour)
+	}
+	return v
+}
+
 // Azure's yes to a purge has no words, unlike its others, so it cannot say what
-// it is about. Whether the secret is still among the deleted ones tells.
+// it is about. Whether the thing is still among the deleted ones of its kind
+// tells.
 func TestPurgeLooksWhetherTheSecretIsGone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		for kind, name := range map[Kind]string{Secret: "old-secret", Key: "old-key", Certificate: "old-cert"} {
+			v := old(bin())
+			az := fakeazure.New(v)
+			az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Header.Get("Authorization") == "" || r.Method != http.MethodDelete {
+					return false
+				}
+				w.WriteHeader(http.StatusNoContent) // and nothing is purged
+				return true
+			}
+			client, _ := connect(az)
+			from := time.Now()
+			name = strings.ToUpper(name) // which is the same name to Azure
+			if p := Explain(purge(t, client, kind, name)); p == nil || p.Reason != Unsure || !strings.Contains(p.Message, name+" is still among the deleted "+string(kind)+"s") || time.Since(from) > 2*time.Minute {
+				t.Errorf("%s: got %+v after %v", kind, p, time.Since(from))
+			}
+			if c := changes(az); !slices.Equal(c, []string{"DELETE myvault /deleted" + string(kind) + "s/" + name}) {
+				t.Errorf("%s: sent %v", kind, c)
+			}
+		}
+	})
+}
+
+// Only Azure's own word tells that something is gone. A look that fails says
+// nothing about it: Azure may be busy, the network may be in trouble, and
+// whoever may purge may not always look.
+func TestPurgeTakesNoFailedLookForGone(t *testing.T) {
+	for how, status := range map[string]int{
+		"a fault":             http.StatusInternalServerError,
+		"too many requests":   http.StatusTooManyRequests,
+		"a no without a word": http.StatusForbidden,
+		"no answer":           0,
+	} {
+		t.Run(how, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				v := vault("myvault")
+				v.Deleted = []*fakeazure.Deleted{{Object: secret("a"), At: time.Now().Add(-time.Hour)}}
+				sent := false
+				look := func(r *http.Request) bool {
+					return sent && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/deletedsecrets")
+				}
+				az := &losing{Azure: fakeazure.New(v), lost: func(r *http.Request) bool { return status == 0 && look(r) }}
+				az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+					switch {
+					case r.Header.Get("Authorization") == "":
+						return false
+					case r.Method == http.MethodDelete:
+						sent = true
+						w.WriteHeader(http.StatusNoContent) // and nothing is purged
+					case status != 0 && look(r):
+						w.WriteHeader(status)
+					default:
+						return false
+					}
+					return true
+				}
+				client := New(&fakeCredential{}, egress.New(az))
+				from := time.Now()
+				p := Explain(purge(t, client, Secret, "a"))
+				if p == nil || p.Reason != Unsure || !strings.Contains(p.Message, "did not say whether a is gone") {
+					t.Errorf("got %+v", p)
+				}
+				// It has looked again and again, but not forever.
+				if took := time.Since(from); took < 50*time.Second || took > 5*time.Minute {
+					t.Errorf("it took %v", took)
+				}
+				if c := changes(az.Azure); !slices.Equal(c, []string{"DELETE myvault /deletedsecrets/a"}) || len(v.Deleted) != 1 {
+					t.Errorf("sent %v, and %d are left", c, len(v.Deleted))
+				}
+			})
+		})
+	}
+}
+
+// Azure's list can still have something for a moment after it is purged. That
+// does not stay so, and then nobody has to be told that it is unclear.
+func TestPurgeWaitsUntilTheListHasCaughtUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		at := time.Now().Add(-time.Hour)
 		v := vault("myvault")
-		v.Deleted = []*fakeazure.Deleted{{Object: secret("a"), At: time.Now().Add(-time.Hour)}}
+		v.Deleted = []*fakeazure.Deleted{{Object: secret("a"), At: at}}
 		az := fakeazure.New(v)
+		looks := 0 // since it was purged
 		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
-			if r.Header.Get("Authorization") == "" || r.Method != http.MethodDelete {
+			if r.Header.Get("Authorization") == "" || len(v.Deleted) > 0 || r.Method != http.MethodGet || r.URL.Path != "/deletedsecrets" {
 				return false
 			}
-			w.WriteHeader(http.StatusNoContent) // and nothing is purged
+			if looks++; looks > 2 {
+				return false
+			}
+			_, _ = w.Write([]byte(`{"value":[{"id":"https://myvault.vault.azure.net/secrets/a","deletedDate":` + strconv.FormatInt(at.Unix(), 10) + `,"attributes":{"recoveryLevel":"Recoverable+Purgeable"}}]}`))
 			return true
 		}
 		client, _ := connect(az)
 		from := time.Now()
-		if p := Explain(purge(t, client, Secret, "a")); p == nil || p.Reason != Unsure || !strings.Contains(p.Message, "still") || time.Since(from) > 2*time.Minute {
-			t.Errorf("got %+v after %v", p, time.Since(from))
-		}
-		if c := changes(az); !slices.Equal(c, []string{"DELETE myvault /deletedsecrets/a"}) {
-			t.Errorf("sent %v", c)
+		if err := purge(t, client, Secret, "a"); err != nil || time.Since(from) < 3*time.Second || time.Since(from) > 10*time.Second || looks != 3 {
+			t.Errorf("got %v after %v and %d looks", err, time.Since(from), looks)
 		}
 
-		// Whoever may purge may not always read one deleted secret. Nobody waits
-		// because of an answer that will stay the same, and Azure's yes stands.
-		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
-			if r.Header.Get("Authorization") == "" || r.Method != http.MethodGet || r.URL.Path != "/deletedsecrets/a" {
-				return false
+		// Another one of that name, deleted meanwhile, is not the one that was purged.
+		az.Change(func() { v.Deleted = []*fakeazure.Deleted{{Object: secret("b"), At: at}} })
+		az.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") != "" && r.Method == http.MethodDelete {
+				v.Deleted = append(v.Deleted, &fakeazure.Deleted{Object: secret("b"), At: at.Add(time.Minute)})
 			}
-			w.WriteHeader(http.StatusForbidden)
-			return true
+			return false
 		}
 		from = time.Now()
-		if err := purge(t, client, Secret, "a"); err != nil || time.Since(from) > 10*time.Second || len(v.Deleted) != 0 {
+		if err := purge(t, client, Secret, "b"); err != nil || time.Since(from) > time.Second || len(v.Deleted) != 1 {
 			t.Errorf("got %v after %v, and %d are left", err, time.Since(from), len(v.Deleted))
 		}
 	})
