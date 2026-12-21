@@ -158,8 +158,12 @@ func (c *Client) MakeCurrent(ctx context.Context, vault, name string, seen Resto
 }
 
 // NotRead is CopySecret's error if it is the vault from that has kept the copy
-// from being made. Nothing was asked of the other vault then.
-type NotRead struct{ Err error }
+// from being made. Nothing was asked of the other vault then. Managed says that
+// the secret belongs to a certificate.
+type NotRead struct {
+	Err     error
+	Managed bool
+}
 
 func (e *NotRead) Error() string { return e.Err.Error() }
 func (e *NotRead) Unwrap() error { return e.Err }
@@ -180,10 +184,10 @@ func (c *Client) CopySecret(ctx context.Context, from, name, to, as string) (Ite
 	}
 	secret, now, err := v.read(ctx, name, "")
 	if err != nil {
-		return Item{}, &NotRead{err}
+		return Item{}, &NotRead{Err: err}
 	}
 	if now.Managed {
-		return Item{}, &NotRead{fmt.Errorf("%s belongs to a certificate, and Strongroom does not copy those", name)}
+		return Item{}, &NotRead{fmt.Errorf("%s belongs to a certificate, and Strongroom does not copy those", name), true}
 	}
 	return c.CreateSecret(ctx, to, as, secret, Properties{Enabled: true, Expires: now.Expires, NotBefore: now.NotBefore, ContentType: now.ContentType, Tags: now.Tags})
 }
