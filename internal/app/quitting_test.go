@@ -70,6 +70,16 @@ func TestQuittingAsksWhileSecretsAreOnTheirWay(t *testing.T) {
 						if !yes && f.quits != 0 {
 							t.Error("it has quit after a no")
 						}
+						// A no is for that try. The next one is asked about like the first.
+						if !yes {
+							if MayQuit(f.Service) {
+								t.Error("it may quit at once after a no")
+							}
+							synctest.Wait()
+							if len(asked) != 2 || asked[1] != tt.want || f.quits != 0 {
+								t.Errorf("after a no it asked %+v and has quit %d times, want %+v once more", asked, f.quits, tt.want)
+							}
+						}
 						// After a yes it quits. The system asks once more then, and the user is not.
 						if yes && (f.quits != 1 || !MayQuit(f.Service)) {
 							t.Errorf("it has quit %d times after a yes", f.quits)
@@ -84,11 +94,38 @@ func TestQuittingAsksWhileSecretsAreOnTheirWay(t *testing.T) {
 						t.Error("it may not quit after the end")
 					}
 					synctest.Wait()
-					if len(asked) != 1 {
+					if want := map[bool]int{false: 2, true: 1}[yes]; len(asked) != want {
 						t.Errorf("asked %d times: %+v", len(asked), asked)
 					}
 				})
 			})
 		}
+	}
+}
+
+// Without anybody to ask, the answer is no, as to every other question.
+func TestQuittingWithNobodyToAsk(t *testing.T) {
+	f := signedIn(t)
+	f.o.Quit = func() { f.quits++ }
+	writes := 0
+	f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPut || r.Header.Get("Authorization") == "" {
+			return false
+		}
+		if writes++; writes == 1 {
+			ask := f.o.Confirm
+			f.o.Confirm = nil
+			if MayQuit(f.Service) || f.quits != 0 {
+				t.Errorf("it may quit while a secret is on its way, or has quit %d times", f.quits)
+			}
+			f.o.Confirm = ask
+		}
+		return false
+	}
+	if _, err := f.CopySecrets(t.Context(), "payments-prod", []string{"api-key-00", "api-key-01"}, "payments-dev", ""); err != nil || writes != 2 {
+		t.Fatalf("got %v after %d writes", err, writes)
+	}
+	if len(f.questions) != 1 {
+		t.Errorf("asked %+v", f.questions)
 	}
 }
