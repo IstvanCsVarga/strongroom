@@ -60,7 +60,7 @@ func goParts(goos string) ([]part, error) {
 		}
 	}
 	for _, arch := range []string{"amd64", "arm64"} {
-		cmd := exec.Command("go", "list", "-e", "-deps", "-tags=production", "-json=Dir,ImportPath,Module,Standard,Root,GoFiles,CgoFiles,CFiles,HFiles,MFiles,SFiles", app)
+		cmd := exec.Command("go", "list", "-e", "-deps", "-tags=production", "-json=Dir,ImportPath,Module,Standard,Root,GoFiles,CgoFiles,CFiles,HFiles,MFiles,SFiles,Error", app)
 		cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+arch, "CGO_ENABLED=1")
 		cmd.Stderr = os.Stderr
 		found, err := cmd.Output()
@@ -76,9 +76,15 @@ func goParts(goos string) ([]part, error) {
 					Path, Version, Dir string
 					Replace            *struct{ Version string }
 				}
+				Error *struct{ Err string }
 			}
 			if err := list.Decode(&p); err != nil {
 				return nil, err
+			}
+			// Such as a module that could not be fetched. Its licence would
+			// be missing.
+			if p.Error != nil {
+				return nil, fmt.Errorf("%s: %s", p.ImportPath, p.Error.Err)
 			}
 			name, dir, top := "Go "+runtime.Version(), p.Root, p.Root
 			switch {

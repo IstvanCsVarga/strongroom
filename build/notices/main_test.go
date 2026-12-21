@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -45,6 +46,17 @@ func TestGoParts(t *testing.T) {
 				t.Error(goos, "lists the app's own", own)
 			}
 		}
+	}
+}
+
+// Go fetches what the other systems need when it is asked for them. If it
+// cannot, the error has to say so.
+func TestGoPartsSaysWhatGoSaid(t *testing.T) {
+	t.Setenv("GOMODCACHE", t.TempDir())
+	t.Setenv("GOPROXY", "off")
+	_, err := goParts(runtime.GOOS)
+	if err == nil || !strings.Contains(err.Error(), "module lookup disabled by GOPROXY=off") {
+		t.Errorf("with nothing to fetch from: %v", err)
 	}
 }
 
