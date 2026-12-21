@@ -28,9 +28,16 @@ export function Workspace({ notices }: { notices: ReactNode }) {
 
   const show = (tab: string, item?: Target) => {
     setTabs((old) => (old.includes(tab) ? old : [...old, tab]));
+    setGoal((old) => (item ? { ...item, vault: tab, visit: (old?.visit ?? 0) + 1 } : old));
+    // A vault can open long after it was asked for: once Go has heard a yes to
+    // one that Azure does not list, or once the list of vaults is there. Nobody
+    // gets past an open dialog to ask for a vault, so if a vault has one open
+    // now, the user has turned to that since. It may hold what they have typed,
+    // or wait for Azure's answer to a change. So that vault stays in view, and
+    // the new one waits in its tab. The vaults' dialogs are all in main.
+    if (document.querySelector("main dialog[open]")) return;
     setActive(tab);
     setVisits((n) => n + 1);
-    setGoal((old) => (item ? { ...item, vault: tab, visit: (old?.visit ?? 0) + 1 } : old));
   };
   // Vault names are the same in any case, so there is only one way to write them here.
   const open = (name: string, item?: Target) => {

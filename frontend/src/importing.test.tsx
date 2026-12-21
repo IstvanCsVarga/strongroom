@@ -194,7 +194,7 @@ test("an import that runs stays in sight when a search opens its vault late", as
   const running = () => within(screen.getByRole("dialog", { name: "Import secrets into build-agents" }));
   await user.click(running().getByRole("button", { name: "Choose a file…" }));
   await act(async () => list());
-  expect((await screen.findByRole("tab", { name: "payments-prod" })).getAttribute("aria-selected")).toBe("true");
+  expect((await screen.findByRole("tab", { name: "payments-prod" })).getAttribute("aria-selected")).toBe("false"); // it waits there
   expect(running().getByRole("status").textContent).toBe("Importing…");
   expect(running().getByRole("button", { name: "Stop" })).toBeTruthy();
 });

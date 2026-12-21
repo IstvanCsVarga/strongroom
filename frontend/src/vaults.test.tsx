@@ -1154,6 +1154,85 @@ test("closing a tab goes to its neighbour and stops its calls", async () => {
   expect(screen.queryByRole("tab")).toBeNull();
 });
 
+/** slow opens a pinned vault and asks for payments-prod before Azure has listed the vaults. It returns the user, and what has the list arrive. */
+const slow = async () => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["build-agents"] });
+  const listed = go.Vaults.getMockImplementation()!;
+  let arrive!: () => void;
+  go.Vaults.mockImplementation(() => new Promise((resolve) => (arrive = () => resolve(listed()))));
+  const user = start();
+  await user.click(await screen.findByRole("button", { name: "build-agents" }));
+  await user.type(screen.getByRole("searchbox", { name: "Find a vault" }), "payments{Enter}");
+  await later(100);
+  return { user, arrive: () => act(async () => arrive()) };
+};
+
+/** secret starts a new secret in the pinned vault and returns its dialog. */
+const secret = async (user: ReturnType<typeof start>) => {
+  await user.click(await screen.findByRole("button", { name: "New secret" }));
+  const box = () => within(screen.getByRole("dialog", { name: "New secret in build-agents" }));
+  await user.type(box().getByLabelText("Name"), "smtp-login");
+  await user.type(box().getByLabelText("Value"), "hunter2");
+  return box;
+};
+
+// The list of vaults can take seconds, and by then somebody may be typing in
+// the vault that is open. A dialog only lives while its vault is in view.
+test("a vault that opens late leaves alone what is typed into a dialog", async () => {
+  const { user, arrive } = await slow();
+  const box = await secret(user);
+  await arrive();
+  const tab = await screen.findByRole("tab", { name: "payments-prod" });
+  expect(["Name", "Value"].map((label) => box().getByLabelText<HTMLInputElement>(label).value)).toEqual(["smtp-login", "hunter2"]);
+  // It has its tab, and waits there.
+  expect(tab.getAttribute("aria-selected")).toBe("false");
+  expect(screen.getByRole("tab", { name: "build-agents" }).getAttribute("aria-selected")).toBe("true");
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  await user.click(tab);
+  await waitFor(() => expect(rows()).toHaveLength(5));
+});
+
+// The page would give up its call. That cuts Go's work, and nobody hears whether Azure has made the change.
+test("a vault that opens late does not cut a change that is on its way", async () => {
+  const { user, arrive } = await slow();
+  const box = await secret(user);
+  let answer!: () => void;
+  go.SaveSecret.mockImplementationOnce(() => new Promise((resolve) => (answer = () => resolve(item(Kind.Secret, "smtp-login")))));
+  await user.click(box().getByRole("button", { name: "Create" }));
+  await arrive();
+  await screen.findByRole("tab", { name: "payments-prod" });
+  expect(cancelled).not.toContain("SaveSecret");
+  expect(box().getByRole("status").textContent).toBe("Saving…");
+  contents["build-agents"] = [item(Kind.Secret, "smtp-login")];
+  await act(async () => answer());
+  // The user is still where the secret went, and sees it.
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect((await screen.findByRole("row", { name: /^smtp-login/ })).getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByText("smtp-login was saved")).toBeTruthy();
+});
+
+// So can a vault that Azure does not list, which opens when Go has heard a yes.
+test.each([
+  ["a new secret", "New secret", "New secret in payments-prod"],
+  ["a new version", "New version", "New version of db-password"],
+  ["an edit", "Edit", "Edit db-password"],
+  ["the list of deleted items", "Deleted items", "Deleted items in payments-prod"],
+  ["the choice of columns", "Choose columns", "Columns"],
+])("%s stays open when another vault opens meanwhile", async (_, button, title) => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["build-agents"] });
+  let allow!: (yes: boolean) => void;
+  go.AllowVault.mockImplementationOnce(() => new Promise((resolve) => (allow = resolve)));
+  const user = await open("payments-prod", "db-password");
+  await user.click(screen.getByRole("button", { name: "build-agents" }));
+  const opens = await screen.findByRole("button", { name: button });
+  await waitFor(() => expect(opens.getAttribute("aria-disabled")).not.toBe("true")); // an edit has to know the version
+  await user.click(opens);
+  expect(screen.getByRole("dialog", { name: title })).toBeTruthy();
+  await act(async () => allow(true));
+  expect(screen.getByRole("dialog", { name: title })).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "build-agents" }).getAttribute("aria-selected")).toBe("false");
+});
+
 test("a vault in another tenant names it and offers the way in", async () => {
   go.Items.mockRejectedValue(trouble(Reason.WrongTenant, { tenant: fabrikam, signIn: "shared" }));
   const user = await open("web-prod");
