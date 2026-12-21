@@ -188,6 +188,23 @@ test("a purged secret leaves the deleted ones, and the window says that its name
   expect(go.Items.mock.calls.length).toBe(reads);
 });
 
+// The row that had the keyboard is gone then. Without a mouse, people would be outside the dialog.
+test("after a purge by keyboard, the keyboard is at Close", async () => {
+  const user = await open("payments-prod");
+  await bin(user);
+  box().getByRole("button", { name: "Purge old-login" }).focus();
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(box().getByRole("status").textContent).toBe("old-login was purged. Its name is free again."));
+  expect(document.activeElement).toBe(box().getByRole("button", { name: "Close" }));
+  // What is not lost stays where it is.
+  go.PurgeSecret.mockResolvedValueOnce(false);
+  const other = box().getByRole("button", { name: "Purge older-login" });
+  await user.click(other);
+  await waitFor(() => expect(other.getAttribute("aria-disabled")).toBe("false"));
+  expect(go.PurgeSecret).toHaveBeenCalledTimes(2);
+  expect(document.activeElement).toBe(other);
+});
+
 test("a purge that was not made says why, and none is sent twice", async () => {
   const user = await open("payments-prod");
   await bin(user);

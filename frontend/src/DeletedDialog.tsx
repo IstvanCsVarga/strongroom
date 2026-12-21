@@ -45,6 +45,11 @@ export function DeletedDialog({ vault, back, close }: Props) {
     .flatMap((kind) => (read[kind].value ?? []).map((d) => ({ ...d, kind })))
     .filter((d) => !purged.some((p) => same(p, d)))
     .sort((a, b) => Date.parse(b.deleted) - Date.parse(a.deleted));
+  // A row that leaves takes the keyboard with it, and a dialog does not get it back by itself.
+  const closer = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (document.activeElement === document.body) closer.current?.focus();
+  }, [left.length]);
   const unread = kinds.filter((kind) => read[kind].problem);
   const kept = !unread.some((kind) => read[kind].problem!.reason === Reason.NotKept);
 
@@ -148,7 +153,7 @@ export function DeletedDialog({ vault, back, close }: Props) {
               ? `Purging ${called(going)}, once you have said yes…`
               : !trouble && purged.length > 0 && `${called(purged.at(-1)!, "The")} was purged. Its name is free again.`}
         </p>
-        <button aria-disabled={!!going} title={going ? "A purge is on its way. Its outcome shows here in a moment." : undefined} onClick={cancel}>
+        <button ref={closer} aria-disabled={!!going} title={going ? "A purge is on its way. Its outcome shows here in a moment." : undefined} onClick={cancel}>
           Close
         </button>
       </div>
