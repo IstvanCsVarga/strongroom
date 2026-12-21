@@ -136,6 +136,20 @@ func TestInstaller(t *testing.T) {
 	for _, path := range append(ours, others...) {
 		write(t, path, "stored")
 	}
+	// Windows reads a new link now and then. Nobody can delete it meanwhile,
+	// and the uninstaller has to wait for that to end.
+	name, err := windows.UTF16PtrFromString(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reading, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatalf("the link: %v", err)
+	}
+	go func() {
+		time.Sleep(3 * time.Second)
+		windows.CloseHandle(reading)
+	}()
 	// It goes on as a copy of itself, after this has returned.
 	run(t, filepath.Join(folder, "uninstall.exe"), "/S")
 	soon(func() bool { return !registered() })
