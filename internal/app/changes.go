@@ -456,7 +456,7 @@ func (s *Service) ExportCertificate(ctx context.Context, vault, name, version st
 	if path == "" {
 		return nil, s.fail(c, err)
 	}
-	seconds, err := s.toClipboard(c, s.copies.Add(1), password.Reveal())
+	seconds, err := s.toClipboard(c, s.copies.Add(1), password.Reveal(), true)
 	if err != nil {
 		_ = os.Remove(path) // nobody could ever open it
 		return nil, s.fail(c, err)
@@ -476,7 +476,7 @@ func (s *Service) CopyPassword() (int, error) {
 	if password == "" {
 		return 0, s.fail(c, errors.New("nothing has been exported with a password yet"))
 	}
-	seconds, err := s.toClipboard(c, s.copies.Add(1), password)
+	seconds, err := s.toClipboard(c, s.copies.Add(1), password, true)
 	return seconds, s.fail(c, err)
 }
 

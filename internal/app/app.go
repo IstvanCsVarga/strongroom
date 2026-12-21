@@ -545,13 +545,14 @@ func (s *Service) Copy(ctx context.Context, vault, name, version, part string) (
 		}
 		text = part
 	}
-	seconds, err := s.toClipboard(c, this, text)
+	seconds, err := s.toClipboard(c, this, text, true)
 	return seconds, s.fail(c, err)
 }
 
 // toClipboard copies text, unless something else was to be copied since, or c is
-// no longer the session. It returns after how many seconds it is cleared.
-func (s *Service) toClipboard(c *connection, this int64, text string) (int, error) {
+// no longer the session. It returns after how many seconds it is cleared, which
+// is never for what is no secret.
+func (s *Service) toClipboard(c *connection, this int64, text string, secret bool) (int, error) {
 	s.copying.Lock()
 	defer s.copying.Unlock()
 	if this != s.copies.Load() {
@@ -560,8 +561,40 @@ func (s *Service) toClipboard(c *connection, this int64, text string) (int, erro
 	if now, _ := s.current(); now != c {
 		return 0, errors.New("you have signed out since, or changed the tenant")
 	}
-	seconds := s.o.Store.Get().ClipboardSeconds
+	seconds := 0
+	if secret {
+		seconds = s.o.Store.Get().ClipboardSeconds
+	}
 	return seconds, s.o.Clipboard.Copy(text, time.Duration(seconds)*time.Second)
+}
+
+// CopyAddress puts the address of an item on the clipboard, or that of one of
+// its versions if version is not empty. As a reference it is what the settings
+// of an App Service take in place of a secret's value. An address is no secret:
+// it stays on the clipboard, and no vault is asked for it.
+func (s *Service) CopyAddress(ctx context.Context, vault string, kind azure.Kind, name, version string, reference bool) error {
+	c, err := s.with(ctx, vault)
+	if err != nil {
+		return err
+	}
+	address, err := azure.ItemURL(vault, kind, name)
+	if err == nil {
+		err = azure.CheckItem(name, version)
+	}
+	if err == nil && reference && kind != azure.Secret {
+		err = errors.New("only a secret has a reference for an App Service")
+	}
+	if err != nil {
+		return s.fail(c, err)
+	}
+	if version != "" {
+		address += "/" + version
+	}
+	if reference {
+		address = "@Microsoft.KeyVault(SecretUri=" + address + ")"
+	}
+	_, err = s.toClipboard(c, s.copies.Add(1), address, false)
+	return s.fail(c, err)
 }
 
 // OnClipboard tells whether what was copied last is still there.
