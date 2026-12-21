@@ -1272,6 +1272,19 @@ test("the vault with the dialog is not said to wait in its tab", async () => {
   expect(box().queryByText(/is open in its tab/)).toBeNull();
 });
 
+// An address is not forgotten while its vault waits.
+test("a vault that opens late still leads to the item of its address", async () => {
+  const { user, arrive } = await slow(address("secrets/db-password"));
+  const box = await secret(user);
+  await arrive();
+  const tab = await screen.findByRole("tab", { name: "payments-prod, not looked at yet" });
+  expect(screen.queryByRole("region", { name: "db-password" })).toBeNull(); // not under the dialog
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  await user.click(tab);
+  expect(await screen.findByRole("region", { name: "db-password" })).toBeTruthy();
+  expect(screen.getByRole("row", { selected: true }).textContent).toContain("db-password");
+});
+
 // Closed without a look, it is not open any more, and no dialog says that it is.
 test("a vault that opened late and was closed unseen is not said to be open any more", async () => {
   const { user, arrive } = await slow();
