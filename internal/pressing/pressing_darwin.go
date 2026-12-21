@@ -193,3 +193,5 @@ func take(text *C.char) (string, bool) {
 	defer C.free(unsafe.Pointer(text))
 	return C.GoString(text), true
 }
+
+func sawInstead() string { return "" }

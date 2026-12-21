@@ -36,6 +36,19 @@ var (
 		}
 		return 1
 	})
+	// How far the last try for a dialog for saving came, and what the app showed.
+	stopped string
+	shown   []string
+	list    = syscall.NewCallback(func(h w32.HWND, _ uintptr) uintptr {
+		if _, process := w32.GetWindowThreadProcessId(h); process == os.Getpid() && w32.IsWindowVisible(h) {
+			kind := w32.GetClassName(h)
+			if strings.HasSuffix(w32.GetWindowText(h), "?") {
+				kind += " with a question"
+			}
+			shown = append(shown, kind)
+		}
+		return 1
+	})
 	mouse = windows.NewLazySystemDLL("user32.dll").NewProc("mouse_event")
 	tools bool
 	find  = syscall.NewCallback(func(h w32.HWND, _ uintptr) uintptr {
@@ -148,9 +161,19 @@ func inspector() bool {
 	return tools
 }
 
+// sawInstead says why the last try for a dialog for saving came to nothing, and
+// which windows the app showed then: their classes, and whether one asks a
+// question. The rest of a title is not for a log.
+func sawInstead() string {
+	shown = nil
+	w32.EnumWindows(list, 0)
+	return fmt.Sprintf("%s, and the app showed %q", stopped, shown)
+}
+
 func save(yes bool) (string, bool) {
 	h, title := dialog(false)
 	if h == 0 {
+		stopped = "no dialog for saving was open"
 		return "", false
 	}
 	var name w32.HWND
@@ -162,10 +185,12 @@ func save(yes bool) (string, bool) {
 		return 1
 	})
 	if name == 0 {
+		stopped = "the dialog had no field for the name"
 		return "", false
 	}
 	file := w32.GetWindowText(name)
 	if file == "" {
+		stopped = "the field for the name was empty"
 		return "", false // it is not ready
 	}
 	button := uintptr(cancel)
@@ -179,5 +204,6 @@ func save(yes bool) (string, bool) {
 			return title + "\n" + file, true
 		}
 	}
+	stopped = "the dialog did not close"
 	return "", false // it was not ready
 }
