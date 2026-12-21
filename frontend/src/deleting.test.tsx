@@ -326,6 +326,19 @@ test("one list has the deleted secrets, keys and certificates, the last one that
     expect(box().getByRole("button", { name })).toBeTruthy();
 });
 
+// Each kind shows when Azure has answered for it. Rows that come late should not surprise anybody.
+test("while a kind is still being read, the list says that it may change", async () => {
+  const user = await open("payments-prod");
+  let answer!: () => void;
+  go.DeletedKeys.mockImplementationOnce(() => new Promise((resolve) => (answer = () => resolve([{ name: "old-signing", deleted: days(-1), until: days(89), protected: false }]))) as never);
+  await bin(user);
+  expect(box().getAllByRole("listitem")).toHaveLength(2);
+  expect(box().getByText("Asking Azure. This list may still change.").className).toBe("hint");
+  await act(async () => answer());
+  expect(box().getAllByRole("listitem")).toHaveLength(3);
+  expect(box().queryByText(/Asking Azure/)).toBeNull();
+});
+
 test("a deleted key comes back and is opened, and a certificate says what comes with it", async () => {
   const user = await open("payments-prod");
   everything();

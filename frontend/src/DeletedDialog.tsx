@@ -142,6 +142,8 @@ export function DeletedDialog({ vault, back, close }: Props) {
           </li>
         ))}
       </ul>
+      {/* Each kind arrives by itself, and rows that come late should not surprise anybody. */}
+      {left.length > 0 && kinds.some((kind) => read[kind].busy) && <p className="hint">Asking Azure. This list may still change.</p>}
       {kept && !unread.length && !left.length && (
         <p className="hint">{kinds.some((kind) => read[kind].busy) ? "Asking Azure…" : "There are none. One that was deleted just now can take a moment to show up."}</p>
       )}
