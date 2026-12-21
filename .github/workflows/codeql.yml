@@ -51,8 +51,12 @@ jobs:
         with:
           languages: ${{ startsWith(matrix.language, 'go') && 'go' || matrix.language }}
           build-mode: ${{ startsWith(matrix.language, 'go') && 'manual' || 'none' }}
+      # CodeQL reads the files that a build takes. A release is built with the
+      # tag production, which takes other files than a plain build.
       - if: startsWith(matrix.language, 'go')
-        run: go build ./...
+        run: |
+          go build ./...
+          go build -tags production ./...
       - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           category: /language:${{ matrix.language }}

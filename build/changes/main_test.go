@@ -245,8 +245,9 @@ func permissions(text string) map[string]string {
 // master only takes a pull request that every reading of CodeQL has reported
 // on, so every pull request gets them all: nothing picks among them. That is
 // GitHub's to hold, with a rule of the repository. This is about what a
-// reading gets to read: Go as one system builds it. A reading that the
-// workflow does not know would be one more for Linux under another name.
+// reading gets to read: Go as one system builds it, and as a release builds
+// it. A reading that the workflow does not know would be one more for Linux
+// under another name.
 func TestCodeQLHasEveryReading(t *testing.T) {
 	text := workflow(t, "codeql.yml")
 	for _, line := range []string{
@@ -254,11 +255,20 @@ func TestCodeQLHasEveryReading(t *testing.T) {
 		"        language: [go, go-windows, go-darwin, javascript-typescript, actions]\n",
 		"      - if: matrix.language == 'go-windows'\n        run: echo GOOS=windows >> \"$GITHUB_ENV\"\n",
 		"          languages: ${{ startsWith(matrix.language, 'go') && 'go' || matrix.language }}\n",
+		"        run: |\n          go build ./...\n          go build -tags production ./...\n",
 		"          category: /language:${{ matrix.language }}\n",
 	} {
 		if !strings.Contains(text, line) {
 			t.Errorf("codeql.yml has no %q", line)
 		}
+	}
+	// If a release is built with other tags one day, CodeQL has to read those.
+	how, err := os.ReadFile("../../Taskfile.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(how), "{{else}}-tags production -trimpath ") {
+		t.Error("Taskfile.yml no longer builds a release with the tag production alone")
 	}
 }
 
