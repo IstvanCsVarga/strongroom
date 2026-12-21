@@ -156,8 +156,8 @@ func TestFoldedSubscriptionsAreFew(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := s.Get().Folded
-	if kept := got["contoso"]; len(kept) != MaxFolded || kept[0] != "1" || kept[MaxFolded-1] != "one more" {
-		t.Errorf("kept %d of %d, want the newest %d", len(kept), MaxFolded+1, MaxFolded)
+	if kept := got["contoso"]; len(kept) != 500 || kept[0] != "1" || kept[499] != "one more" {
+		t.Errorf("kept %d of %d, want the newest 500", len(kept), MaxFolded+1)
 	}
 	if len(got["fabrikam"]) != 1 {
 		t.Errorf("the other tenant has %v", got["fabrikam"])
