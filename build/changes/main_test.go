@@ -139,18 +139,32 @@ func TestTheWorkflowsReadWhatIsWritten(t *testing.T) {
 }
 
 // Branch protection only waits for the job CI. A job that it does not wait for
-// could fail without anybody being stopped.
+// could fail without anybody being stopped. So it is the last job of the
+// build, waits for all the others, and is word for word what is written here:
+// whoever changes it has to change it here as well, and nothing gets into it by
+// the way that lets a failure pass.
 func TestCIWaitsForEveryJob(t *testing.T) {
 	text := workflow(t, "build.yml")
 	_, jobs, _ := strings.Cut(text, "\njobs:\n")
 	var names []string
-	for _, found := range regexp.MustCompile(`(?m)^  (\w+):$`).FindAllStringSubmatch(jobs, -1) {
+	for _, found := range regexp.MustCompile(`(?m)^  ([^\s#][^:]*):`).FindAllStringSubmatch(jobs, -1) {
 		names = append(names, found[1])
 	}
 	if len(names) < 8 || names[len(names)-1] != "ci" {
 		t.Fatalf("the jobs are %q, and the last one is not ci", names)
 	}
-	last := jobs[strings.Index(jobs, "\n  ci:\n"):]
+	last := jobs[strings.Index(jobs, "\n  ci:\n")+1:]
+	if got, want := strings.Split(last, "\n"), strings.Split(ciJob, "\n"); !slices.Equal(got, want) {
+		for i := range got {
+			if i >= len(want) || got[i] != want[i] {
+				t.Errorf("ci is not what it was, from its line %d: %q", i+1, got[i])
+				break
+			}
+		}
+		if len(got) < len(want) {
+			t.Error("ci has lost its end")
+		}
+	}
 	needs := regexp.MustCompile(`(?m)^    needs: \[(.*)\]$`).FindStringSubmatch(last)
 	if needs == nil {
 		t.Fatal("ci does not say what it waits for")
@@ -158,21 +172,33 @@ func TestCIWaitsForEveryJob(t *testing.T) {
 	if got, want := strings.Split(needs[1], ", "), names[:len(names)-1]; !slices.Equal(got, want) {
 		t.Errorf("ci waits for %q\nand the jobs are %q", got, want)
 	}
-	for _, line := range []string{
-		"    name: CI\n",
-		"    if: ${{ always() }}\n",
-		"      actions: read ",
-		`          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS"` + "\n",
-		"          NEEDS: ${{ toJSON(needs) }}\n",
-		`/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \` + "\n",
-		`            --jq '.jobs[] | select(.status == "completed") | "\(.conclusion) \(.name)"' | tee jobs` + "\n",
-		"          if [ ! -s jobs ] || grep -v -E '^(success|skipped) ' jobs; then exit 1; fi\n",
-	} {
-		if !strings.Contains(last, line) {
-			t.Errorf("ci has no %q", line)
-		}
+	// The step of ci has no shell of its own.
+	if !strings.Contains(text, "\ndefaults:\n  run:\n    shell: bash\n") {
+		t.Error("build.yml has no shell that fails if one side of a pipe does")
 	}
 }
+
+const ciJob = `  ci:
+    name: CI
+    needs: [changes, checks, linux, macos, installer, store, windows]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read # for the list of the jobs of this run
+    steps:
+      - run: |
+          echo "$NEEDS"
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS"
+          # GitHub's own list as well. It once cancelled a job for which it had
+          # found no runner, and this job was told nothing of it.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.status == "completed") | "\(.conclusion) \(.name)"' | tee jobs
+          if [ ! -s jobs ] || grep -v -E '^(success|skipped) ' jobs; then exit 1; fi
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
+`
 
 // A called workflow gets no more than its caller lets it have. If a job of
 // build.yml asks for more than the release gives, GitHub starts none of the
