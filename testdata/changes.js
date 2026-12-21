@@ -35,7 +35,6 @@ run(async () => {
   await report(`shown: ${(await find("pre")).textContent === value}`);
 
   await click("[role=gridcell].name", "pay-contoso-example");
-  await click("button", "Save with private key");
   await report("save");
   await find("button", "Copy its password");
 });
