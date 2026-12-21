@@ -236,12 +236,17 @@ func (c *Client) Recover(ctx context.Context, vault string, kind Kind, name stri
 }
 
 // Purgeable returns something deleted that somebody can remove for good. It
-// has an error if DeletedItems does not have it, or if the vault keeps what is
-// deleted until its day.
+// has an error if DeletedItems does not have it, if the vault keeps what is
+// deleted until its day, or if Azure does not say when it was deleted: only
+// that time tells it from another one of that name.
 func (c *Client) Purgeable(ctx context.Context, vault string, kind Kind, name string) (DeletedItem, error) {
 	d, err := c.Deleted(ctx, vault, kind, name)
-	if err == nil && d.Protected {
+	switch {
+	case err != nil:
+	case d.Protected:
 		err = fmt.Errorf("%s has purge protection, so nobody can purge what is deleted there. Azure removes %s for good when its time is up", vault, name)
+	case d.Deleted.IsZero():
+		err = fmt.Errorf("Azure does not say when %s was deleted, so it cannot be told from another of that name, and it was not purged", name)
 	}
 	return d, err
 }

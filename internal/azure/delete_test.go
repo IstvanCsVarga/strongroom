@@ -389,6 +389,32 @@ func TestPurgeWhatTheUserSaw(t *testing.T) {
 	}
 }
 
+// The time of its deletion is all that tells something deleted from another of
+// that name, which may be deleted later. Where Azure does not say it, nobody is
+// asked about a purge and nothing is sent, whatever time the window has seen.
+func TestPurgeNeedsToKnowWhenItWasDeleted(t *testing.T) {
+	v := vault("myvault")
+	v.Deleted = []*fakeazure.Deleted{{Object: secret("a"), At: t0}}
+	az := fakeazure.New(v)
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Authorization") == "" || r.Method != http.MethodGet || r.URL.Path != "/deletedsecrets" {
+			return false
+		}
+		_, _ = w.Write([]byte(`{"value":[{"id":"https://myvault.vault.azure.net/secrets/a","attributes":{"recoveryLevel":"Recoverable+Purgeable"}}]}`))
+		return true
+	}
+	client, _ := connect(az)
+	seen, look := client.Purgeable(t.Context(), "myvault", Secret, "a")
+	for _, err := range []error{look, client.Purge(t.Context(), "myvault", Secret, "a", seen), client.Purge(t.Context(), "myvault", Secret, "a", DeletedItem{Name: "a", Deleted: t0})} {
+		if err == nil || !strings.Contains(err.Error(), "does not say when a was deleted") || !strings.Contains(err.Error(), "not purged") {
+			t.Errorf("got %v", err)
+		}
+	}
+	if c := changes(az); len(c) != 0 || len(v.Deleted) != 1 {
+		t.Errorf("sent %v, and %d are left", c, len(v.Deleted))
+	}
+}
+
 // Somebody who may delete may not always purge. With access policies that is a
 // permission of its own, and a role can leave it out. It is a right that they
 // lack, and has nothing to do with who is signed in.

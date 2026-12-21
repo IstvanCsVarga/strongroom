@@ -688,7 +688,7 @@ func TestWritesAreRefused(t *testing.T) {
 	const version = "11111111111111111111111111111111"
 	v := vault("myvault")
 	v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x"}), twice("two", version)}
-	v.Deleted = []*fakeazure.Deleted{{Object: secret("old")}}
+	v.Deleted = []*fakeazure.Deleted{{Object: secret("old"), At: t0}}
 	v.ReadOnly = true
 	client, _ := connect(fakeazure.New(v))
 	_, err1 := client.CreateSecret(t.Context(), "myvault", "b", "new", Properties{Enabled: true})
@@ -1029,8 +1029,8 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 				v := vault("myvault")
 				v.RBAC, v.Network = new(true), network()
 				v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x"}), twice("two", version)}
-				v.Deleted = []*fakeazure.Deleted{{Object: secret("old")}}
-				v.DeletedKeys = []*fakeazure.Deleted{{Object: secret("old-key", &fakeazure.Version{Key: fakeazure.NewKey()})}}
+				v.Deleted = []*fakeazure.Deleted{{Object: secret("old"), At: t0}}
+				v.DeletedKeys = []*fakeazure.Deleted{{Object: secret("old-key", &fakeazure.Version{Key: fakeazure.NewKey()}), At: t0}}
 				v.AddCertificate("old-cert", "old.example", t0, t0.Add(time.Hour))
 				v.DeleteCertificate("old-cert", t0)
 				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}

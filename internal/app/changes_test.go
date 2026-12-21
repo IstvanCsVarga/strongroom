@@ -575,6 +575,30 @@ func TestPurgeSecret(t *testing.T) {
 	}
 }
 
+// The question says when the secret was deleted, and the yes is for the one
+// that was deleted then. Where Azure does not say when, nobody is asked and
+// nothing is purged.
+func TestAPurgeOfWhatHasNoTimeOfDeletion(t *testing.T) {
+	f := signedIn(t)
+	f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Authorization") == "" || r.Method != http.MethodGet || r.URL.Path != "/deletedsecrets" {
+			return false
+		}
+		_, _ = w.Write([]byte(`{"value":[{"id":"https://payments-prod.vault.azure.net/secrets/old-key","attributes":{"recoveryLevel":"Recoverable+Purgeable"}}]}`))
+		return true
+	}
+	if d, err := f.DeletedSecrets(t.Context(), "payments-prod"); err != nil || len(d) != 1 || d[0].Name != "old-key" || !d[0].Deleted.IsZero() {
+		t.Fatalf("got %+v, %v", d, err)
+	}
+	ok, err := f.PurgeSecret(t.Context(), "payments-prod", "old-key")
+	if ok || err == nil || !strings.Contains(err.Error(), "does not say when old-key was deleted") {
+		t.Errorf("got %v, %v", ok, err)
+	}
+	if len(f.questions) != 0 || len(f.changes()) != 0 {
+		t.Errorf("asked %+v, sent %v", f.questions, f.changes())
+	}
+}
+
 // deletedAt is when the tests' deleted keys and certificates were deleted.
 var deletedAt = time.Date(2026, 3, 3, 14, 5, 0, 0, time.Local)
 
