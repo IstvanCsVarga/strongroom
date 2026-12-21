@@ -9,6 +9,10 @@ import "fmt"
 // MayQuit does not wait for the answer: the system wants to know at once, on
 // the thread that has to show the question.
 //
+// What was let through once is let through from then on. The system asks again
+// before it quits after the window has closed, and Strongroom is not to stay
+// open without a window, whatever has begun since.
+//
 // It is no method of Service, because the page could call that.
 func MayQuit(s *Service) bool {
 	if s.leaving.Load() {
@@ -16,6 +20,7 @@ func MayQuit(s *Service) bool {
 	}
 	q, sent := s.underWay()
 	if !sent {
+		s.leaving.Store(true)
 		return true
 	}
 	// Another question that is open comes first, and so does this one if it is.
