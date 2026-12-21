@@ -345,7 +345,8 @@ func (s *Service) recoverDeleted(ctx context.Context, vault string, kind azure.K
 }
 
 // PurgeSecret removes a deleted secret for good, if the user says yes and the
-// vault lets anybody do that. Nothing brings it back.
+// vault lets anybody do that. Strongroom cannot bring it back: only a backup
+// of it could, if somebody has made one.
 func (s *Service) PurgeSecret(ctx context.Context, vault, name string) (bool, error) {
 	return s.purge(ctx, vault, azure.Secret, name)
 }
@@ -372,16 +373,16 @@ func (s *Service) purge(ctx context.Context, vault string, kind azure.Kind, name
 	}
 	q := Question{
 		Title:  "Purge " + called(kind, name) + "?",
-		Text:   "In " + vault + ", where it was deleted on " + seen.Deleted.Local().Format(moment) + ".\nThis cannot be undone. ",
+		Text:   "In " + vault + ", where it was deleted on " + seen.Deleted.Local().Format(moment) + ".\nStrongroom cannot undo this. ",
 		Action: "Purge",
 	}
 	switch kind {
 	case azure.Secret:
-		q.Text += "The secret is gone for good with all its versions, and nothing brings it back."
+		q.Text += "The secret is gone for good with all its versions, and only a backup of it, if somebody has made one, brings it back."
 	case azure.Key:
-		q.Text += "The key is gone for good with all its versions, and nothing brings it back. What was encrypted with it can never be read again."
+		q.Text += "The key is gone for good with all its versions, and only a backup of it, if somebody has made one, brings it back. Without one, what was encrypted with it can never be read again."
 	case azure.Certificate:
-		q.Text += "The certificate is gone for good with all its versions, and so are its key and its secret. Nothing brings them back."
+		q.Text += "The certificate is gone for good with all its versions, and so are its key and its secret. Only a backup of it, if somebody has made one, brings them back."
 	}
 	q.Text += " Its name is free again at once."
 	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {

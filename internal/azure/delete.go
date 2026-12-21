@@ -252,7 +252,7 @@ func (c *Client) Purgeable(ctx context.Context, vault string, kind Kind, name st
 }
 
 // Purge removes something deleted for good, with all its versions, if it is
-// still the one that the user has seen: nothing can bring it back. A
+// still the one that the user has seen: Strongroom cannot bring it back. A
 // certificate takes its key and its secret along.
 func (c *Client) Purge(ctx context.Context, vault string, kind Kind, name string, seen DeletedItem) error {
 	if now, err := c.Purgeable(ctx, vault, kind, name); err != nil {

@@ -290,7 +290,7 @@ var (
 			old := &fakeazure.Object{Name: "old-key", Versions: []*fakeazure.Version{{ID: versionA, Value: "x"}}}
 			f.azure.Change(func() { f.vaults[0].Deleted = []*fakeazure.Deleted{{Object: old, At: time.Unix(3, 0)}} })
 			return f.PurgeSecret(ctx, "payments-prod", "old-key")
-		}, []string{"payments-prod", "Purge old-key", "cannot be undone"}, 1},
+		}, []string{"payments-prod", "Purge old-key", "Strongroom cannot undo this", "nly a backup of it"}, 1},
 		"bringing a key back": {func(f *fixture, ctx context.Context) (bool, error) {
 			f.azure.Change(func() { f.vaults[0].DeletedKeys = []*fakeazure.Deleted{deletedKey("old-key")} })
 			return f.RecoverKey(ctx, "payments-prod", "old-key")
@@ -298,7 +298,7 @@ var (
 		"a purge of a key": {func(f *fixture, ctx context.Context) (bool, error) {
 			f.azure.Change(func() { f.vaults[0].DeletedKeys = []*fakeazure.Deleted{deletedKey("old-key")} })
 			return f.PurgeKey(ctx, "payments-prod", "old-key")
-		}, []string{"payments-prod", "Purge the key old-key", "cannot be undone"}, 1},
+		}, []string{"payments-prod", "Purge the key old-key", "Strongroom cannot undo this", "nly a backup of it"}, 1},
 		"bringing a certificate back": {func(f *fixture, ctx context.Context) (bool, error) {
 			f.azure.Change(func() { deleteCertificate(f.vaults[0], "old-cert") })
 			return f.RecoverCertificate(ctx, "payments-prod", "old-cert")
@@ -306,7 +306,7 @@ var (
 		"a purge of a certificate": {func(f *fixture, ctx context.Context) (bool, error) {
 			f.azure.Change(func() { deleteCertificate(f.vaults[0], "old-cert") })
 			return f.PurgeCertificate(ctx, "payments-prod", "old-cert")
-		}, []string{"payments-prod", "Purge the certificate old-cert", "cannot be undone", "its key and its secret"}, 1},
+		}, []string{"payments-prod", "Purge the certificate old-cert", "Strongroom cannot undo this", "nly a backup of it", "its key and its secret"}, 1},
 		"many new secrets": {func(f *fixture, ctx context.Context) (bool, error) {
 			f.pick = filepath.Join(f.folder, "many.csv")
 			if err := os.WriteFile(f.pick, []byte("name,value\nfirst,hunter2\nsecond,hunter2\napi-key-00,hunter2\n"), 0o600); err != nil {
@@ -499,8 +499,8 @@ func TestDeleteSecret(t *testing.T) {
 }
 
 // "A deleted secret has the name that the new one needs." Purging frees the name
-// at once, and nothing brings the secret back. The question says so, and where
-// the secret is and when it was deleted.
+// at once, and Strongroom cannot bring the secret back: only a backup of it
+// could. The question says so, and where the secret is and when it was deleted.
 func TestPurgeSecret(t *testing.T) {
 	f := signedIn(t)
 	ctx := t.Context()
@@ -514,7 +514,7 @@ func TestPurgeSecret(t *testing.T) {
 	}
 	want := Question{
 		Title:  "Purge old-key?",
-		Text:   "In payments-prod, where it was deleted on 3 March 2026 at 14:05.\nThis cannot be undone. The secret is gone for good with all its versions, and nothing brings it back. Its name is free again at once.",
+		Text:   "In payments-prod, where it was deleted on 3 March 2026 at 14:05.\nStrongroom cannot undo this. The secret is gone for good with all its versions, and only a backup of it, if somebody has made one, brings it back. Its name is free again at once.",
 		Action: "Purge",
 	}
 	if !reflect.DeepEqual(f.questions, []Question{want}) {
@@ -651,12 +651,12 @@ func TestDeletedKeysAndCertificates(t *testing.T) {
 	if !ok1 || !ok2 || !ok3 || !ok4 || err1 != nil || err2 != nil || err3 != nil || err4 != nil {
 		t.Fatalf("got %v, %v, %v, %v; %v, %v, %v, %v", ok1, ok2, ok3, ok4, err1, err2, err3, err4)
 	}
-	const undone = "In payments-prod, where it was deleted on 3 March 2026 at 14:05.\nThis cannot be undone. "
+	const undone = "In payments-prod, where it was deleted on 3 March 2026 at 14:05.\nStrongroom cannot undo this. "
 	want := []Question{
 		{"Bring the key old-key back?", "To payments-prod, with all its versions as they were. Everything that may use this key can do so again.", "Bring back"},
 		{"Bring the certificate old-cert back?", "To payments-prod, with all its versions as they were, and with its key and its secret. Everything that may use them can do so again.", "Bring back"},
-		{"Purge the key older-key?", undone + "The key is gone for good with all its versions, and nothing brings it back. What was encrypted with it can never be read again. Its name is free again at once.", "Purge"},
-		{"Purge the certificate older-cert?", undone + "The certificate is gone for good with all its versions, and so are its key and its secret. Nothing brings them back. Its name is free again at once.", "Purge"},
+		{"Purge the key older-key?", undone + "The key is gone for good with all its versions, and only a backup of it, if somebody has made one, brings it back. Without one, what was encrypted with it can never be read again. Its name is free again at once.", "Purge"},
+		{"Purge the certificate older-cert?", undone + "The certificate is gone for good with all its versions, and so are its key and its secret. Only a backup of it, if somebody has made one, brings them back. Its name is free again at once.", "Purge"},
 	}
 	if !reflect.DeepEqual(f.questions, want) {
 		t.Errorf("asked %+v", f.questions)
