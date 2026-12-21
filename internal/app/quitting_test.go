@@ -129,3 +129,64 @@ func TestQuittingWithNobodyToAsk(t *testing.T) {
 		t.Errorf("asked %+v", f.questions)
 	}
 }
+
+// Whoever signs out or changes the tenant leaves a copy or an import behind,
+// which ends before its next secret. The one that it has sent is still on its
+// way, and quitting would cut that off like any other. Its numbers went with
+// its session, so the question says only what is true.
+func TestQuittingAsksAboutWhatAnEarlierSessionHasSent(t *testing.T) {
+	want := Question{"Quit while a secret is on its way?", "A copy or an import from before you signed out or signed in to something else has one more secret on its way. If Strongroom quits now, that secret may be created or not.", "Quit"}
+	for name, run := range map[string]func(*testing.T, *fixture) error{
+		"an import": func(t *testing.T, f *fixture) error {
+			_, err := f.ImportSecrets(t.Context(), "payments-prod")
+			return err
+		},
+		"a copy": func(t *testing.T, f *fixture) error {
+			_, err := f.CopySecrets(t.Context(), "payments-prod", []string{"api-key-00", "api-key-01"}, "payments-dev", "")
+			return err
+		},
+	} {
+		for how, leave := range map[string]func(*testing.T, *fixture){
+			"signed out":        func(t *testing.T, f *fixture) { f.SignOut(t.Context()) },
+			"in another tenant": func(t *testing.T, f *fixture) { _, _ = f.SwitchTenant(t.Context(), string(other)) },
+		} {
+			t.Run(name+", "+how, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					f := signedIn(t)
+					f.opens(t, "name,value\na,hunter2\nb,hunter2\n")
+					f.o.Quit = func() { f.quits++ }
+					var asked []Question // about quitting
+					f.answer = func(q Question) bool {
+						if q.Action == "Quit" {
+							asked = append(asked, q)
+						}
+						return q.Action != "Quit"
+					}
+					writes := 0
+					f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+						if r.Method != http.MethodPut || r.Header.Get("Authorization") == "" {
+							return false
+						}
+						writes++
+						leave(t, f)
+						if MayQuit(f.Service) {
+							t.Error("it may quit at once while a secret is on its way")
+						}
+						synctest.Wait() // for the user's answer
+						if len(asked) != 1 || asked[0] != want || f.quits != 0 {
+							t.Errorf("asked %+v and has quit %d times, want %+v", asked, f.quits, want)
+						}
+						return false
+					}
+					if err := run(t, f); err != nil || writes != 1 {
+						t.Fatalf("got %v after %d writes", err, writes)
+					}
+					// That secret has arrived, and nothing else was sent.
+					if !MayQuit(f.Service) {
+						t.Error("it may not quit after the end")
+					}
+				})
+			})
+		}
+	}
+}

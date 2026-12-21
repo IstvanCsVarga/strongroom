@@ -136,7 +136,9 @@ func (s *Service) ImportSecrets(ctx context.Context, vault string) (*Imported, e
 			done.Rest, done.Problem = fresh[n:], s.explain(c, errMeanwhile, "")
 			break
 		}
+		s.sending.Add(1)
 		_, err := c.azure.CreateSecret(ctx, vault, e.name, e.value, azure.Properties{Enabled: true, ContentType: e.contentType})
+		s.sending.Add(-1)
 		p := s.explain(c, err, "")
 		switch {
 		case p == nil:

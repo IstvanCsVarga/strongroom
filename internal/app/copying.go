@@ -168,7 +168,9 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 			break
 		}
 		there := cmp.Or(as, name)
+		s.sending.Add(1)
 		_, err := c.azure.CopySecret(ctx, from, name, to, there)
+		s.sending.Add(-1)
 		// A secret can have changed since the lists were read.
 		var kept *azure.NotRead
 		read, p := !errors.As(err, &kept), s.explain(c, err, "")

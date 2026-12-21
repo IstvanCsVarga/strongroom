@@ -11,20 +11,12 @@ import "fmt"
 //
 // It is no method of Service, because the page could call that.
 func MayQuit(s *Service) bool {
-	c, err := s.current()
-	if err != nil || s.leaving.Load() {
+	if s.leaving.Load() {
 		return true
 	}
-	c.mu.Lock()
-	far, doing := c.far, c.doing
-	c.mu.Unlock()
-	if far.Of == 0 { // nothing is on its way before the yes to it, nor after its end
+	q, sent := s.underWay()
+	if !sent {
 		return true
-	}
-	q := Question{
-		"Quit while secrets are " + doing + "?",
-		fmt.Sprintf("%d of %d so far. If Strongroom quits now, the secret that is on its way may be created or not, and the list of what was %s is lost.\nStop ends it after that secret, and keeps the list.", far.Done, far.Of, doing),
-		"Quit",
 	}
 	// Another question that is open comes first, and so does this one if it is.
 	if s.o.Confirm == nil || !s.asking.TryLock() {
@@ -39,4 +31,36 @@ func MayQuit(s *Service) bool {
 		}
 	}()
 	return false
+}
+
+// underWay tells whether secrets are on their way to Azure, and what to ask
+// whoever wants to quit then. Nothing is on its way before the yes to a copy or
+// an import, nor after its end.
+func (s *Service) underWay() (q Question, sent bool) {
+	var far Progress
+	var doing string
+	if c, err := s.current(); err == nil {
+		c.mu.Lock()
+		far, doing = c.far, c.doing
+		c.mu.Unlock()
+	}
+	switch {
+	case far.Of != 0:
+		return Question{
+			"Quit while secrets are " + doing + "?",
+			fmt.Sprintf("%d of %d so far. If Strongroom quits now, the secret that is on its way may be created or not, and the list of what was %s is lost.\nStop ends it after that secret, and keeps the list.", far.Done, far.Of, doing),
+			"Quit",
+		}, true
+	// Whoever has signed out or signed in again has left a copy or an import
+	// behind. It ends before its next secret, but the one that it has sent is
+	// still on its way. How far a copy has come and the way to stop it are for
+	// the session of the moment, so this question has neither.
+	case s.sending.Load() > 0:
+		return Question{
+			"Quit while a secret is on its way?",
+			"A copy or an import from before you signed out or signed in to something else has one more secret on its way. If Strongroom quits now, that secret may be created or not.",
+			"Quit",
+		}, true
+	}
+	return Question{}, false
 }

@@ -75,6 +75,7 @@ type Service struct {
 	copies  atomic.Int64 // how often something was to be copied
 	copying sync.Mutex   // held while writing to the clipboard
 	asking  sync.Mutex   // held while a dialog is open
+	sending atomic.Int32 // secrets that copies and imports have on their way to Azure, of any session
 	leaving atomic.Bool  // the user has said yes to quitting while secrets were on their way
 	inside  sync.Mutex   // held while a look into all vaults runs
 
