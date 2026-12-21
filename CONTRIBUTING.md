@@ -20,7 +20,7 @@ Thank you for your interest in contributing! This guide covers everything you ne
 | The page | `npm test` in `frontend/` | Fast. Always run |
 | The app in its window | `go test -tags "demo production" .` | Opens windows on your screen for a minute |
 
-CI runs all of them on macOS, Windows and Linux, also as finished packages. A pull request only runs what its files concern: one for the page runs no CodeQL for Go, and one that only changes documents builds nothing. The check named CI says whether all that the build ran has passed.
+CI runs all of them on macOS, Windows and Linux, also as finished packages. A pull request only builds what its files concern: one that only changes documents builds nothing. The check named CI says whether all that the build ran has passed. CodeQL reads every pull request with all its readings, whatever it changes, and `master` only takes one that each of them has reported on and where none has found something in the lines that it changes.
 
 ## Development Workflow (TDD Required)
 
