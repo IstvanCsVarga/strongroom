@@ -99,6 +99,14 @@ test("the name of a subscription folds its vaults away, and shows them again", a
   expect(list.hidden).toBe(false);
 });
 
+test("a vault that could not be pinned says why", async () => {
+  go.SetPinned.mockRejectedValueOnce(trouble(Reason.Other, { message: "the settings could not be saved" }));
+  const user = start();
+  await user.click(await screen.findByRole("button", { name: "Pin sandbox" }));
+  expect(await screen.findByText(/the settings could not be saved/i)).toBeTruthy();
+  expect(document.body.textContent).not.toContain("[object");
+});
+
 test("folding takes only the keyboard", async () => {
   folding();
   const user = start();

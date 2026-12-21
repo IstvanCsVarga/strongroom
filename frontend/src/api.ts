@@ -16,6 +16,8 @@ export type { CertificateInfo, Item, KeyInfo, Properties, Vault } from "../bindi
  * own errors carry a Problem. Others, such as a crash in Go, do not.
  */
 export function problem(e: unknown): Problem {
+  // What is one already stays as it is: its message is not that of an Error.
+  if (typeof e === "object" && e !== null && !(e instanceof Error) && "reason" in e && "message" in e) return e as Problem;
   return {
     reason: Reason.Other,
     message: e instanceof Error ? e.message : String(e),
