@@ -155,3 +155,5 @@ func take(find func() *C.char) (string, bool) {
 	defer C.g_free(C.gpointer(text))
 	return C.GoString(text), true
 }
+
+func sawInstead() string { return "" }
