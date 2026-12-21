@@ -212,24 +212,42 @@ test("a purge that was not made says why, and none is sent twice", async () => {
   await user.click(box().getByRole("button", { name: "Purge old-login" }));
   await waitFor(() => expect(box().getByRole("status").textContent).toBe(""));
   expect(box().getAllByRole("listitem")).toHaveLength(2);
-  // Somebody who may delete may not always purge.
+  // Somebody who may delete may not always purge. Whatever went wrong, the list is read again: it may not show what is there any more.
+  const lists = go.DeletedSecrets.mock.calls.length;
   go.PurgeSecret.mockRejectedValueOnce(trouble(Reason.NoPolicy));
   await user.click(box().getByRole("button", { name: "Purge old-login" }));
   expect((await box().findByRole("alert")).textContent).toMatch(/You may not purge here.*the permission Purge/);
+  await waitFor(() => expect(go.DeletedSecrets.mock.calls.length).toBe(lists + 1));
   go.PurgeSecret.mockRejectedValueOnce(trouble(Reason.NoRole));
   await user.click(box().getByRole("button", { name: "Purge old-login" }));
   await waitFor(() => expect(box().getByRole("alert").textContent).toMatch(/You may not purge here.*Key Vault Secrets Officer/));
-  // Without a clear answer the list is read again, and the user decides what is next.
-  const lists = go.DeletedSecrets.mock.calls.length;
+  await waitFor(() => expect(go.DeletedSecrets.mock.calls.length).toBe(lists + 2));
+  // Without a clear answer the user decides what is next.
   go.PurgeSecret.mockRejectedValueOnce(trouble(Reason.Unsure));
   await user.click(box().getByRole("button", { name: "Purge old-login" }));
   await waitFor(() => expect(box().getByRole("alert").textContent).toMatch(/It is not clear whether that worked.*may be purged/));
-  expect(go.DeletedSecrets.mock.calls.length).toBe(lists + 1);
+  await waitFor(() => expect(go.DeletedSecrets.mock.calls.length).toBe(lists + 3));
   go.PurgeSecret.mockRejectedValueOnce(trouble(Reason.NotFound));
   await user.click(box().getByRole("button", { name: "Purge old-login" }));
   await waitFor(() => expect(box().getByRole("alert").textContent).toMatch(/purged it or brought it back/));
-  expect(go.DeletedSecrets.mock.calls.length).toBe(lists + 2);
+  await waitFor(() => expect(go.DeletedSecrets.mock.calls.length).toBe(lists + 4));
   expect(go.PurgeSecret).toHaveBeenCalledTimes(5);
+});
+
+// Go looks once more after the yes, and what it finds can be another thing than the list shows.
+test("a purge of something that has changed meanwhile shows what is there now", async () => {
+  const user = await open("payments-prod");
+  await bin(user);
+  const lists = go.DeletedSecrets.mock.calls.length;
+  go.PurgeSecret.mockImplementationOnce(async () => {
+    // Somebody has brought it back, and deleted it once more.
+    go.DeletedSecrets.mockResolvedValue([{ name: "old-login", deleted: days(0), until: days(90), protected: false }]);
+    throw trouble(Reason.Other, { message: "old-login has changed meanwhile, so it was not purged. Look at it once more" });
+  });
+  await user.click(box().getByRole("button", { name: "Purge old-login" }));
+  expect((await box().findByRole("alert")).textContent).toMatch(/Old-login has changed meanwhile, so it was not purged/);
+  await waitFor(() => expect(box().getAllByRole("listitem").map((li) => li.textContent)).toEqual([expect.stringMatching(/^old-loginSecretDeleted just now, gone for good on /)]));
+  expect(go.DeletedSecrets.mock.calls.length).toBe(lists + 1);
 });
 
 test("a vault with purge protection offers no purge, and says why", async () => {
@@ -271,8 +289,8 @@ test("a purge that is on its way keeps the deleted items open until its outcome 
 
 // everything gives the vault a deleted key and a deleted certificate as well.
 const everything = () => {
-  go.DeletedKeys.mockResolvedValueOnce([{ name: "old-signing", deleted: days(-10), until: days(80), protected: false }]);
-  go.DeletedCertificates.mockResolvedValueOnce([{ name: "old-site", deleted: days(-1), until: days(89), protected: false }]);
+  go.DeletedKeys.mockResolvedValue([{ name: "old-signing", deleted: days(-10), until: days(80), protected: false }]);
+  go.DeletedCertificates.mockResolvedValue([{ name: "old-site", deleted: days(-1), until: days(89), protected: false }]);
 };
 
 test("one list has the deleted secrets, keys and certificates, the last one that was deleted first", async () => {
@@ -328,20 +346,21 @@ test("a key and a certificate are purged as a secret is, and a refusal names the
 
   everything();
   await bin(user);
+  const lists = go.DeletedKeys.mock.calls.length;
   go.PurgeKey.mockRejectedValueOnce(trouble(Reason.NoRole));
   await user.click(await box().findByRole("button", { name: "Purge the key old-signing" }));
   expect((await box().findByRole("alert")).textContent).toMatch(/You may not purge here.*Key Vault Crypto Officer/);
   go.PurgeCertificate.mockRejectedValueOnce(trouble(Reason.NoPolicy));
   await user.click(box().getByRole("button", { name: "Purge the certificate old-site" }));
   await waitFor(() => expect(box().getByRole("alert").textContent).toMatch(/You may not purge here.*the permission Purge for certificates/));
-  const lists = go.DeletedKeys.mock.calls.length;
   go.RecoverKey.mockRejectedValueOnce(trouble(Reason.NoRole));
   await user.click(box().getByRole("button", { name: "Bring the key old-signing back" }));
   await waitFor(() => expect(box().getByRole("alert").textContent).toMatch(/You may not change keys here.*Key Vault Crypto Officer/));
   go.PurgeKey.mockRejectedValueOnce(trouble(Reason.Unsure));
   await user.click(box().getByRole("button", { name: "Purge the key old-signing" }));
   await waitFor(() => expect(box().getByRole("alert").textContent).toMatch(/The key may be purged/));
-  expect(go.DeletedKeys.mock.calls.length).toBe(lists + 1);
+  // The keys were read again after each purge of a key that failed, and for nothing else.
+  await waitFor(() => expect(go.DeletedKeys.mock.calls.length).toBe(lists + 2));
 });
 
 test("a kind that cannot be listed says so in its place, and the others are there", async () => {

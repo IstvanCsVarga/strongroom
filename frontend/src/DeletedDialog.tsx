@@ -86,10 +86,9 @@ export function DeletedDialog({ vault, back, close }: Props) {
       (e) => {
         if (stop.signal.aborted) return;
         setGoing(null);
-        const p = problem(e);
-        setTrouble({ problem: p, change: "purge", kind: row.kind });
+        setTrouble({ problem: problem(e), change: "purge", kind: row.kind });
         // It may be purged all the same, or it is not what the list shows any more.
-        if (p.reason === Reason.Unsure || p.reason === Reason.NotFound) read[row.kind].reload();
+        read[row.kind].reload();
       },
     );
   };
