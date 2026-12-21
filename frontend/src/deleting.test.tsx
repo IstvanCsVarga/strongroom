@@ -459,5 +459,8 @@ test("a new secret with the name of a deleted one says where that is", async () 
   await user.type(box().getByLabelText("Value"), "x");
   go.SaveSecret.mockRejectedValueOnce(trouble(Reason.Deleted));
   await user.click(box().getByRole("button", { name: "Create" }));
-  expect((await box().findByRole("alert")).textContent).toMatch(/A deleted secret has this name.*Deleted items/);
+  // Azure does not say of what kind that is: a deleted certificate keeps the name of its secret as well.
+  const said = (await box().findByRole("alert")).textContent;
+  expect(said).toMatch(/^Something deleted has this name.*bring it back under Deleted items\./);
+  expect(said).not.toMatch(/deleted secret/i);
 });

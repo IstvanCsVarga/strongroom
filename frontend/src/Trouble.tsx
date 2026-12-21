@@ -118,8 +118,9 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
         text: "Choose another name. To change the one that is there, open it and add a version.",
       };
     case Reason.Deleted:
+      // Azure does not say of what kind: a deleted certificate keeps the name of its secret, too.
       return {
-        title: "A deleted secret has this name",
+        title: "Something deleted has this name",
         text: "Azure keeps the name for as long as that one can come back. Choose another name, or cancel and bring it back under Deleted items.",
       };
     case Reason.NotAllowed:
