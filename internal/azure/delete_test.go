@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -284,4 +285,201 @@ func TestDeletedSecretsSayWhetherTheyAreProtected(t *testing.T) {
 			t.Errorf("%+v: got %+v, %v", tt, gone, err)
 		}
 	}
+}
+
+// purge looks and purges, as if the user had said yes in between.
+func purge(t *testing.T, c *Client, name string) error {
+	seen, err := c.Purgeable(t.Context(), "myvault", name)
+	if err != nil {
+		return err
+	}
+	return c.PurgeSecret(t.Context(), "myvault", name, seen)
+}
+
+// "The name is taken by one that I deleted by mistake." A purged secret is gone
+// for good, and its name is free at once.
+func TestPurgeSecret(t *testing.T) {
+	v := vault("myvault")
+	v.Secrets = []*fakeazure.Object{secret("b")}
+	v.Deleted = []*fakeazure.Deleted{{Object: secret("a"), At: t0}, {Object: secret("c"), At: t0}}
+	az := fakeazure.New(v)
+	client, _ := connect(az)
+	seen, err := client.Purgeable(t.Context(), "myvault", "a")
+	if err != nil || seen.Name != "a" || !seen.Deleted.Equal(t0) || seen.Protected {
+		t.Fatalf("got %+v, %v", seen, err)
+	}
+	if len(changes(az)) != 0 {
+		t.Errorf("looking sent %v", changes(az))
+	}
+	if err := client.PurgeSecret(t.Context(), "myvault", "A", seen); err != nil {
+		t.Fatal(err)
+	}
+	if c := changes(az); !slices.Equal(c, []string{"DELETE myvault /deletedsecrets/A"}) {
+		t.Errorf("sent %v", c)
+	}
+	if gone, err := client.DeletedSecrets(t.Context(), "myvault"); err != nil || len(gone) != 1 || gone[0].Name != "c" {
+		t.Errorf("got %+v, %v", gone, err)
+	}
+	if got := names(all(t, client, "myvault", Secret)); !slices.Equal(got, []string{"b"}) {
+		t.Errorf("the vault has %v", got)
+	}
+	if p := Explain(client.RecoverSecret(t.Context(), "myvault", "a")); p == nil || p.Reason != NotFound {
+		t.Errorf("bringing it back: got %+v", p)
+	}
+	if _, err := client.CreateSecret(t.Context(), "myvault", "a", "new", Properties{Enabled: true}); err != nil {
+		t.Errorf("its name is not free: %v", err)
+	}
+}
+
+// Nobody is asked about a purge that cannot be, and nothing is sent for one:
+// where the vault has purge protection, for what is not deleted, and for what
+// belongs to a certificate, which goes with that.
+func TestPurgeOnlyWhatCanBePurged(t *testing.T) {
+	v := vault("myvault")
+	v.Protected = true
+	v.Secrets = []*fakeazure.Object{secret("live")}
+	v.Deleted = []*fakeazure.Deleted{{Object: secret("a"), At: t0}, {Object: secret("web", &fakeazure.Version{Value: "x", Managed: true}), At: t0}}
+	az := fakeazure.New(v)
+	client, _ := connect(az)
+	_, look := client.Purgeable(t.Context(), "myvault", "a")
+	for _, err := range []error{look, client.PurgeSecret(t.Context(), "myvault", "a", DeletedSecret{Name: "a", Deleted: t0})} {
+		if err == nil || !strings.Contains(err.Error(), "purge protection") {
+			t.Errorf("a protected vault: got %v", err)
+		}
+	}
+	for _, name := range []string{"live", "nothing", "web"} {
+		_, look := client.Purgeable(t.Context(), "myvault", name)
+		for _, err := range []error{look, client.PurgeSecret(t.Context(), "myvault", name, DeletedSecret{Name: name, Deleted: t0})} {
+			if p := Explain(err); p == nil || p.Reason != NotFound {
+				t.Errorf("%s: got %+v", name, p)
+			}
+		}
+	}
+	if c := changes(az); len(c) != 0 || len(v.Deleted) != 2 {
+		t.Errorf("sent %v, and %d are left", c, len(v.Deleted))
+	}
+}
+
+// The user has said yes to the secret that was deleted then. Somebody may have
+// brought it back since, and it may be deleted once more, with other versions.
+func TestPurgeWhatTheUserSaw(t *testing.T) {
+	v := vault("myvault")
+	v.Deleted = []*fakeazure.Deleted{{Object: secret("a"), At: t0}}
+	az := fakeazure.New(v)
+	client, _ := connect(az)
+	seen, err := client.Purgeable(t.Context(), "myvault", "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	az.Change(func() { v.Deleted[0].At = t0.Add(time.Hour) })
+	if err := client.PurgeSecret(t.Context(), "myvault", "a", seen); err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Errorf("deleted once more: got %v", err)
+	}
+	az.Change(func() { v.Deleted[0].At, v.Protected = t0, true })
+	if err := client.PurgeSecret(t.Context(), "myvault", "a", seen); err == nil || !strings.Contains(err.Error(), "purge protection") {
+		t.Errorf("protected by now: got %v", err)
+	}
+	if c := changes(az); len(c) != 0 || len(v.Deleted) != 1 {
+		t.Errorf("sent %v, and %d are left", c, len(v.Deleted))
+	}
+	az.Change(func() { v.Protected = false })
+	if err := client.PurgeSecret(t.Context(), "myvault", "a", seen); err != nil || len(v.Deleted) != 0 {
+		t.Errorf("got %v, and %d are left", err, len(v.Deleted))
+	}
+}
+
+// Somebody who may delete may not always purge. With access policies that is a
+// permission of its own, and a role can leave it out. It is a right that they
+// lack, and has nothing to do with who is signed in.
+func TestPurgeIsARightOfItsOwn(t *testing.T) {
+	for how, tt := range map[string]struct {
+		rbac *bool
+		want Reason
+		says string
+	}{
+		"roles":           {new(true), NoRole, "secrets/purge/action"},
+		"access policies": {nil, NoPolicy, "does not have secrets purge permission"},
+	} {
+		v := vault("myvault")
+		v.RBAC, v.NoPurge = tt.rbac, true
+		v.Secrets = []*fakeazure.Object{secret("b")}
+		v.Deleted = []*fakeazure.Deleted{{Object: secret("a"), At: t0}}
+		az := fakeazure.New(v)
+		client, _ := connect(az)
+		if p := Explain(purge(t, client, "a")); p == nil || p.Reason != tt.want || !strings.Contains(p.Message, tt.says) {
+			t.Errorf("%s: got %+v", how, p)
+		}
+		if len(v.Deleted) != 1 {
+			t.Errorf("%s: %d are left", how, len(v.Deleted))
+		}
+		// The rest is still theirs to do.
+		if err := client.RecoverSecret(t.Context(), "myvault", "a"); err != nil {
+			t.Errorf("%s: %v", how, err)
+		}
+		if err := client.DeleteSecret(t.Context(), "myvault", "b", Deletable{1, 90}); err != nil {
+			t.Errorf("%s: %v", how, err)
+		}
+	}
+}
+
+// Where Azure did not say whether the vault is protected, the purge is tried,
+// and Azure's no is told as what it is: nothing is gone, and Azure says why.
+func TestPurgeWithoutKnowingWhetherTheVaultIsProtected(t *testing.T) {
+	v := vault("myvault")
+	v.Protected = true
+	v.Deleted = []*fakeazure.Deleted{{Object: secret("a"), At: t0}}
+	az := fakeazure.New(v)
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Authorization") == "" || r.Method != http.MethodGet || r.URL.Path != "/deletedsecrets" {
+			return false
+		}
+		_, _ = w.Write([]byte(`{"value":[{"id":"https://myvault.vault.azure.net/secrets/a","deletedDate":` + strconv.FormatInt(t0.Unix(), 10) + `,"attributes":{"enabled":true}}]}`))
+		return true
+	}
+	client, _ := connect(az)
+	if p := Explain(purge(t, client, "a")); p == nil || p.Reason != Other || !strings.Contains(p.Message, "purge protection") {
+		t.Errorf("got %+v", p)
+	}
+	if c := changes(az); !slices.Equal(c, []string{"DELETE myvault /deletedsecrets/a"}) || len(v.Deleted) != 1 {
+		t.Errorf("sent %v, and %d are left", c, len(v.Deleted))
+	}
+}
+
+// Azure's yes to a purge has no words, unlike its others, so it cannot say what
+// it is about. Whether the secret is still among the deleted ones tells.
+func TestPurgeLooksWhetherTheSecretIsGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		v := vault("myvault")
+		v.Deleted = []*fakeazure.Deleted{{Object: secret("a"), At: time.Now().Add(-time.Hour)}}
+		az := fakeazure.New(v)
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" || r.Method != http.MethodDelete {
+				return false
+			}
+			w.WriteHeader(http.StatusNoContent) // and nothing is purged
+			return true
+		}
+		client, _ := connect(az)
+		from := time.Now()
+		if p := Explain(purge(t, client, "a")); p == nil || p.Reason != Unsure || !strings.Contains(p.Message, "still") || time.Since(from) > 2*time.Minute {
+			t.Errorf("got %+v after %v", p, time.Since(from))
+		}
+		if c := changes(az); !slices.Equal(c, []string{"DELETE myvault /deletedsecrets/a"}) {
+			t.Errorf("sent %v", c)
+		}
+
+		// Whoever may purge may not always read one deleted secret. Nobody waits
+		// because of an answer that will stay the same, and Azure's yes stands.
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" || r.Method != http.MethodGet || r.URL.Path != "/deletedsecrets/a" {
+				return false
+			}
+			w.WriteHeader(http.StatusForbidden)
+			return true
+		}
+		from = time.Now()
+		if err := purge(t, client, "a"); err != nil || time.Since(from) > 10*time.Second || len(v.Deleted) != 0 {
+			t.Errorf("got %v after %v, and %d are left", err, time.Since(from), len(v.Deleted))
+		}
+	})
 }

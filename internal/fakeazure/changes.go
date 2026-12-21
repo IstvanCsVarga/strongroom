@@ -200,6 +200,22 @@ func (a *Azure) recoverSecret(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, describe(v, "secrets", d.Object, d.Versions[len(d.Versions)-1], true))
 }
 
+// purgeSecret removes a deleted secret for good, at once. Microsoft does not
+// say in which words the real one refuses that where a vault is protected.
+func (a *Azure) purgeSecret(w http.ResponseWriter, r *http.Request) {
+	v, _ := a.find(r, "secrets")
+	i := v.deleted(r.PathValue("name"))
+	switch {
+	case i < 0:
+		fail(w, http.StatusNotFound, "SecretNotFound", "Deleted Secret not found: "+r.PathValue("name"), "")
+	case v.Protected:
+		fail(w, http.StatusForbidden, "Forbidden", "The vault has purge protection, so the secret cannot be purged.", "")
+	default:
+		v.Deleted = slices.Delete(v.Deleted, i, i+1)
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
 // manage checks what Azure checks before it changes a vault's settings.
 func (a *Azure) manage(version, action string, do func(http.ResponseWriter, *http.Request, *Vault)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

@@ -178,3 +178,45 @@ func (c *Client) RecoverSecret(ctx context.Context, vault, name string) error {
 	})
 	return nil
 }
+
+// Purgeable returns a deleted secret that somebody can remove for good. It has
+// an error if DeletedSecrets does not have it, or if the vault keeps what is
+// deleted until its day.
+func (c *Client) Purgeable(ctx context.Context, vault, name string) (DeletedSecret, error) {
+	d, err := c.Deleted(ctx, vault, name)
+	if err == nil && d.Protected {
+		err = fmt.Errorf("%s has purge protection, so nobody can purge what is deleted there. Azure removes %s for good when its time is up", vault, name)
+	}
+	return d, err
+}
+
+// PurgeSecret removes a deleted secret for good, with all its versions, if it
+// is still the one that the user has seen: nothing can bring it back.
+func (c *Client) PurgeSecret(ctx context.Context, vault, name string, seen DeletedSecret) error {
+	if now, err := c.Purgeable(ctx, vault, name); err != nil {
+		return err
+	} else if !now.Deleted.Equal(seen.Deleted) {
+		return fmt.Errorf("%s has changed meanwhile, so it was not purged. Look at it once more", name)
+	}
+	v, err := c.open(vault)
+	if err != nil {
+		return err
+	}
+	change := once(ctx)
+	if _, err := v.secrets.PurgeDeletedSecret(change, name, nil); err != nil {
+		return unsure(change, err)
+	}
+	// Azure's yes to this has no words, so it cannot say what it is about, and
+	// anything could pass for it. Whether the secret is still there tells.
+	// Nobody waits because of an answer that will stay the same.
+	there := true
+	settle(ctx, func() bool {
+		_, err := v.secrets.GetDeletedSecret(ctx, name, nil)
+		there = err == nil
+		return !there
+	})
+	if there {
+		return &finding{Unsure, "Azure said yes, but " + name + " is still among the deleted secrets of " + vault}
+	}
+	return nil
+}

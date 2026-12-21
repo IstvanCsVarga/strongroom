@@ -92,6 +92,7 @@ type Vault struct {
 	Forgets        bool       // what is deleted is gone for good, as in old vaults
 	Keeps          int        // for how many days what is deleted can come back, if not for 90
 	Protected      bool       // nobody can purge what is deleted, as with purge protection
+	NoPurge        bool       // the user may not purge, whatever else they may do
 
 	changed time.Time // when its roles or its firewall changed
 }
@@ -142,6 +143,7 @@ func New(vaults ...*Vault) *Azure {
 	a.data.HandleFunc("GET /deletedsecrets", a.listDeleted)
 	a.data.HandleFunc("GET /deletedsecrets/{name}", a.getDeleted)
 	a.data.HandleFunc("POST /deletedsecrets/{name}/recover", a.recoverSecret)
+	a.data.HandleFunc("DELETE /deletedsecrets/{name}", a.purgeSecret)
 	for _, kind := range []string{"secrets", "keys", "certificates"} {
 		a.data.HandleFunc("GET /"+kind, a.list(kind))
 		a.data.HandleFunc("GET /"+kind+"/{name}/versions", a.versions(kind))
@@ -235,6 +237,15 @@ func (a *Azure) authorize(w http.ResponseWriter, r *http.Request, v *Vault) {
 	}
 	if refuse == "" && v.ReadOnly && r.Method != http.MethodGet {
 		fail(w, http.StatusForbidden, "Forbidden", "Caller is not authorized to perform action on resource.\r\nCaller: "+caller+"\r\nAction: 'Microsoft.KeyVault/vaults/secrets/setSecret/action'\r\nVault: "+at+"\r\n", NoRole)
+		return
+	}
+	// Purging is a right of its own, by a role or by an access policy.
+	if purges := r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/deleted"); refuse == "" && v.NoPurge && purges {
+		if v.RBAC != nil && *v.RBAC {
+			fail(w, http.StatusForbidden, "Forbidden", "Caller is not authorized to perform action on resource.\r\nCaller: "+caller+"\r\nAction: 'Microsoft.KeyVault/vaults/secrets/purge/action'\r\nVault: "+at+"\r\n", NoRole)
+		} else {
+			fail(w, http.StatusForbidden, "Forbidden", "The user, group or application '"+caller+"' does not have secrets purge permission on key vault '"+at+"'. For help resolving this issue, please see https://go.microsoft.com/fwlink/?linkid=2125287", NoPolicy)
+		}
 		return
 	}
 	switch refuse {

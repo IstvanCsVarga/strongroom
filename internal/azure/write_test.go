@@ -688,6 +688,7 @@ func TestWritesAreRefused(t *testing.T) {
 	const version = "11111111111111111111111111111111"
 	v := vault("myvault")
 	v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x"}), twice("two", version)}
+	v.Deleted = []*fakeazure.Deleted{{Object: secret("old")}}
 	v.ReadOnly = true
 	client, _ := connect(fakeazure.New(v))
 	_, err1 := client.CreateSecret(t.Context(), "myvault", "b", "new", Properties{Enabled: true})
@@ -697,7 +698,8 @@ func TestWritesAreRefused(t *testing.T) {
 	err5 := client.RecoverSecret(t.Context(), "myvault", "a")
 	err6 := makeCurrent(t, client, "two", version)
 	_, err7 := client.CopySecret(t.Context(), "myvault", "a", "myvault", "b")
-	for i, err := range []error{err1, err2, err3, err4, err5, err6, err7} {
+	err8 := purge(t, client, "old")
+	for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8} {
 		if p := Explain(err); p == nil || p.Reason != NoRole {
 			t.Errorf("%d: got %+v", i, p)
 		}
@@ -743,7 +745,9 @@ func TestWritesCheckNames(t *testing.T) {
 		_, err8 := client.MakeCurrent(t.Context(), tt[0], tt[1], Restorable{Old: Item{Version: version}, Current: Item{Version: version}})
 		_, err9 := client.CopySecret(t.Context(), tt[0], tt[1], "myvault", "b")
 		_, err10 := client.CopySecret(t.Context(), "myvault", "a", tt[0], tt[1])
-		if err2 == nil || err3 == nil || err4 == nil || err5 == nil || err6 == nil || err7 == nil || err8 == nil || err9 == nil || err10 == nil {
+		_, err11 := client.Purgeable(t.Context(), tt[0], tt[1])
+		err12 := client.PurgeSecret(t.Context(), tt[0], tt[1], DeletedSecret{})
+		if err2 == nil || err3 == nil || err4 == nil || err5 == nil || err6 == nil || err7 == nil || err8 == nil || err9 == nil || err10 == nil || err11 == nil || err12 == nil {
 			t.Errorf("wrote %v", tt)
 		}
 	}
@@ -971,6 +975,7 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 		"CopySecret":    {func(c *Client, _ Vault) error { return item(c.CopySecret(t.Context(), "myvault", "a", "myvault", "b")) }, true, false},
 		"DeleteSecret":  {func(c *Client, _ Vault) error { return c.DeleteSecret(t.Context(), "myvault", "a", Deletable{1, 90}) }, true, false},
 		"RecoverSecret": {func(c *Client, _ Vault) error { return c.RecoverSecret(t.Context(), "myvault", "old") }, false, false},
+		"PurgeSecret":   {func(c *Client, _ Vault) error { return purge(t, c, "old") }, true, false},
 		"GrantReading":  {func(c *Client, v Vault) error { return c.GrantReading(t.Context(), v, user) }, true, true},
 		"AllowAddress":  {func(c *Client, v Vault) error { return c.AllowAddress(t.Context(), v, fakeazure.Address) }, true, false},
 	} {
