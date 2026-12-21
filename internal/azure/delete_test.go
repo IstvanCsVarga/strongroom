@@ -39,11 +39,11 @@ func TestDeleteAndRecoverASecret(t *testing.T) {
 	if got := names(all(t, client, "myvault", Secret)); !slices.Equal(got, []string{"b"}) {
 		t.Errorf("the vault has %v", got)
 	}
-	gone, err := client.DeletedSecrets(t.Context(), "myvault")
+	gone, err := client.DeletedItems(t.Context(), "myvault", Secret)
 	if err != nil || len(gone) != 1 || gone[0].Name != "a" || time.Since(gone[0].Deleted) > time.Minute || gone[0].Until == nil || gone[0].Until.Sub(gone[0].Deleted) < 89*24*time.Hour {
 		t.Fatalf("got %+v, %v", gone, err)
 	}
-	if err := client.RecoverSecret(t.Context(), "myvault", "a"); err != nil {
+	if err := client.Recover(t.Context(), "myvault", Secret, "a"); err != nil {
 		t.Fatal(err)
 	}
 	versions, err := client.Versions(t.Context(), "myvault", Secret, "a")
@@ -53,7 +53,7 @@ func TestDeleteAndRecoverASecret(t *testing.T) {
 	if got, err := client.SecretValue(t.Context(), "myvault", "a", ""); err != nil || got.Reveal() != "new" {
 		t.Errorf("got %q, %v", got.Reveal(), err)
 	}
-	if gone, err := client.DeletedSecrets(t.Context(), "myvault"); err != nil || gone == nil || len(gone) != 0 {
+	if gone, err := client.DeletedItems(t.Context(), "myvault", Secret); err != nil || gone == nil || len(gone) != 0 {
 		t.Errorf("got %+v, %v", gone, err)
 	}
 }
@@ -156,7 +156,7 @@ func TestDeleteLeavesOthersAlone(t *testing.T) {
 		t.Errorf("sent %v", c)
 	}
 	// It only comes back together with its certificate.
-	if gone, err := client.DeletedSecrets(t.Context(), "myvault"); err != nil || len(gone) != 0 {
+	if gone, err := client.DeletedItems(t.Context(), "myvault", Secret); err != nil || len(gone) != 0 {
 		t.Errorf("got %+v, %v", gone, err)
 	}
 }
@@ -167,7 +167,7 @@ func TestDeletedSecretsOnEveryPage(t *testing.T) {
 		v.Deleted = append(v.Deleted, &fakeazure.Deleted{Object: secret("s" + strings.Repeat("x", i)), At: t0.Add(time.Duration(i) * time.Hour)})
 	}
 	client, _ := connect(fakeazure.New(v))
-	gone, err := client.DeletedSecrets(t.Context(), "myvault")
+	gone, err := client.DeletedItems(t.Context(), "myvault", Secret)
 	if err != nil || len(gone) != 60 || !gone[0].Deleted.After(gone[59].Deleted) {
 		t.Errorf("got %d, %v, or not the last one first", len(gone), err)
 	}
@@ -219,7 +219,7 @@ func TestRecoverWaitsUntilItIsThere(t *testing.T) {
 		az := fakeazure.New(v)
 		az.Settling = 10 * time.Second
 		client, _ := connect(az)
-		if err := client.RecoverSecret(t.Context(), "myvault", "a"); err != nil {
+		if err := client.Recover(t.Context(), "myvault", Secret, "a"); err != nil {
 			t.Fatal(err)
 		}
 		if got := all(t, client, "myvault", Secret); len(got) != 1 {
@@ -231,7 +231,7 @@ func TestRecoverWaitsUntilItIsThere(t *testing.T) {
 			v.Secrets, v.Deleted, az.Settling = nil, []*fakeazure.Deleted{{Object: secret("b"), At: time.Now().Add(-2 * time.Hour)}}, time.Hour
 		})
 		from := time.Now()
-		if err := client.RecoverSecret(t.Context(), "myvault", "b"); err != nil || time.Since(from) > 2*time.Minute {
+		if err := client.Recover(t.Context(), "myvault", Secret, "b"); err != nil || time.Since(from) > 2*time.Minute {
 			t.Errorf("got %v after %v", err, time.Since(from))
 		}
 		az.Change(func() {
@@ -240,7 +240,7 @@ func TestRecoverWaitsUntilItIsThere(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		from = time.Now()
-		_ = client.RecoverSecret(ctx, "myvault", "c")
+		_ = client.Recover(ctx, "myvault", Secret, "c")
 		if time.Since(from) > 6*time.Second {
 			t.Errorf("went on for %v after the window was gone", time.Since(from))
 		}
@@ -270,7 +270,7 @@ func TestDeletedSecretsSayWhetherTheyAreProtected(t *testing.T) {
 			return true
 		}
 		client, _ := connect(az)
-		if gone, err := client.DeletedSecrets(t.Context(), "myvault"); err != nil || len(gone) != 1 || gone[0].Protected != want {
+		if gone, err := client.DeletedItems(t.Context(), "myvault", Secret); err != nil || len(gone) != 1 || gone[0].Protected != want {
 			t.Errorf("%s: got %+v, %v", attributes, gone, err)
 		}
 	}
@@ -281,7 +281,7 @@ func TestDeletedSecretsSayWhetherTheyAreProtected(t *testing.T) {
 		v := vault("myvault")
 		v.Protected, v.Keeps, v.Deleted = tt.protected, tt.keeps, []*fakeazure.Deleted{{Object: secret("a")}}
 		client, _ := connect(fakeazure.New(v))
-		if gone, err := client.DeletedSecrets(t.Context(), "myvault"); err != nil || len(gone) != 1 || gone[0].Protected != tt.protected {
+		if gone, err := client.DeletedItems(t.Context(), "myvault", Secret); err != nil || len(gone) != 1 || gone[0].Protected != tt.protected {
 			t.Errorf("%+v: got %+v, %v", tt, gone, err)
 		}
 	}
@@ -289,11 +289,11 @@ func TestDeletedSecretsSayWhetherTheyAreProtected(t *testing.T) {
 
 // purge looks and purges, as if the user had said yes in between.
 func purge(t *testing.T, c *Client, name string) error {
-	seen, err := c.Purgeable(t.Context(), "myvault", name)
+	seen, err := c.Purgeable(t.Context(), "myvault", Secret, name)
 	if err != nil {
 		return err
 	}
-	return c.PurgeSecret(t.Context(), "myvault", name, seen)
+	return c.Purge(t.Context(), "myvault", Secret, name, seen)
 }
 
 // "The name is taken by one that I deleted by mistake." A purged secret is gone
@@ -304,26 +304,26 @@ func TestPurgeSecret(t *testing.T) {
 	v.Deleted = []*fakeazure.Deleted{{Object: secret("a"), At: t0}, {Object: secret("c"), At: t0}}
 	az := fakeazure.New(v)
 	client, _ := connect(az)
-	seen, err := client.Purgeable(t.Context(), "myvault", "a")
+	seen, err := client.Purgeable(t.Context(), "myvault", Secret, "a")
 	if err != nil || seen.Name != "a" || !seen.Deleted.Equal(t0) || seen.Protected {
 		t.Fatalf("got %+v, %v", seen, err)
 	}
 	if len(changes(az)) != 0 {
 		t.Errorf("looking sent %v", changes(az))
 	}
-	if err := client.PurgeSecret(t.Context(), "myvault", "A", seen); err != nil {
+	if err := client.Purge(t.Context(), "myvault", Secret, "A", seen); err != nil {
 		t.Fatal(err)
 	}
 	if c := changes(az); !slices.Equal(c, []string{"DELETE myvault /deletedsecrets/A"}) {
 		t.Errorf("sent %v", c)
 	}
-	if gone, err := client.DeletedSecrets(t.Context(), "myvault"); err != nil || len(gone) != 1 || gone[0].Name != "c" {
+	if gone, err := client.DeletedItems(t.Context(), "myvault", Secret); err != nil || len(gone) != 1 || gone[0].Name != "c" {
 		t.Errorf("got %+v, %v", gone, err)
 	}
 	if got := names(all(t, client, "myvault", Secret)); !slices.Equal(got, []string{"b"}) {
 		t.Errorf("the vault has %v", got)
 	}
-	if p := Explain(client.RecoverSecret(t.Context(), "myvault", "a")); p == nil || p.Reason != NotFound {
+	if p := Explain(client.Recover(t.Context(), "myvault", Secret, "a")); p == nil || p.Reason != NotFound {
 		t.Errorf("bringing it back: got %+v", p)
 	}
 	if _, err := client.CreateSecret(t.Context(), "myvault", "a", "new", Properties{Enabled: true}); err != nil {
@@ -341,15 +341,15 @@ func TestPurgeOnlyWhatCanBePurged(t *testing.T) {
 	v.Deleted = []*fakeazure.Deleted{{Object: secret("a"), At: t0}, {Object: secret("web", &fakeazure.Version{Value: "x", Managed: true}), At: t0}}
 	az := fakeazure.New(v)
 	client, _ := connect(az)
-	_, look := client.Purgeable(t.Context(), "myvault", "a")
-	for _, err := range []error{look, client.PurgeSecret(t.Context(), "myvault", "a", DeletedSecret{Name: "a", Deleted: t0})} {
+	_, look := client.Purgeable(t.Context(), "myvault", Secret, "a")
+	for _, err := range []error{look, client.Purge(t.Context(), "myvault", Secret, "a", DeletedItem{Name: "a", Deleted: t0})} {
 		if err == nil || !strings.Contains(err.Error(), "purge protection") {
 			t.Errorf("a protected vault: got %v", err)
 		}
 	}
 	for _, name := range []string{"live", "nothing", "web"} {
-		_, look := client.Purgeable(t.Context(), "myvault", name)
-		for _, err := range []error{look, client.PurgeSecret(t.Context(), "myvault", name, DeletedSecret{Name: name, Deleted: t0})} {
+		_, look := client.Purgeable(t.Context(), "myvault", Secret, name)
+		for _, err := range []error{look, client.Purge(t.Context(), "myvault", Secret, name, DeletedItem{Name: name, Deleted: t0})} {
 			if p := Explain(err); p == nil || p.Reason != NotFound {
 				t.Errorf("%s: got %+v", name, p)
 			}
@@ -367,23 +367,23 @@ func TestPurgeWhatTheUserSaw(t *testing.T) {
 	v.Deleted = []*fakeazure.Deleted{{Object: secret("a"), At: t0}}
 	az := fakeazure.New(v)
 	client, _ := connect(az)
-	seen, err := client.Purgeable(t.Context(), "myvault", "a")
+	seen, err := client.Purgeable(t.Context(), "myvault", Secret, "a")
 	if err != nil {
 		t.Fatal(err)
 	}
 	az.Change(func() { v.Deleted[0].At = t0.Add(time.Hour) })
-	if err := client.PurgeSecret(t.Context(), "myvault", "a", seen); err == nil || !strings.Contains(err.Error(), "changed") {
+	if err := client.Purge(t.Context(), "myvault", Secret, "a", seen); err == nil || !strings.Contains(err.Error(), "changed") {
 		t.Errorf("deleted once more: got %v", err)
 	}
 	az.Change(func() { v.Deleted[0].At, v.Protected = t0, true })
-	if err := client.PurgeSecret(t.Context(), "myvault", "a", seen); err == nil || !strings.Contains(err.Error(), "purge protection") {
+	if err := client.Purge(t.Context(), "myvault", Secret, "a", seen); err == nil || !strings.Contains(err.Error(), "purge protection") {
 		t.Errorf("protected by now: got %v", err)
 	}
 	if c := changes(az); len(c) != 0 || len(v.Deleted) != 1 {
 		t.Errorf("sent %v, and %d are left", c, len(v.Deleted))
 	}
 	az.Change(func() { v.Protected = false })
-	if err := client.PurgeSecret(t.Context(), "myvault", "a", seen); err != nil || len(v.Deleted) != 0 {
+	if err := client.Purge(t.Context(), "myvault", Secret, "a", seen); err != nil || len(v.Deleted) != 0 {
 		t.Errorf("got %v, and %d are left", err, len(v.Deleted))
 	}
 }
@@ -413,7 +413,7 @@ func TestPurgeIsARightOfItsOwn(t *testing.T) {
 			t.Errorf("%s: %d are left", how, len(v.Deleted))
 		}
 		// The rest is still theirs to do.
-		if err := client.RecoverSecret(t.Context(), "myvault", "a"); err != nil {
+		if err := client.Recover(t.Context(), "myvault", Secret, "a"); err != nil {
 			t.Errorf("%s: %v", how, err)
 		}
 		if err := client.DeleteSecret(t.Context(), "myvault", "b", Deletable{1, 90}); err != nil {

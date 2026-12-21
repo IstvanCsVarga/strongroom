@@ -269,12 +269,12 @@ func (s *Service) DeleteSecret(ctx context.Context, vault, name string) (bool, e
 }
 
 // DeletedSecrets lists the secrets that can be brought back.
-func (s *Service) DeletedSecrets(ctx context.Context, vault string) ([]azure.DeletedSecret, error) {
+func (s *Service) DeletedSecrets(ctx context.Context, vault string) ([]azure.DeletedItem, error) {
 	c, err := s.with(ctx, vault)
 	if err != nil {
 		return nil, err
 	}
-	deleted, err := c.azure.DeletedSecrets(ctx, vault)
+	deleted, err := c.azure.DeletedItems(ctx, vault, azure.Secret)
 	return deleted, s.fail(c, err)
 }
 
@@ -284,14 +284,14 @@ func (s *Service) RecoverSecret(ctx context.Context, vault, name string) (bool, 
 	if err != nil {
 		return false, err
 	}
-	if _, err := c.azure.Deleted(ctx, vault, name); err != nil {
+	if _, err := c.azure.Deleted(ctx, vault, azure.Secret, name); err != nil {
 		return false, s.fail(c, err)
 	}
 	q := Question{"Bring " + name + " back?", "To " + vault + ", with all its versions as they were. Everything that may read this secret can do so again.", "Bring back"}
 	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {
 		return false, s.fail(c, err)
 	}
-	if err := c.azure.RecoverSecret(ctx, vault, name); err != nil {
+	if err := c.azure.Recover(ctx, vault, azure.Secret, name); err != nil {
 		return false, s.fail(c, err)
 	}
 	return true, nil
@@ -304,7 +304,7 @@ func (s *Service) PurgeSecret(ctx context.Context, vault, name string) (bool, er
 	if err != nil {
 		return false, err
 	}
-	seen, err := c.azure.Purgeable(ctx, vault, name)
+	seen, err := c.azure.Purgeable(ctx, vault, azure.Secret, name)
 	if err != nil {
 		return false, s.fail(c, err)
 	}
@@ -316,7 +316,7 @@ func (s *Service) PurgeSecret(ctx context.Context, vault, name string) (bool, er
 	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {
 		return false, s.fail(c, err)
 	}
-	if err := c.azure.PurgeSecret(ctx, vault, name, seen); err != nil {
+	if err := c.azure.Purge(ctx, vault, azure.Secret, name, seen); err != nil {
 		return false, s.fail(c, err)
 	}
 	return true, nil
