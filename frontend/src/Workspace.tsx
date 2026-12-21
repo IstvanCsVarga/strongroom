@@ -2,6 +2,7 @@ import { useContext, useEffect, useRef, useState, type KeyboardEvent, type React
 import type { Target } from "./address";
 import { service } from "./api";
 import { AppContext } from "./context";
+import { Behind } from "./Dialog";
 import { enter, shortcut, useKeys, useLoad } from "./hooks";
 import * as Icon from "./icons";
 import { InsideDialog } from "./InsideDialog";
@@ -20,12 +21,20 @@ export function Workspace({ notices }: { notices: ReactNode }) {
   const [active, setActive] = useState("");
   const [visits, setVisits] = useState(0);
   const [goal, setGoal] = useState<Goal | null>(null);
+  const [behind, setBehind] = useState<string[]>([]); // vaults that have opened behind a dialog, until the user looks at them
   const [dialog, setDialog] = useState<"settings" | "tenants" | null>(null);
   const [inside, setInside] = useState<string | null>(null); // what to find in all vaults
   const [left, setLeft] = useState(0); // how often that was given up
   const [copied, setCopied] = useState({ to: "", times: 0 }); // the vault that secrets were copied to last
   const search = useRef<HTMLInputElement>(null);
+  const inView = useRef(active); // for what is called long after it was made
+  inView.current = active;
 
+  /** view makes a tab the active one. However it got there, the user has looked at it then. */
+  const view = (tab: string) => {
+    setActive(tab);
+    setBehind((old) => old.filter((t) => t !== tab));
+  };
   const show = (tab: string, item?: Target) => {
     setTabs((old) => (old.includes(tab) ? old : [...old, tab]));
     setGoal((old) => (item ? { ...item, vault: tab, visit: (old?.visit ?? 0) + 1 } : old));
@@ -34,9 +43,13 @@ export function Workspace({ notices }: { notices: ReactNode }) {
     // gets past an open dialog to ask for a vault, so if a vault has one open
     // now, the user has turned to that since. It may hold what they have typed,
     // or wait for Azure's answer to a change. So that vault stays in view, and
-    // the new one waits in its tab. The vaults' dialogs are all in main.
-    if (document.querySelector("main dialog[open]")) return;
-    setActive(tab);
+    // the new one waits in its tab. The vaults' dialogs are all in main. The
+    // dialog says that it is there, and its tab is marked. Nothing else moves.
+    if (document.querySelector("main dialog[open]")) {
+      if (tab !== inView.current) setBehind((old) => (old.includes(tab) ? old : [...old, tab]));
+      return;
+    }
+    view(tab);
     setVisits((n) => n + 1);
   };
   // Vault names are the same in any case, so there is only one way to write them here.
@@ -49,7 +62,8 @@ export function Workspace({ notices }: { notices: ReactNode }) {
     const at = tabs.indexOf(tab);
     const left = tabs.filter((t) => t !== tab);
     setTabs(left);
-    if (tab === active) setActive(left[Math.min(at, left.length - 1)] ?? "");
+    setBehind((old) => old.filter((t) => t !== tab));
+    if (tab === active) view(left[Math.min(at, left.length - 1)] ?? "");
     setGoal((old) => (old?.vault === tab ? { ...old, vault: "" } : old)); // the user is done with it
   };
   // The first thing to do, also after the last tab is closed, is to open a vault.
@@ -82,9 +96,10 @@ export function Workspace({ notices }: { notices: ReactNode }) {
       <main>
         <div className="tabs" role="tablist" aria-label="Open vaults" onKeyDown={keys}>
           {tabs.map((tab) => (
-            <div key={tab} className="tab" data-active={tab === active} ref={tab === active ? scrollTo : undefined} onAuxClick={(e) => e.button === 1 && close(tab)}>
-              <button role="tab" aria-selected={tab === active} aria-keyshortcuts="Delete" tabIndex={tab === active ? 0 : -1} onClick={() => setActive(tab)} title={tab}>
+            <div key={tab} className="tab" data-active={tab === active} data-unseen={behind.includes(tab)} ref={tab === active ? scrollTo : undefined} onAuxClick={(e) => e.button === 1 && close(tab)}>
+              <button role="tab" aria-selected={tab === active} aria-keyshortcuts="Delete" tabIndex={tab === active ? 0 : -1} onClick={() => view(tab)} title={tab}>
                 {tab}
+                {behind.includes(tab) && <span className="unseen">, not looked at yet</span>}
               </button>
               {/* Only for the mouse. A list of tabs has no place for other buttons. */}
               <button className="quiet" aria-hidden="true" tabIndex={-1} title={`Close ${tab}${tab === active ? ` (${shortcut("mod", "W")})` : ""}`} onClick={() => close(tab)}>
@@ -94,19 +109,21 @@ export function Workspace({ notices }: { notices: ReactNode }) {
           ))}
         </div>
         <div className="notices">{notices}</div>
-        {tabs.map((tab) => (
-          <VaultView
-            key={tab}
-            name={tab}
-            vault={vaults.value && (vaults.value.find((v) => v.name.toLowerCase() === tab) ?? null)}
-            vaults={vaults.value ?? []}
-            stale={copied.to === tab ? copied.times : 0}
-            copied={(to) => setCopied((old) => ({ to: to.toLowerCase(), times: old.times + 1 }))}
-            active={tab === active}
-            visits={visits}
-            goal={goal?.vault === tab ? goal : null}
-          />
-        ))}
+        <Behind.Provider value={behind}>
+          {tabs.map((tab) => (
+            <VaultView
+              key={tab}
+              name={tab}
+              vault={vaults.value && (vaults.value.find((v) => v.name.toLowerCase() === tab) ?? null)}
+              vaults={vaults.value ?? []}
+              stale={copied.to === tab ? copied.times : 0}
+              copied={(to) => setCopied((old) => ({ to: to.toLowerCase(), times: old.times + 1 }))}
+              active={tab === active}
+              visits={visits}
+              goal={goal?.vault === tab ? goal : null}
+            />
+          ))}
+        </Behind.Provider>
         {!active && (
           <div className="empty">
             <Icon.Vault />

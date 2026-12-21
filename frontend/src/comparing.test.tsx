@@ -476,7 +476,7 @@ test("a comparison that runs stays in sight when another vault opens meanwhile",
   go.CompareValues.mockImplementationOnce(() => new Promise((resolve) => (done = resolve)) as never);
   await user.click(values());
   await act(async () => allow(true));
-  expect(screen.getByRole("tab", { name: "build-agents" }).getAttribute("aria-selected")).toBe("false"); // it waits there
+  expect(screen.getByRole("tab", { name: "build-agents, not looked at yet" }).getAttribute("aria-selected")).toBe("false"); // it waits there
   expect(said()).toBe("Comparing the values…");
   expect(box().getByRole("button", { name: "Stop" })).toBeTruthy();
   expect(cancelled).not.toContain("CompareValues");

@@ -295,7 +295,7 @@ test("a copy that runs stays in sight when another vault opens meanwhile", async
   go.CopySecrets.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)) as never);
   await user.click(copy());
   await act(async () => allow(true));
-  expect(screen.getByRole("tab", { name: "build-agents" })).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "build-agents, not looked at yet" })).toBeTruthy();
   expect(box().getByRole("status").textContent).toBe("Copying…");
   expect(box().getByRole("button", { name: "Stop" })).toBeTruthy();
   expect(cancelled).not.toContain("CopySecrets");
