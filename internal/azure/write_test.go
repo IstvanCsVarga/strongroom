@@ -698,7 +698,7 @@ func TestWritesAreRefused(t *testing.T) {
 	err5 := client.Recover(t.Context(), "myvault", Secret, "a")
 	err6 := makeCurrent(t, client, "two", version)
 	_, err7 := client.CopySecret(t.Context(), "myvault", "a", "myvault", "b")
-	err8 := purge(t, client, "old")
+	err8 := purge(t, client, Secret, "old")
 	for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8} {
 		if p := Explain(err); p == nil || p.Reason != NoRole {
 			t.Errorf("%d: got %+v", i, p)
@@ -975,9 +975,15 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 		"CopySecret":    {func(c *Client, _ Vault) error { return item(c.CopySecret(t.Context(), "myvault", "a", "myvault", "b")) }, true, false},
 		"DeleteSecret":  {func(c *Client, _ Vault) error { return c.DeleteSecret(t.Context(), "myvault", "a", Deletable{1, 90}) }, true, false},
 		"RecoverSecret": {func(c *Client, _ Vault) error { return c.Recover(t.Context(), "myvault", Secret, "old") }, false, false},
-		"PurgeSecret":   {func(c *Client, _ Vault) error { return purge(t, c, "old") }, true, false},
-		"GrantReading":  {func(c *Client, v Vault) error { return c.GrantReading(t.Context(), v, user) }, true, true},
-		"AllowAddress":  {func(c *Client, v Vault) error { return c.AllowAddress(t.Context(), v, fakeazure.Address) }, true, false},
+		"PurgeSecret":   {func(c *Client, _ Vault) error { return purge(t, c, Secret, "old") }, true, false},
+		"recover a key": {func(c *Client, _ Vault) error { return c.Recover(t.Context(), "myvault", Key, "old-key") }, false, false},
+		"purge a key":   {func(c *Client, _ Vault) error { return purge(t, c, Key, "old-key") }, true, false},
+		"recover a certificate": {func(c *Client, _ Vault) error {
+			return c.Recover(t.Context(), "myvault", Certificate, "old-cert")
+		}, false, false},
+		"purge a certificate": {func(c *Client, _ Vault) error { return purge(t, c, Certificate, "old-cert") }, true, false},
+		"GrantReading":        {func(c *Client, v Vault) error { return c.GrantReading(t.Context(), v, user) }, true, true},
+		"AllowAddress":        {func(c *Client, v Vault) error { return c.AllowAddress(t.Context(), v, fakeazure.Address) }, true, false},
 	} {
 		for how, tt := range map[string]struct {
 			status  int
@@ -1024,6 +1030,9 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 				v.RBAC, v.Network = new(true), network()
 				v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x"}), twice("two", version)}
 				v.Deleted = []*fakeazure.Deleted{{Object: secret("old")}}
+				v.DeletedKeys = []*fakeazure.Deleted{{Object: secret("old-key", &fakeazure.Version{Key: fakeazure.NewKey()})}}
+				v.AddCertificate("old-cert", "old.example", t0, t0.Add(time.Hour))
+				v.DeleteCertificate("old-cert", t0)
 				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
 				var way http.RoundTripper = az
 				if tt.cut {

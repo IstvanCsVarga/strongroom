@@ -35,7 +35,7 @@ func (v *Vault) lets(address string) bool {
 func (a *Azure) setSecret(w http.ResponseWriter, r *http.Request) {
 	v, o := a.find(r, "secrets")
 	name := r.PathValue("name")
-	if v.deleted(name) >= 0 {
+	if v.deleted("secrets", name) >= 0 {
 		fail(w, http.StatusConflict, "Conflict", "Secret "+name+" is currently in a deleted but recoverable state, and its name cannot be reused; in this state, the secret can only be recovered or purged.", "ObjectIsDeletedButRecoverable")
 		return
 	}
@@ -122,16 +122,64 @@ func (a *Azure) updateSecret(w http.ResponseWriter, r *http.Request) {
 // days is how long a vault keeps what is deleted.
 const days = 90
 
-// deleted is where a deleted secret is in the list of those, or -1.
-func (v *Vault) deleted(name string) int {
-	return slices.IndexFunc(v.Deleted, func(d *Deleted) bool { return strings.EqualFold(d.Name, name) })
+// one is what Key Vault calls one thing of a kind.
+func one(kind string) string {
+	return map[string]string{"secrets": "Secret", "keys": "Key", "certificates": "Certificate"}[kind]
 }
 
-func (d *Deleted) describe(v *Vault) map[string]any {
-	answer := describe(v, "secrets", d.Object, d.Versions[len(d.Versions)-1], false)
-	answer["recoveryId"] = "https://" + v.Name + ".vault.azure.net/deletedsecrets/" + d.Name
+// with is a kind and what comes and goes with it. For a certificate that is
+// its key and its secret.
+func with(kind string) []string {
+	if kind == "certificates" {
+		return []string{"certificates", "keys", "secrets"}
+	}
+	return []string{kind}
+}
+
+// live is what a vault has of a kind, and gone what it keeps of it once that is
+// deleted.
+func (v *Vault) live(kind string) *[]*Object {
+	switch kind {
+	case "secrets":
+		return &v.Secrets
+	case "keys":
+		return &v.Keys
+	}
+	return &v.Certificates
+}
+
+func (v *Vault) gone(kind string) *[]*Deleted {
+	switch kind {
+	case "secrets":
+		return &v.Deleted
+	case "keys":
+		return &v.DeletedKeys
+	}
+	return &v.DeletedCertificates
+}
+
+// deleted is where something deleted is in the list of its kind, or -1.
+func (v *Vault) deleted(kind, name string) int {
+	return slices.IndexFunc(*v.gone(kind), func(d *Deleted) bool { return strings.EqualFold(d.Name, name) })
+}
+
+func (d *Deleted) describe(v *Vault, kind string) map[string]any {
+	answer := describe(v, kind, d.Object, d.Versions[len(d.Versions)-1], false)
+	answer["recoveryId"] = "https://" + v.Name + ".vault.azure.net/deleted" + kind + "/" + d.Name
 	answer["deletedDate"], answer["scheduledPurgeDate"] = d.At.Unix(), d.At.AddDate(0, 0, cmp.Or(v.Keeps, days)).Unix()
 	return answer
+}
+
+// DeleteCertificate deletes a certificate as Key Vault does: its key and its
+// secret go with it.
+func (v *Vault) DeleteCertificate(name string, at time.Time) {
+	for _, kind := range with("certificates") {
+		live, gone := v.live(kind), v.gone(kind)
+		if i := slices.IndexFunc(*live, func(o *Object) bool { return o.Name == name }); i >= 0 {
+			*gone = append(*gone, &Deleted{(*live)[i], at})
+			*live = slices.Delete(*live, i, i+1)
+		}
+	}
 }
 
 func (a *Azure) deleteSecret(w http.ResponseWriter, r *http.Request) {
@@ -146,7 +194,7 @@ func (a *Azure) deleteSecret(w http.ResponseWriter, r *http.Request) {
 	}
 	v.Secrets = slices.DeleteFunc(v.Secrets, func(other *Object) bool { return other == o })
 	d := &Deleted{o, time.Now()}
-	answer := d.describe(v)
+	answer := d.describe(v, "secrets")
 	if v.Forgets {
 		for _, name := range []string{"recoveryId", "deletedDate", "scheduledPurgeDate"} {
 			delete(answer, name)
@@ -157,62 +205,101 @@ func (a *Azure) deleteSecret(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, answer)
 }
 
-func (a *Azure) listDeleted(w http.ResponseWriter, r *http.Request) {
-	v, _ := a.find(r, "secrets")
-	if v.Forgets {
-		fail(w, http.StatusBadRequest, "NotSupported", "Operation is not enabled for this vault.", "SoftDeleteNotEnabledForVault")
-		return
-	}
-	var items []map[string]any
-	for _, d := range v.Deleted {
-		if time.Since(d.At) >= a.Settling {
-			items = append(items, d.describe(v))
+func (a *Azure) listDeleted(kind string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		v, _ := a.find(r, kind)
+		if v.Forgets {
+			fail(w, http.StatusBadRequest, "NotSupported", "Operation is not enabled for this vault.", "SoftDeleteNotEnabledForVault")
+			return
 		}
+		var items []map[string]any
+		for _, d := range *v.gone(kind) {
+			if time.Since(d.At) >= a.Settling {
+				items = append(items, d.describe(v, kind))
+			}
+		}
+		page(w, r, items)
 	}
-	page(w, r, items)
 }
 
-func (a *Azure) getDeleted(w http.ResponseWriter, r *http.Request) {
-	v, _ := a.find(r, "secrets")
-	i := v.deleted(r.PathValue("name"))
-	if i < 0 || time.Since(v.Deleted[i].At) < a.Settling {
-		fail(w, http.StatusNotFound, "SecretNotFound", "Deleted Secret not found: "+r.PathValue("name"), "")
-		return
-	}
-	reply(w, http.StatusOK, v.Deleted[i].describe(v))
-}
-
-func (a *Azure) recoverSecret(w http.ResponseWriter, r *http.Request) {
-	v, _ := a.find(r, "secrets")
-	i := v.deleted(r.PathValue("name"))
+// kept finds what a request is about among the deleted things of a kind, or
+// says that it is not there.
+func (a *Azure) kept(w http.ResponseWriter, r *http.Request, kind string) (*Vault, *Deleted) {
+	v, _ := a.find(r, kind)
+	i := v.deleted(kind, r.PathValue("name"))
 	if i < 0 {
-		fail(w, http.StatusNotFound, "SecretNotFound", "Deleted Secret not found: "+r.PathValue("name"), "")
-		return
+		fail(w, http.StatusNotFound, one(kind)+"NotFound", "Deleted "+one(kind)+" not found: "+r.PathValue("name"), "")
+		return v, nil
 	}
-	d := v.Deleted[i]
-	if time.Since(d.At) < a.Settling {
-		fail(w, http.StatusConflict, "Conflict", "Secret "+d.Name+" is currently being deleted.", "ObjectIsBeingDeleted")
-		return
-	}
-	v.Deleted = slices.Delete(v.Deleted, i, i+1)
-	d.back = time.Now()
-	v.Secrets = append(v.Secrets, d.Object)
-	reply(w, http.StatusOK, describe(v, "secrets", d.Object, d.Versions[len(d.Versions)-1], true))
+	return v, (*v.gone(kind))[i]
 }
 
-// purgeSecret removes a deleted secret for good, at once. Microsoft does not
-// say in which words the real one refuses that where a vault is protected.
-func (a *Azure) purgeSecret(w http.ResponseWriter, r *http.Request) {
-	v, _ := a.find(r, "secrets")
-	i := v.deleted(r.PathValue("name"))
-	switch {
-	case i < 0:
-		fail(w, http.StatusNotFound, "SecretNotFound", "Deleted Secret not found: "+r.PathValue("name"), "")
-	case v.Protected:
-		fail(w, http.StatusForbidden, "Forbidden", "The vault has purge protection, so the secret cannot be purged.", "")
-	default:
-		v.Deleted = slices.Delete(v.Deleted, i, i+1)
-		w.WriteHeader(http.StatusNoContent)
+func (a *Azure) getDeleted(kind string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		v, _ := a.find(r, kind)
+		i := v.deleted(kind, r.PathValue("name"))
+		if i < 0 || time.Since((*v.gone(kind))[i].At) < a.Settling {
+			fail(w, http.StatusNotFound, one(kind)+"NotFound", "Deleted "+one(kind)+" not found: "+r.PathValue("name"), "")
+			return
+		}
+		reply(w, http.StatusOK, (*v.gone(kind))[i].describe(v, kind))
+	}
+}
+
+// recoverDeleted brings something back, and with a certificate its key and its
+// secret. Microsoft does not say in which words the real one refuses to bring
+// those two back by themselves.
+func (a *Azure) recoverDeleted(kind string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		v, d := a.kept(w, r, kind)
+		if d == nil {
+			return
+		}
+		last := d.Versions[len(d.Versions)-1]
+		if time.Since(d.At) < a.Settling {
+			fail(w, http.StatusConflict, "Conflict", one(kind)+" "+d.Name+" is currently being deleted.", "ObjectIsBeingDeleted")
+			return
+		}
+		if last.Managed {
+			fail(w, http.StatusForbidden, "Forbidden", "Operation \"recover\" is not allowed on a managed "+strings.ToLower(one(kind))+".", "")
+			return
+		}
+		for _, part := range with(kind) {
+			if i := v.deleted(part, d.Name); i >= 0 {
+				o := (*v.gone(part))[i].Object
+				o.back = time.Now()
+				*v.live(part) = append(*v.live(part), o)
+				*v.gone(part) = slices.Delete(*v.gone(part), i, i+1)
+			}
+		}
+		answer := describe(v, kind, d.Object, last, true)
+		if kind == "keys" {
+			answer = map[string]any{"key": map[string]any{"kid": answer["kid"]}, "attributes": answer["attributes"]}
+		}
+		reply(w, http.StatusOK, answer)
+	}
+}
+
+// purgeDeleted removes something deleted for good, at once, and with a
+// certificate its key and its secret. Microsoft does not say in which words the
+// real one refuses that where a vault is protected, or for those two alone.
+func (a *Azure) purgeDeleted(kind string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		v, d := a.kept(w, r, kind)
+		switch {
+		case d == nil:
+		case v.Protected:
+			fail(w, http.StatusForbidden, "Forbidden", "The vault has purge protection, so the "+strings.ToLower(one(kind))+" cannot be purged.", "")
+		case d.Versions[len(d.Versions)-1].Managed:
+			fail(w, http.StatusForbidden, "Forbidden", "Operation \"purge\" is not allowed on a managed "+strings.ToLower(one(kind))+".", "")
+		default:
+			for _, part := range with(kind) {
+				if i := v.deleted(part, d.Name); i >= 0 {
+					*v.gone(part) = slices.Delete(*v.gone(part), i, i+1)
+				}
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}
 	}
 }
 

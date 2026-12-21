@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
+	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azcertificates"
+	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets"
 )
 
@@ -124,6 +126,14 @@ func deletedSecret(p *azsecrets.DeletedSecretProperties) DeletedItem {
 	return deletedItem((*string)(p.ID), p.Managed, p.DeletedDate, p.ScheduledPurgeDate, value(p.Attributes).RecoveryLevel)
 }
 
+func deletedKey(p *azkeys.DeletedKeyProperties) DeletedItem {
+	return deletedItem((*string)(p.KID), p.Managed, p.DeletedDate, p.ScheduledPurgeDate, value(p.Attributes).RecoveryLevel)
+}
+
+func deletedCertificate(p *azcertificates.DeletedCertificateProperties) DeletedItem {
+	return deletedItem((*string)(p.ID), nil, p.DeletedDate, p.ScheduledPurgeDate, value(p.Attributes).RecoveryLevel)
+}
+
 // deleted reads every page of what is deleted.
 func deleted[P, T any](ctx context.Context, path string, pages *runtime.Pager[P], items func(P) []*T, item func(*T) DeletedItem) ([]DeletedItem, error) {
 	all := []DeletedItem{}
@@ -159,6 +169,12 @@ func (c *Client) DeletedItems(ctx context.Context, vault string, kind Kind) ([]D
 		return deleted(ctx, path, v.secrets.NewListDeletedSecretPropertiesPager(nil), func(p azsecrets.ListDeletedSecretPropertiesResponse) []*azsecrets.DeletedSecretProperties {
 			return p.Value
 		}, deletedSecret)
+	case Key:
+		return deleted(ctx, path, v.keys.NewListDeletedKeyPropertiesPager(nil), func(p azkeys.ListDeletedKeyPropertiesResponse) []*azkeys.DeletedKeyProperties { return p.Value }, deletedKey)
+	case Certificate:
+		return deleted(ctx, path, v.certificates.NewListDeletedCertificatePropertiesPager(nil), func(p azcertificates.ListDeletedCertificatePropertiesResponse) []*azcertificates.DeletedCertificateProperties {
+			return p.Value
+		}, deletedCertificate)
 	}
 	return nil, fmt.Errorf("unknown kind %q", kind)
 }
@@ -181,7 +197,8 @@ func (c *Client) Deleted(ctx context.Context, vault string, kind Kind, name stri
 	return DeletedItem{}, &finding{NotFound, name + " is not among the deleted " + string(kind) + "s of " + vault + " that can be brought back"}
 }
 
-// Recover brings something that is deleted back with all its versions.
+// Recover brings something that is deleted back with all its versions. A
+// certificate brings its key and its secret with it.
 func (c *Client) Recover(ctx context.Context, vault string, kind Kind, name string) error {
 	v, err := c.open(vault)
 	if err != nil {
@@ -195,6 +212,12 @@ func (c *Client) Recover(ctx context.Context, vault string, kind Kind, name stri
 	switch kind {
 	case Secret:
 		back, e := v.secrets.RecoverDeletedSecret(change, name, nil)
+		id, err = string(value(back.ID)), e
+	case Key:
+		back, e := v.keys.RecoverDeletedKey(change, name, nil)
+		id, err = string(value(value(back.Key).KID)), e
+	case Certificate:
+		back, e := v.certificates.RecoverDeletedCertificate(change, name, nil)
 		id, err = string(value(back.ID)), e
 	default:
 		return fmt.Errorf("unknown kind %q", kind)
@@ -224,7 +247,8 @@ func (c *Client) Purgeable(ctx context.Context, vault string, kind Kind, name st
 }
 
 // Purge removes something deleted for good, with all its versions, if it is
-// still the one that the user has seen: nothing can bring it back.
+// still the one that the user has seen: nothing can bring it back. A
+// certificate takes its key and its secret along.
 func (c *Client) Purge(ctx context.Context, vault string, kind Kind, name string, seen DeletedItem) error {
 	if now, err := c.Purgeable(ctx, vault, kind, name); err != nil {
 		return err
@@ -239,6 +263,10 @@ func (c *Client) Purge(ctx context.Context, vault string, kind Kind, name string
 	switch kind {
 	case Secret:
 		_, err = v.secrets.PurgeDeletedSecret(change, name, nil)
+	case Key:
+		_, err = v.keys.PurgeDeletedKey(change, name, nil)
+	case Certificate:
+		_, err = v.certificates.PurgeDeletedCertificate(change, name, nil)
 	}
 	if err != nil {
 		return unsure(change, err)
@@ -258,7 +286,14 @@ func (c *Client) Purge(ctx context.Context, vault string, kind Kind, name string
 }
 
 // deleted has no error if the vault still keeps something deleted of that name.
-func (v *vaultClient) deleted(ctx context.Context, kind Kind, name string) error {
-	_, err := v.secrets.GetDeletedSecret(ctx, name, nil)
+func (v *vaultClient) deleted(ctx context.Context, kind Kind, name string) (err error) {
+	switch kind {
+	case Secret:
+		_, err = v.secrets.GetDeletedSecret(ctx, name, nil)
+	case Key:
+		_, err = v.keys.GetDeletedKey(ctx, name, nil)
+	case Certificate:
+		_, err = v.certificates.GetDeletedCertificate(ctx, name, nil)
+	}
 	return err
 }
