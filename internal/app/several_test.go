@@ -447,25 +447,37 @@ func TestSeveralTakeASecretOnce(t *testing.T) {
 	}
 }
 
-// A secret can change while the others are on their way. It is looked at just
-// before it is sent, and stays as it is then, as it would have if that had
-// happened before. The others go.
+// A secret can change while the others are on their way, and a long run takes
+// its time. Each one is looked at once more just before it is sent. If it is
+// not as the question had it then, it stays as it is, as it would have if that
+// had happened before the yes, and the window says so: nobody was asked about
+// what it is by now. The others go.
 func TestSeveralSecretsThatChangeOnTheWay(t *testing.T) {
-	names := []string{"api-key-00", "api-key-01", "api-key-02", "api-key-03", "api-key-04"}
-	for name, want := range map[string]Changed{
-		"a deletion":    {Done: []string{"api-key-00", "api-key-03", "api-key-04"}, Managed: names[1:2], Missing: names[2:3]},
-		"switching off": {Done: []string{"api-key-00", "api-key-04"}, Managed: names[1:2], Missing: names[2:3], Already: names[3:4]},
-	} {
-		f := signedIn(t)
+	names := []string{"api-key-00", "api-key-01", "api-key-02", "api-key-03", "api-key-04", "api-key-05", "api-key-06"}
+	theirs := func(off bool) *fakeazure.Version {
+		return &fakeazure.Version{ID: strings.Repeat("c", 32), Value: "theirs", Disabled: off, Created: time.Unix(100, 0), Updated: time.Unix(100, 0)}
+	}
+	// While the first secret is sent, somebody else is at work in the vault.
+	during := func(f *fixture, change func(s []*fakeazure.Object)) {
 		f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
 			if changing(r) && strings.HasPrefix(r.URL.Path, "/secrets/api-key-00") {
-				ours := f.vaults[0] // the fake is locked while it asks
-				ours.Secrets[1].Versions[1].Managed = true
-				ours.Secrets[3].Versions[1].Disabled = true
-				ours.Secrets = slices.Delete(ours.Secrets, 2, 3)
+				change(f.vaults[0].Secrets) // the fake is locked while it asks
 			}
 			return false
 		}
+	}
+	for name, want := range map[string]Changed{
+		"a deletion":    {Done: []string{"api-key-00", "api-key-06"}, Managed: names[1:2], Missing: names[2:3], Meanwhile: names[3:6]},
+		"switching off": {Done: []string{"api-key-00", "api-key-06"}, Managed: names[1:2], Missing: names[2:3], Already: names[3:4], Meanwhile: names[4:6]},
+	} {
+		f := signedIn(t)
+		during(f, func(s []*fakeazure.Object) {
+			s[1].Versions[1].Managed = true
+			s[3].Versions[1].Disabled = true
+			s[4].Versions = append(s[4].Versions, theirs(false))                                        // a new version
+			s[5] = &fakeazure.Object{Name: "api-key-05", Versions: []*fakeazure.Version{theirs(false)}} // another secret by that name
+			f.vaults[0].Secrets = slices.Delete(s, 2, 3)
+		})
 		got, err := atOnce[name].do(f, t.Context(), names)
 		if err != nil || !reflect.DeepEqual(got, &want) {
 			t.Errorf("%s: got %+v, %v, want %+v", name, got, err, want)
@@ -473,6 +485,29 @@ func TestSeveralSecretsThatChangeOnTheWay(t *testing.T) {
 		if sent := f.changes(); len(sent) != len(want.Done) {
 			t.Errorf("%s: sent %q", name, sent)
 		}
+		// What somebody else has saved is as they have saved it.
+		for _, theirs := range names[4:6] {
+			if v, err := f.Versions(t.Context(), "payments-prod", azure.Secret, theirs); err != nil || len(v) == 0 || v[0].Version != strings.Repeat("c", 32) || !v[0].Enabled {
+				t.Errorf("%s: %s is %+v now, %v", name, theirs, v, err)
+			}
+		}
+	}
+
+	// The yes was to switch secrets on. Whoever saves a version that is off
+	// meanwhile wants it to be off.
+	f := signedIn(t)
+	f.azure.Change(func() {
+		for _, o := range f.vaults[0].Secrets[:3] {
+			o.Versions[1].Disabled = true
+		}
+	})
+	during(f, func(s []*fakeazure.Object) { s[1].Versions = append(s[1].Versions, theirs(true)) })
+	got, err := f.EnableSecrets(t.Context(), "payments-prod", names[:3], true)
+	if err != nil || !reflect.DeepEqual(got, &Changed{Done: []string{"api-key-00", "api-key-02"}, Meanwhile: names[1:2]}) || len(f.changes()) != 2 {
+		t.Errorf("switching on: got %+v, %v, sent %q", got, err, f.changes())
+	}
+	if v, err := f.Versions(t.Context(), "payments-prod", azure.Secret, "api-key-01"); err != nil || len(v) != 3 || v[0].Enabled {
+		t.Errorf("switching on: api-key-01 is %+v now, %v", v, err)
 	}
 }
 

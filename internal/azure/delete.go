@@ -40,33 +40,59 @@ type Deletable struct {
 	Days     int // 0 if Azure does not say
 }
 
-// NotChanged is the error for a secret that is there and stays as it is,
-// because of what it is. Nothing was sent for it. Managed says that it belongs
-// to a certificate, and Already that it is as it was to become.
+// NotChanged is the error for a secret that is there and stays as it is.
+// Nothing was sent for it. Managed says that it belongs to a certificate,
+// Already that it is as it was to become, and Meanwhile that it is not as the
+// list had it that the user was asked about.
 type NotChanged struct {
-	Err              error
-	Managed, Already bool
+	Err                         error
+	Managed, Already, Meanwhile bool
 }
 
 func (e *NotChanged) Error() string { return e.Err.Error() }
 func (e *NotChanged) Unwrap() error { return e.Err }
 
+// unlike is for one of several secrets that a list of the vault has had, and
+// its newest version as it is just before its change. It has an error if the
+// two differ: somebody has saved another version since, changed this one, or
+// made another secret by that name, and nobody has said yes to that.
+//
+// Azure's list of a vault has the dates and the switch of the newest version
+// of each secret. If it had those of another one, every secret would stay as
+// it is, and none would be changed that nobody was asked about.
+func unlike(listed, now Item) error {
+	if now.Created.Equal(listed.Created) && now.Updated.Equal(listed.Updated) && now.Enabled == listed.Enabled {
+		return nil
+	}
+	return &NotChanged{Err: fmt.Errorf("%s has changed meanwhile, so it was left as it is", listed.Name), Meanwhile: true}
+}
+
 // Deletable has an error if the secret is not there, or if Strongroom does not
 // delete it: what belongs to a certificate, which is a NotChanged, and what
 // could not come back.
 func (c *Client) Deletable(ctx context.Context, vault, name string) (Deletable, error) {
+	versions, err := c.deletable(ctx, vault, name)
+	if err != nil {
+		return Deletable{}, err
+	}
+	return Deletable{len(versions), versions[0].recovery.Days}, nil
+}
+
+// deletable lists the versions of a secret that Strongroom would delete, the
+// newest first. Its errors are those of Deletable.
+func (c *Client) deletable(ctx context.Context, vault, name string) ([]Item, error) {
 	versions, err := c.Versions(ctx, vault, Secret, name)
 	switch {
 	case err != nil:
-		return Deletable{}, err
+		return nil, err
 	case len(versions) == 0:
-		return Deletable{}, gone(vault, name)
+		return nil, gone(vault, name)
 	case versions[0].Managed:
-		return Deletable{}, &NotChanged{Err: fmt.Errorf("%s belongs to a certificate, and goes when that is deleted", name), Managed: true}
+		return nil, &NotChanged{Err: fmt.Errorf("%s belongs to a certificate, and goes when that is deleted", name), Managed: true}
 	case !versions[0].recovery.Possible:
-		return Deletable{}, fmt.Errorf("%s does not keep what is deleted, so %s would be gone for good. Strongroom only deletes what can be brought back. Somebody who manages the vault can switch on soft delete", vault, name)
+		return nil, fmt.Errorf("%s does not keep what is deleted, so %s would be gone for good. Strongroom only deletes what can be brought back. Somebody who manages the vault can switch on soft delete", vault, name)
 	}
-	return Deletable{len(versions), versions[0].recovery.Days}, nil
+	return versions, nil
 }
 
 // DeleteSecret deletes a secret with all its versions, if it can come back and
@@ -85,17 +111,22 @@ func (c *Client) DeleteSecret(ctx context.Context, vault, name string, seen Dele
 }
 
 // DeleteListed deletes a secret with all its versions, if it can come back as
-// it is now. It is for several secrets that a list of the vault has just had.
-// Nobody can give up on one of them, so it has two minutes, as a secret that
-// is saved has. It does not wait until Azure has finished: Settled does that
-// for all of them at once.
-func (c *Client) DeleteListed(ctx context.Context, vault, name string) error {
+// it is now. It is for one of several secrets that a list of the vault has
+// had, and that the user was asked about as they were in listed. One that has
+// changed since stays, which is a NotChanged. Nobody can give up on one of
+// them, so it has two minutes, as a secret that is saved has. It does not wait
+// until Azure has finished: Settled does that for all of them at once.
+func (c *Client) DeleteListed(ctx context.Context, vault string, listed Item) error {
 	ctx, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
-	if _, err := c.Deletable(ctx, vault, name); err != nil {
+	versions, err := c.deletable(ctx, vault, listed.Name)
+	if err != nil {
 		return late(ctx, err)
 	}
-	return c.remove(ctx, vault, name)
+	if err := unlike(listed, versions[0]); err != nil {
+		return err
+	}
+	return c.remove(ctx, vault, listed.Name)
 }
 
 // remove sends a deletion, once.

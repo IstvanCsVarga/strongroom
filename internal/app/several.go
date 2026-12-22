@@ -34,7 +34,8 @@ type several struct {
 	// left as they are, and tells whether it has.
 	stays func(azure.Item, *Changed) bool
 	asks  func(can []azure.Item, left *Changed) Question
-	sends func(ctx context.Context, a *azure.Client, name string) error
+	// sends changes one secret, if it is still as the question had it.
+	sends func(ctx context.Context, a *azure.Client, asked azure.Item) error
 	// waits is for what Azure has still to finish, and may be nil.
 	waits func(ctx context.Context, a *azure.Client, done []string)
 }
@@ -80,7 +81,9 @@ func (s *Service) DeleteSecrets(ctx context.Context, vault string, names []strin
 			q.Text += behind("Left out, because they belong to a certificate", left.Managed) + behind("Left out, because they could not be brought back", left.Unkept)
 			return q
 		},
-		sends: func(ctx context.Context, a *azure.Client, name string) error { return a.DeleteListed(ctx, vault, name) },
+		sends: func(ctx context.Context, a *azure.Client, asked azure.Item) error {
+			return a.DeleteListed(ctx, vault, asked)
+		},
 		waits: func(ctx context.Context, a *azure.Client, done []string) { a.Settled(ctx, vault, done) },
 	})
 }
@@ -119,8 +122,8 @@ func (s *Service) EnableSecrets(ctx context.Context, vault string, names []strin
 			q.Text += behind("Already switched "+to+", and left as they are", left.Already) + behind("Left out, because they belong to a certificate", left.Managed)
 			return q
 		},
-		sends: func(ctx context.Context, a *azure.Client, name string) error {
-			return a.Enable(ctx, vault, name, enabled)
+		sends: func(ctx context.Context, a *azure.Client, asked azure.Item) error {
+			return a.Enable(ctx, vault, asked, enabled)
 		},
 	})
 }
@@ -186,9 +189,10 @@ func (s *Service) several(ctx context.Context, vault string, names []string, how
 			break
 		}
 		s.sending.Add(1)
-		err := how.sends(ctx, c.azure, name)
+		err := how.sends(ctx, c.azure, asked[name])
 		s.sending.Add(-1)
-		// A secret can have changed since the list was read.
+		// A secret can have changed since the list was read, and a long run takes
+		// its time. Nobody has said yes to what it is by now.
 		var stays *azure.NotChanged
 		errors.As(err, &stays)
 		switch p := s.explain(c, err, ""); {
@@ -198,6 +202,8 @@ func (s *Service) several(ctx context.Context, vault string, names []string, how
 			done.Managed = append(done.Managed, name)
 		case stays != nil && stays.Already:
 			done.Already = append(done.Already, name)
+		case stays != nil && stays.Meanwhile:
+			done.Meanwhile = append(done.Meanwhile, name)
 		case p.Reason == azure.NotFound:
 			done.Missing = append(done.Missing, name)
 		default:

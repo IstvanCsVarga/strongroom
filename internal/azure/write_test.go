@@ -700,7 +700,9 @@ func TestEnable(t *testing.T) {
 	}
 	client, _ := connect(az)
 	for _, on := range []bool{false, true} {
-		if err := client.Enable(t.Context(), "myvault", "a", on); err != nil {
+		// A list of the vault has what the newest version says.
+		seen := must(client.Versions(t.Context(), "myvault", Secret, "a"))[0]
+		if err := client.Enable(t.Context(), "myvault", seen, on); err != nil {
 			t.Fatalf("%v: %v", on, err)
 		}
 		versions, err := client.Versions(t.Context(), "myvault", Secret, "a")
@@ -744,14 +746,14 @@ func TestEnableLeavesOthersAlone(t *testing.T) {
 		"a certificate's": {"web", false, true, false},
 	} {
 		var stays *NotChanged
-		if err := client.Enable(t.Context(), "myvault", tt.secret, tt.on); !errors.As(err, &stays) || stays.Managed != tt.managed || stays.Already != tt.already {
+		if err := client.Enable(t.Context(), "myvault", inList(tt.secret), tt.on); !errors.As(err, &stays) || stays.Managed != tt.managed || stays.Already != tt.already {
 			t.Errorf("%s: got %v", name, err)
 		}
 	}
-	if err := client.Enable(t.Context(), "myvault", "twins", false); err == nil || !strings.Contains(err.Error(), "same second") || errors.As(err, new(*NotChanged)) {
+	if err := client.Enable(t.Context(), "myvault", inList("twins"), false); err == nil || !strings.Contains(err.Error(), "same second") || errors.As(err, new(*NotChanged)) {
 		t.Errorf("two newest versions: got %v", err)
 	}
-	if p := Explain(client.Enable(t.Context(), "myvault", "nothing", false)); p == nil || p.Reason != NotFound {
+	if p := Explain(client.Enable(t.Context(), "myvault", inList("nothing"), false)); p == nil || p.Reason != NotFound {
 		t.Errorf("got %+v", p)
 	}
 	if c := changes(az); len(c) != 0 {
@@ -789,8 +791,8 @@ func TestWritesAreRefused(t *testing.T) {
 	err6 := makeCurrent(t, client, "two", version)
 	_, err7 := client.CopySecret(t.Context(), "myvault", "a", "myvault", "b")
 	err8 := purge(t, client, Secret, "old")
-	err9 := client.DeleteListed(t.Context(), "myvault", "a")
-	err10 := client.Enable(t.Context(), "myvault", "a", false)
+	err9 := client.DeleteListed(t.Context(), "myvault", inList("a"))
+	err10 := client.Enable(t.Context(), "myvault", inList("a"), false)
 	for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8, err9, err10} {
 		if p := Explain(err); p == nil || p.Reason != NoRole {
 			t.Errorf("%d: got %+v", i, p)
@@ -839,8 +841,8 @@ func TestWritesCheckNames(t *testing.T) {
 		_, err10 := client.CopySecret(t.Context(), "myvault", "a", tt[0], tt[1])
 		_, err11 := client.Purgeable(t.Context(), tt[0], Secret, tt[1])
 		err12 := client.Purge(t.Context(), tt[0], Secret, tt[1], DeletedItem{})
-		err13 := client.DeleteListed(t.Context(), tt[0], tt[1])
-		err14 := client.Enable(t.Context(), tt[0], tt[1], false)
+		err13 := client.DeleteListed(t.Context(), tt[0], inList(tt[1]))
+		err14 := client.Enable(t.Context(), tt[0], inList(tt[1]), false)
 		if err2 == nil || err3 == nil || err4 == nil || err5 == nil || err6 == nil || err7 == nil || err8 == nil || err9 == nil || err10 == nil || err11 == nil || err12 == nil || err13 == nil || err14 == nil {
 			t.Errorf("wrote %v", tt)
 		}
@@ -1084,8 +1086,8 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 		"MakeCurrent":   {func(c *Client, _ Vault) error { return makeCurrent(t, c, "two", version) }, true, false},
 		"CopySecret":    {func(c *Client, _ Vault) error { return item(c.CopySecret(t.Context(), "myvault", "a", "myvault", "b")) }, true, false},
 		"DeleteSecret":  {func(c *Client, _ Vault) error { return c.DeleteSecret(t.Context(), "myvault", "a", Deletable{1, 90}) }, true, false},
-		"DeleteListed":  {func(c *Client, _ Vault) error { return c.DeleteListed(t.Context(), "myvault", "a") }, true, false},
-		"Enable":        {func(c *Client, _ Vault) error { return c.Enable(t.Context(), "myvault", "a", false) }, true, false},
+		"DeleteListed":  {func(c *Client, _ Vault) error { return c.DeleteListed(t.Context(), "myvault", inList("a")) }, true, false},
+		"Enable":        {func(c *Client, _ Vault) error { return c.Enable(t.Context(), "myvault", inList("a"), false) }, true, false},
 		"RecoverSecret": {func(c *Client, _ Vault) error { return c.Recover(t.Context(), "myvault", Secret, "old") }, false, false},
 		"PurgeSecret":   {func(c *Client, _ Vault) error { return purge(t, c, Secret, "old") }, true, false},
 		"recover a key": {func(c *Client, _ Vault) error { return c.Recover(t.Context(), "myvault", Key, "old-key") }, false, false},
@@ -1209,8 +1211,8 @@ func TestAChangeWhoseAnswerNeverEnds(t *testing.T) {
 		"CopySecret": {func(ctx context.Context, c *Client) error {
 			return item(c.CopySecret(ctx, "myvault", "a", "myvault", "b"))
 		}, 2},
-		"DeleteListed": {func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", "a") }, 0},
-		"Enable":       {func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", "a", false) }, 1},
+		"DeleteListed": {func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", inList("a")) }, 0},
+		"Enable":       {func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", inList("a"), false) }, 1},
 	} {
 		change := tt.change
 		t.Run(name, func(t *testing.T) {
@@ -1271,8 +1273,8 @@ func TestAReadForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 		"CreateSecret, the name": {func(ctx context.Context, c *Client) error {
 			return item(c.CreateSecret(ctx, "myvault", "b", "hunter2", Properties{Enabled: true}))
 		}, versions, true},
-		"DeleteListed, the versions": {func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", "a") }, looks, true},
-		"Enable, the versions":       {func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", "a", false) }, looks, true},
+		"DeleteListed, the versions": {func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", inList("a")) }, looks, true},
+		"Enable, the versions":       {func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", inList("a"), false) }, looks, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

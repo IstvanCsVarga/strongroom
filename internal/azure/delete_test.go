@@ -81,7 +81,7 @@ func TestDeleteOnlyWhatCanComeBack(t *testing.T) {
 		}
 		client, _ := connect(az)
 		_, look := client.Deletable(t.Context(), "myvault", "a")
-		for _, err := range []error{look, client.DeleteSecret(t.Context(), "myvault", "a", Deletable{1, 0}), client.DeleteListed(t.Context(), "myvault", "a")} {
+		for _, err := range []error{look, client.DeleteSecret(t.Context(), "myvault", "a", Deletable{1, 0}), client.DeleteListed(t.Context(), "myvault", inList("a"))} {
 			if err == nil || !strings.Contains(err.Error(), "for good") {
 				t.Errorf("%s: got %v", name, err)
 			}
@@ -96,7 +96,7 @@ func TestDeleteOnlyWhatCanComeBack(t *testing.T) {
 	if err := client.DeleteSecret(t.Context(), "myvault", "a", Deletable{1, 0}); err == nil || len(v.Secrets) != 1 {
 		t.Errorf("got %v, and the vault has %d secrets", err, len(v.Secrets))
 	}
-	if err := client.DeleteListed(t.Context(), "myvault", "a"); err == nil || len(v.Secrets) != 1 {
+	if err := client.DeleteListed(t.Context(), "myvault", inList("a")); err == nil || len(v.Secrets) != 1 {
 		t.Errorf("one of several: got %v, and the vault has %d secrets", err, len(v.Secrets))
 	}
 }
@@ -182,10 +182,10 @@ func TestDeleteLeavesOthersAlone(t *testing.T) {
 	}
 	// Whoever deletes several has to tell a certificate's from trouble.
 	var stays *NotChanged
-	if err := client.DeleteListed(t.Context(), "myvault", "web"); !errors.As(err, &stays) || !stays.Managed || !strings.Contains(err.Error(), "certificate") {
+	if err := client.DeleteListed(t.Context(), "myvault", inList("web")); !errors.As(err, &stays) || !stays.Managed || !strings.Contains(err.Error(), "certificate") {
 		t.Errorf("a certificate's secret among several: got %v", err)
 	}
-	if p := Explain(client.DeleteListed(t.Context(), "myvault", "nothing")); p == nil || p.Reason != NotFound {
+	if p := Explain(client.DeleteListed(t.Context(), "myvault", inList("nothing"))); p == nil || p.Reason != NotFound {
 		t.Errorf("among several: got %+v", p)
 	}
 	if c := changes(az); len(c) != 0 {
@@ -194,6 +194,58 @@ func TestDeleteLeavesOthersAlone(t *testing.T) {
 	// It only comes back together with its certificate.
 	if gone, err := client.DeletedItems(t.Context(), "myvault", Secret); err != nil || len(gone) != 0 {
 		t.Errorf("got %+v, %v", gone, err)
+	}
+}
+
+// inList is a secret as a list of its vault has it, if it is one that these
+// tests make without dates and switched on.
+func inList(name string) Item { return Item{Kind: Secret, Name: name, Enabled: true} }
+
+// One yes is for several secrets as a list of the vault has had them, and a
+// long run takes its time. So each one is looked at once more just before its
+// change, and stays as it is if its newest version is not what the list had:
+// somebody has saved another one since, changed this one, or made another
+// secret by that name. Nobody has said yes to that.
+func TestOneOfSeveralStaysIfItHasChanged(t *testing.T) {
+	for what, change := range map[string]func(o *fakeazure.Object, theirs *fakeazure.Version){
+		"a new version":               func(o *fakeazure.Object, theirs *fakeazure.Version) { o.Versions = append(o.Versions, theirs) },
+		"another secret by that name": func(o *fakeazure.Object, theirs *fakeazure.Version) { o.Versions = []*fakeazure.Version{theirs} },
+		"changed":                     func(o *fakeazure.Object, _ *fakeazure.Version) { o.Versions[1].Updated = t0.Add(3 * time.Hour) },
+		"switched":                    func(o *fakeazure.Object, _ *fakeazure.Version) { o.Versions[1].Disabled = !o.Versions[1].Disabled },
+	} {
+		for name, tt := range map[string]struct {
+			off  bool // whether the list has it switched off
+			send func(*Client, Item) error
+		}{
+			"DeleteListed": {false, func(c *Client, seen Item) error { return c.DeleteListed(t.Context(), "myvault", seen) }},
+			"Enable":       {true, func(c *Client, seen Item) error { return c.Enable(t.Context(), "myvault", seen, true) }},
+			"Enable, off":  {false, func(c *Client, seen Item) error { return c.Enable(t.Context(), "myvault", seen, false) }},
+		} {
+			if what == "switched" && name != "DeleteListed" {
+				continue // then it is as it was to become
+			}
+			// Theirs is from the second in which the current one was changed last.
+			o := secret("a", &fakeazure.Version{Value: "old", Created: t0, Updated: t0}, &fakeazure.Version{Value: "new", Created: t0.Add(time.Hour), Updated: t0.Add(2 * time.Hour), Disabled: tt.off})
+			v := vault("myvault")
+			v.Secrets = []*fakeazure.Object{o}
+			az := fakeazure.New(v)
+			client, _ := connect(az)
+			seen := all(t, client, "myvault", Secret)[0]
+			// Whoever saves a version that is off wants it to be off, also while
+			// somebody else switches the secret on.
+			change(o, &fakeazure.Version{ID: fakeazure.VersionID(), Value: "theirs", Created: t0.Add(2 * time.Hour), Updated: t0.Add(2 * time.Hour), Disabled: tt.off})
+			var stays *NotChanged
+			if err := tt.send(client, seen); !errors.As(err, &stays) || !stays.Meanwhile || stays.Managed || stays.Already || !strings.Contains(err.Error(), "changed meanwhile") {
+				t.Errorf("%s, %s: got %v", name, what, err)
+			}
+			if c := changes(az); len(c) != 0 {
+				t.Errorf("%s, %s: sent %v", name, what, c)
+			}
+			// As the list has it now, it goes.
+			if err := tt.send(client, all(t, client, "myvault", Secret)[0]); err != nil || len(changes(az)) != 1 {
+				t.Errorf("%s, %s, as it is now: got %v, sent %v", name, what, err, changes(az))
+			}
+		}
 	}
 }
 
@@ -261,13 +313,13 @@ func TestSeveralDeletionsAreWaitedForOnce(t *testing.T) {
 		client, _ := connect(az)
 		time.Sleep(time.Minute) // since they were made
 		// A long run takes its time, so the first is done before the last.
-		if err := client.DeleteListed(t.Context(), "myvault", "a"); err != nil {
+		if err := client.DeleteListed(t.Context(), "myvault", inList("a")); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(6 * time.Second)
 		from := time.Now()
 		for _, name := range []string{"b", "c"} {
-			if err := client.DeleteListed(t.Context(), "myvault", name); err != nil {
+			if err := client.DeleteListed(t.Context(), "myvault", inList(name)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -294,7 +346,7 @@ func TestSeveralDeletionsAreWaitedForOnce(t *testing.T) {
 		// Nobody waits forever, nor longer for several than for one.
 		az.Change(func() { az.Settling = time.Hour })
 		for _, name := range []string{"d", "e", "f"} {
-			if err := client.DeleteListed(t.Context(), "myvault", name); err != nil {
+			if err := client.DeleteListed(t.Context(), "myvault", inList(name)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -347,7 +399,7 @@ func TestTheWaitForDeletionsEnds(t *testing.T) {
 		az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
 		az.stuck = func(r *http.Request) bool { return strings.HasPrefix(r.URL.Path, "/deletedsecrets/") }
 		client := New(&fakeCredential{}, egress.New(az))
-		if err := client.DeleteListed(t.Context(), "myvault", "a"); err != nil {
+		if err := client.DeleteListed(t.Context(), "myvault", inList("a")); err != nil {
 			t.Fatal(err)
 		}
 		ctx, giveUp := context.WithCancel(t.Context())

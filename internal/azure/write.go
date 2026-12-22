@@ -290,13 +290,15 @@ func (c *Client) UpdateSecret(ctx context.Context, vault, name, version string, 
 }
 
 // Enable switches the current version of a secret on or off, and sends nothing
-// else about it. It is for several secrets that a list of the vault has just
-// had, so it has two minutes, as DeleteListed has. Nothing is sent for a secret
-// that is switched so already, nor for one that belongs to a certificate: both
-// are a NotChanged.
-func (c *Client) Enable(ctx context.Context, vault, name string, enabled bool) error {
+// else about it. It is for one of several secrets that a list of the vault has
+// had, and that the user was asked about as they were in listed, so it has two
+// minutes, as DeleteListed has. Nothing is sent for a secret that is switched
+// so already, nor for one that belongs to a certificate or has changed since
+// the list: each of them is a NotChanged.
+func (c *Client) Enable(ctx context.Context, vault string, listed Item, enabled bool) error {
 	ctx, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
+	name := listed.Name
 	versions, err := c.Versions(ctx, vault, Secret, name)
 	switch {
 	case err != nil:
@@ -310,6 +312,9 @@ func (c *Client) Enable(ctx context.Context, vault, name string, enabled bool) e
 		return fmt.Errorf("the two newest versions of %s are from the same second, and only a value would tell which of them is the current one. Open the secret and change the version that you mean", name)
 	case versions[0].Enabled == enabled:
 		return &NotChanged{Err: fmt.Errorf("%s is like that already", name), Already: true}
+	}
+	if err := unlike(listed, versions[0]); err != nil {
+		return err
 	}
 	_, err = c.UpdateSecret(ctx, vault, name, versions[0].Version, Properties{Enabled: !enabled}, Properties{Enabled: enabled})
 	return err
