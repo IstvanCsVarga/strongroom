@@ -225,7 +225,8 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
           </dl>
         </>
       )}
-      {item.kind === Kind.Key && <KeyPart vault={vault} name={item.name} version={version} again={again} />}
+      {/* What was read of the version before is not about a new one, so it does not stay until that is read. */}
+      {item.kind === Kind.Key && <KeyPart key={version || current.created} vault={vault} name={item.name} version={version} again={again} />}
       {item.kind === Kind.Certificate && <CertificatePart vault={vault} name={item.name} version={version} again={again} />}
       {(own || ownKey || all.length > 0) && (
         <>

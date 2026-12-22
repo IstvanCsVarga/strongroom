@@ -703,6 +703,27 @@ test("after a no, a key is as it was", async () => {
   expect([reads(), go.Versions.mock.calls.length]).toEqual([read, 1]);
 });
 
+// What the details have of a key stays while it is read again. What they have of the version before does not: it
+// is not the key of the new one.
+test("after a new version, the public key of the version before is not shown as that of the new one", async () => {
+  go.KeyDetails.mockResolvedValue({ type: "RSA", operations: ["sign"], publicKey: "the key before" });
+  const user = await open("payments-prod", "signing");
+  const key = () => details("signing").queryByLabelText<HTMLTextAreaElement>("Public key")?.value;
+  await waitFor(() => expect(key()).toBe("the key before"));
+  let arrive!: (key: { type: string; operations: string[]; publicKey: string }) => void;
+  go.KeyDetails.mockImplementation(() => new Promise((resolve) => (arrive = resolve)) as never);
+  await user.click(details("signing").getByRole("button", { name: "New version" }));
+  await screen.findByText("The key signing has a new version.");
+  await later(200); // the details wait a moment before they read
+  expect(key()).toBeUndefined();
+  await act(async () => arrive({ type: "RSA", operations: ["sign"], publicKey: "the new key" }));
+  expect(key()).toBe("the new key");
+  go.KeyDetails.mockImplementation(never as never);
+  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  await later(200);
+  expect(key()).toBe("the new key");
+});
+
 test("a key that got no new version says why, by its versions", async () => {
   const user = await open("payments-prod", "signing");
   await waitFor(() => expect(versions()).toHaveLength(2));
