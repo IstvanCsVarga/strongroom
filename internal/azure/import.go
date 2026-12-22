@@ -387,7 +387,7 @@ func (c *Client) ImportCertificate(ctx context.Context, vault, name string, file
 	defer cancel()
 	got, err := v.certificates.ImportCertificate(change, name, p, nil)
 	if err != nil {
-		return Item{}, unsaid(unsure(change, err), file.password.Reveal(), "file", "the password of the file")
+		return Item{}, unsaid(unsure(change, err), err, "file", "the password of the file or a part of the file", file.password.Reveal(), file.content.Reveal())
 	}
 	if err := about(vault, Certificate, name, string(value(got.ID))); err != nil {
 		return Item{}, err

@@ -987,3 +987,38 @@ func TestAzuresNoToAnImportDoesNotRepeatThePassword(t *testing.T) {
 		t.Errorf("sent %v", sent)
 	}
 }
+
+// Azure gets the file as well, and its answer can repeat that: PEM with the
+// private key in it. The window, and so the log, gets Strongroom's words in
+// its place, for Azure's no and for a fault.
+func TestAzuresAnswerToAnImportDoesNotRepeatTheFile(t *testing.T) {
+	for status, want := range map[int]azure.Reason{http.StatusBadRequest: azure.Other, http.StatusInternalServerError: azure.Unsure} {
+		f := signedIn(t)
+		key, cert := signedFile(t, nil)
+		f.picks(t, "site.pem", asPEM(t, key, cert))
+		if _, err := f.ChooseCertificateFile(t.Context(), "payments-prod"); err != nil {
+			t.Fatal(err)
+		}
+		var sent struct{ Value string }
+		f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/import") || r.Header.Get("Authorization") == "" {
+				return false
+			}
+			_ = json.NewDecoder(r.Body).Decode(&sent)
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "BadParameter", "message": "Property value has the invalid value " + sent.Value}})
+			return true
+		}
+		got, err := f.ImportCertificate(t.Context(), "payments-prod", "imported", "")
+		if got != nil || reason(err) != want || !strings.Contains(err.Error(), "because they repeat the password of the file or a part of the file") && !strings.Contains(err.Error(), "because it repeats the password of the file or a part of the file") {
+			t.Errorf("%d: got %+v, %.300v", status, got, err)
+		}
+		lines := strings.Split(sent.Value, "\n")
+		if text, err := json.Marshal(err); err != nil || len(lines) < 8 || slices.ContainsFunc(lines, func(line string) bool { return line != "" && strings.Contains(string(text), line) }) {
+			t.Errorf("%d: the window gets %.300s, %v", status, text, err)
+		}
+		if sent := f.changes(); len(sent) != 1 {
+			t.Errorf("%d: sent %v", status, sent)
+		}
+	}
+}

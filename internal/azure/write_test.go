@@ -2175,6 +2175,13 @@ func TestNoErrorRepeatsTheValueThatWasSent(t *testing.T) {
 			"Azure's no without the right":  {http.StatusForbidden, `{"error":{"code":"Forbidden","message":"hunter2 may not be saved","innererror":{"code":"ForbiddenByRbac"}}}`, "hunter2", NoRole},
 			"a fault in Azure's words":      {http.StatusInternalServerError, `{"error":{"code":"InternalServerError","message":"hunter2 could not be saved"}}`, "hunter2", Unsure},
 			"a busy Azure in its words":     {http.StatusTooManyRequests, `{"error":{"code":"Throttled","message":"Too many requests with hunter2"}}`, "hunter2", Throttled},
+			// An answer can repeat the value in another writing than it was sent
+			// in, or a part of a long one.
+			"Azure's no with it as JSON in a text":      {http.StatusBadRequest, `{"error":{"code":"BadParameter","message":"Cannot save {\"value\":\"hunter\\\"2\"}"}}`, `hunter"2`, Other},
+			"Azure's no with it as a URL writes it":     {http.StatusBadRequest, `{"error":{"code":"BadParameter","message":"Cannot save value=hunter%222"}}`, `hunter"2`, Other},
+			"Azure's no without the spaces at its ends": {http.StatusBadRequest, `{"error":{"code":"BadParameter","message":"The value hunter2 cannot be saved."}}`, " hunter2\n", Other},
+			"Azure's no with a part of it":              {http.StatusBadRequest, `{"error":{"code":"BadParameter","message":"The value may not begin with hunter2 is the first of the wor"}}`, "hunter2 is the first of the words of a value that goes on for a while", Other},
+			"a fault with a part of it":                 {http.StatusInternalServerError, `{"error":{"code":"InternalServerError","message":"hunter2 is the first of the wor"}}`, "hunter2 is the first of the words of a value that goes on for a while", Unsure},
 		} {
 			v := vault("myvault")
 			v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: first, Value: answer.value, Created: t0, Updated: t0}, &fakeazure.Version{Value: "now", Created: t0.Add(time.Hour), Updated: t0.Add(time.Hour)})}
@@ -2238,5 +2245,68 @@ func TestNoErrorRepeatsTheValueThatWasSent(t *testing.T) {
 	_, err = client.CreateSecret(t.Context(), "myvault", "new", "hunter2", Properties{Enabled: true})
 	if p := Explain(err); p == nil || p.Reason != Other || !strings.Contains(p.Message, "The secret cannot be saved.") {
 		t.Errorf("got %v", err)
+	}
+}
+
+// Only an answer can repeat what was sent. A change that has no answer is
+// told as what it is, whatever went with it: a password or a value can be as
+// short as a letter, which the words for being offline have as well. So
+// whoever is offline hears that, whoever has to sign in is offered it, and a
+// change whose answer did not end in time is told as that.
+func TestAChangeWithoutAnAnswerIsToldAsItIs(t *testing.T) {
+	short := chosen
+	short.password = newValue("a")
+	for what, send := range map[string]func(context.Context, *Client) error{
+		"a file with the password a": func(ctx context.Context, c *Client) error {
+			_, err := c.ImportCertificate(ctx, "myvault", "new", short)
+			return err
+		},
+		"a secret with the value a": func(ctx context.Context, c *Client) error {
+			_, err := c.CreateSecret(ctx, "myvault", "new", "a", Properties{Enabled: true})
+			return err
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			offline := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("network is unreachable")}
+			need := &auth.SignInRequiredError{Err: errors.New("Azure wants to check that it is still you")}
+			// What the change needs a token for, once the look at the name is over.
+			for how, tt := range map[string]struct {
+				token error
+				want  Reason
+			}{
+				"offline before it is sent": {offline, Unreachable},
+				"a sign-in that is needed":  {need, Other},
+			} {
+				az := fakeazure.New(vault("myvault"))
+				cred := &fakeCredential{short: true}
+				client := New(cred, egress.New(az))
+				az.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+					if strings.HasSuffix(r.URL.Path, "/new/versions") && r.Header.Get("Authorization") != "" {
+						cred.mu.Lock()
+						cred.err = tt.token
+						cred.mu.Unlock()
+					}
+					return false
+				}
+				err := send(t.Context(), client)
+				if p := Explain(err); p == nil || p.Reason != tt.want || !errors.Is(err, tt.token) || p.Message != err.Error() || strings.Contains(p.Message, "repeat") || len(changes(az)) != 0 {
+					t.Errorf("%s: got %+v, %v, after %v", how, p, err, changes(az))
+				}
+			}
+			// The change leaves, and the network fails before an answer comes.
+			az := &losing{Azure: fakeazure.New(vault("myvault")), lost: writes}
+			err := send(t.Context(), New(&fakeCredential{}, egress.New(az)))
+			if p := Explain(err); p == nil || p.Reason != Unsure || !strings.Contains(p.Message, "connection reset by peer") || strings.Contains(p.Message, "repeat") || len(az.wrote) != 1 {
+				t.Errorf("offline after it was sent: got %+v after %v", p, az.wrote)
+			}
+			// The answer begins and does not end.
+			synctest.Test(t, func(t *testing.T) {
+				az := &losing{Azure: fakeazure.New(vault("myvault")), lost: func(*http.Request) bool { return false }, stalls: true}
+				err := send(t.Context(), New(&fakeCredential{}, egress.New(az)))
+				if p := Explain(err); p == nil || p.Reason != Unsure || p.Message != "the change was sent, but the answer to it did not end in time" || len(az.wrote) != 1 {
+					t.Errorf("an answer that does not end: got %+v after %v", p, az.wrote)
+				}
+			})
+		})
 	}
 }
