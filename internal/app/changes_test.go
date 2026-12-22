@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -75,6 +76,8 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 	_, grant := f.GrantAccess(ctx, vault)
 	_, allow := f.AllowAddress(ctx, vault)
 	_, protection := f.Protection(ctx, vault)
+	_, roles := f.EligibleRoles(ctx, vault)
+	_, activate := f.ActivateRole(ctx, vault, "a", 60, "")
 	return map[string]error{
 		"Items": items, "Versions": versions, "Reveal": reveal, "Copy": copied, "KeyDetails": key, "CertificateDetails": certificate,
 		"OpenPortal": f.OpenPortal(ctx, vault, azure.Secret, "a"), "OpenPortal of the vault": f.OpenPortal(ctx, vault, "", ""),
@@ -84,6 +87,7 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 		"ExportCertificate": exportCertificate, "ExportCertificate with its key": exportPrivate, "GrantAccess": grant, "AllowAddress": allow, "Protection": protection,
 		"CopySecrets": copyFrom, "CopySecrets to it": copyTo, "DeleteSecrets": removeSeveral, "EnableSecrets": enable,
 		"Compare": compare, "Compare with it": compareWith, "CompareValues": values, "CompareValues with it": valuesWith,
+		"EligibleRoles": roles, "ActivateRole": activate,
 	}
 }
 
@@ -139,7 +143,9 @@ func TestVaultsThatAzureDoesNotList(t *testing.T) {
 	// Azure has no resource to change if it does not say where that is.
 	_, grant := f.GrantAccess(t.Context(), "build-agents")
 	_, allow := f.AllowAddress(t.Context(), "build-agents")
-	for _, err := range []error{grant, allow} {
+	_, roles := f.EligibleRoles(t.Context(), "build-agents")
+	_, activate := f.ActivateRole(t.Context(), "build-agents", "a", 60, "")
+	for _, err := range []error{grant, allow, roles, activate} {
 		if err == nil || !strings.Contains(err.Error(), "does not list") {
 			t.Errorf("changing a vault that is not listed: got %v", err)
 		}
@@ -331,6 +337,15 @@ var (
 		}, []string{"Switch off 2 secrets?", "In payments-prod: api-key-00, api-key-01.", "stops working"}, 2},
 		"access": {func(f *fixture, ctx context.Context) (bool, error) { return f.GrantAccess(ctx, "payments-prod") },
 			[]string{"payments-prod", fakeazure.User, "Key Vault Secrets User", "Key Vault Reader"}, 2},
+		"a role for a time": {func(f *fixture, ctx context.Context) (bool, error) {
+			f.eligible(role(fakeazure.SecretsUser, inGroup))
+			found, err := f.EligibleRoles(ctx, "payments-prod")
+			if err != nil || len(found.Roles) != 1 {
+				return false, cmp.Or(err, errors.New("the test has found no role"))
+			}
+			got, err := f.ActivateRole(ctx, "payments-prod", found.Roles[0].Handle, 60, "on call")
+			return got != nil, err
+		}, []string{"payments-prod", fakeazure.User, "Key Vault Secrets User", "rg (shared)", "1 hour", "on call"}, 1},
 		"the firewall": {func(f *fixture, ctx context.Context) (bool, error) {
 			f.azure.Change(func() {
 				f.vaults[0].Refuse, f.vaults[0].Network = fakeazure.Firewall, map[string]any{"defaultAction": "Deny"}
@@ -1119,6 +1134,60 @@ func TestAChangeThatSomethingElseAnswers(t *testing.T) {
 	_, err = f.Items(t.Context(), "payments-prod", azure.Secret, "")
 	if got := (failure{}); !errors.As(err, &got) || got.Reason != azure.Intercepted || got.Intercepted {
 		t.Errorf("got %+v", got.Problem)
+	}
+}
+
+// Azure can refuse a change for its token, and want a new sign-in before it
+// takes the change. The window hears that, with the way to sign in that it gets
+// for anything that is read, and not that the change may have been made.
+func TestAChangeThatAzureWantsANewSignInFor(t *testing.T) {
+	for name, change := range map[string]func(*testing.T, *fixture) error{
+		"access": func(t *testing.T, f *fixture) error {
+			_, err := f.GrantAccess(t.Context(), "payments-prod")
+			return err
+		},
+		"a role": func(t *testing.T, f *fixture) error {
+			_, err := f.ActivateRole(t.Context(), "payments-prod", f.offered(t, "payments-prod")[0].Handle, 60, "on call")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := signedIn(t)
+			e := role(fakeazure.SecretsUser, inGroup)
+			f.eligible(e)
+			f.azure.Change(func() {
+				f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+					if r.Method != http.MethodPut {
+						return false
+					}
+					f.login.mu.Lock()
+					f.login.needs[string(home)] = true
+					f.login.mu.Unlock()
+					w.Header().Set("WWW-Authenticate", `Bearer realm="", error="insufficient_claims", claims="eyJhY2Nlc3NfdG9rZW4iOnsiYWNycyI6eyJlc3NlbnRpYWwiOnRydWUsInZhbHVlIjoiYzEifX19"`)
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = w.Write([]byte(`{"error":{"code":"InvalidAuthenticationToken","message":"The token does not say enough."}}`))
+					return true
+				}
+			})
+			p := problem(t, change(t, f))
+			if p.Reason != azure.SignIn || p.SignIn == "" || p.Message != "Azure wants to check that it is still you" {
+				t.Fatalf("got %+v", p)
+			}
+			if sent := f.changes(); len(sent) != 1 || len(f.questions) != 1 || len(f.vaults[0].Roles) != 0 || e.For != 0 {
+				t.Errorf("sent %v after asking %+v", sent, f.questions)
+			}
+			// That sign-in asks for what Azure wanted, and the change can be made after it.
+			f.azure.Change(func() { f.azure.Intercept = nil })
+			if s, err := f.SignIn(t.Context(), p.SignIn); err != nil || s.Tenant != home {
+				t.Fatalf("got %+v, %v", s, err)
+			}
+			if got := f.login.asked[0]; !strings.Contains(got.Claims, `"acrs"`) || got.TenantID != string(home) || len(got.Scopes) != 1 || got.Scopes[0] != "https://management.core.windows.net//.default" {
+				t.Errorf("asked for %+v", got)
+			}
+			if err := change(t, f); err != nil || len(f.questions) != 2 || len(f.vaults[0].Roles) == 0 && e.For == 0 {
+				t.Errorf("after signing in: %v, after asking %+v", err, f.questions)
+			}
+		})
 	}
 }
 

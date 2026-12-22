@@ -12,6 +12,7 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets"
 
 	"github.com/IstvanCsVarga/strongroom/internal/egress"
@@ -440,15 +441,27 @@ func (leaving) Do(r *policy.Request) (*http.Response, error) {
 	// SDK may try again, so this is about each try: one that has left stays so.
 	var elsewhere *egress.InterceptedError
 	away := errors.As(err, &elsewhere) && !errors.Is(err, egress.ErrWebPage)
-	if left, ok := r.Raw().Context().Value(leftKey{}).(*bool); ok && r.Raw().Header.Get("Authorization") != "" && !away {
+	if left, ok := r.Raw().Context().Value(leftKey{}).(*bool); ok && r.Raw().Header.Get("Authorization") != "" && !away && !tokenRefused(resp, err) {
 		*left = true
 	}
 	return resp, err
 }
 
+// tokenRefused tells whether an answer is Azure's no to the token of a request:
+// a 401 in the form of its errors. Azure has not looked at the change then, so
+// that try counts like one that never left. The SDK can ask the session for
+// another token after such a no, and send the request once more, which is a
+// try of its own. If the session needs the user for that token, what the user
+// hears is that, as for anything that is read: unsure would make of it a change
+// that may have been made.
+func tokenRefused(resp *http.Response, err error) bool {
+	return err == nil && resp.StatusCode == http.StatusUnauthorized && errorCode(runtime.NewResponseError(resp)) != ""
+}
+
 // unsure is for the error of a request that was to change something, and the
 // context that once or watched made for it. Azure takes no change without a
-// token, so whatever went wrong before a try left with one stays what it is.
+// token, so whatever went wrong before a try left with one stays what it is,
+// and so does what went wrong after Azure has refused a try for its token.
 // After that only Azure's no is as clear, which comes in the form of its errors.
 // Everything else may hide a change that was made. A proxy can pass a change on
 // and keep what Azure says about it, and HTTP/2 can give up an answer that has
