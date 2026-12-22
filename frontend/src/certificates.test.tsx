@@ -369,11 +369,101 @@ test("a certificate that Azure has made and not shown closes the dialog, and the
   expect(screen.queryByText(/did not work/)).toBeNull();
   await arrive();
   await waitFor(() => expect(rows()).toContain("tls"));
+  expect(says()).toEqual(["The vault lists the certificate tls now."]); // which is all that is left to say
   await later(120_000);
   expect(reads()).toBe(read + 1); // once
   expect(go.CreateCertificate).toHaveBeenCalledOnce(); // and nothing asks for it again
   // Whoever was at something else stays there.
   expect(screen.getByRole("row", { selected: true }).textContent).toContain("db-password");
+});
+
+// Go's sentence says to look again in a while. Once the list has the certificate, the vault would say something that is not so.
+test("once a later reading lists a certificate that Azure was still making, the vault says that it lists it now", async () => {
+  const user = await open("payments-prod", "db-password");
+  const still = (name: string) => `Azure is still making the certificate ${name}. Look at the certificates of payments-prod again in a while.`;
+  const listed = (name: string) => `The vault lists the certificate ${name} now.`;
+  // Azure is done just after Go has stopped looking: the one reading that the vault asks for has the certificate.
+  await begin(user);
+  go.CreateCertificate.mockImplementationOnce(async (vault, spec) => {
+    contents[vault] = [...contents[vault], item(Kind.Certificate, spec.name)];
+    return { outcome: Making.InProgress, item: null, message: still(spec.name) };
+  });
+  const arrive = slowly();
+  await user.click(button("Create…"));
+  await closed();
+  expect(says()).toEqual([still("tls")]);
+  await arrive();
+  await waitFor(() => expect(rows()).toContain("tls"));
+  expect(says()).toEqual([listed("tls")]);
+  const line = screen.getByText(listed("tls")).closest("p")!;
+  expect([line.className, !!line.closest("[role=status]")]).toEqual(["partly done", true]);
+  // Azure is done later, and the user looks again, as the sentence says. What the vault says of the first one stays.
+  for (const [outcome, message] of [
+    [Making.InProgress, still("tls-2")],
+    [Making.Unseen, "Azure has begun to make the certificate tls-3, and Strongroom could not see how that went. Look at the certificates of payments-prod again in a while."],
+  ] as const) {
+    const name = message.match(/tls-\d/)![0];
+    await begin(user, name);
+    became(outcome, message);
+    await user.click(button("Create…"));
+    await closed();
+    await arrive();
+    await later(60_000);
+    expect(says()).toContain(message);
+    contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Certificate, name)];
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await arrive();
+    await waitFor(() => expect(rows()).toContain(name));
+    expect(says()).not.toContain(message);
+    expect(says()).toContain(listed(name));
+  }
+  expect(says()).toEqual([listed("tls"), listed("tls-2"), listed("tls-3")]);
+  // Nothing was selected for them: whoever was at something else stays there.
+  expect(screen.getByRole("row", { selected: true }).textContent).toContain("db-password");
+  // Only a reading from afterwards counts. The list that is there can have a certificate that somebody else has deleted since.
+  contents["payments-prod"] = contents["payments-prod"].filter((i) => i.name !== "pay");
+  await begin(user, "pay");
+  became(Making.InProgress, still("pay"));
+  await user.click(button("Create…"));
+  await closed();
+  expect(rows()).toContain("pay");
+  expect(says()).toContain(still("pay"));
+  await arrive();
+  await waitFor(() => expect(rows()).not.toContain("pay"));
+  expect(says()).toContain(still("pay"));
+});
+
+test("once a later reading lists a key or a certificate that the list did not have after no clear answer, the vault says that it lists it now", async () => {
+  const user = await open("payments-prod");
+  await begin(user);
+  unsure(false);
+  await user.click(button("Create…"));
+  await waitFor(() => expect(box().getByRole("alert").textContent).toMatch(/^The list has no such certificate/));
+  await user.click(button("Cancel"));
+  await closed();
+  await user.click(await more());
+  await user.click(entry("New key…"));
+  await user.type(field("Name"), "k1");
+  go.CreateKey.mockRejectedValueOnce(trouble(Reason.Unsure));
+  await user.click(button("Create"));
+  await waitFor(() => expect(box().getByRole("alert").textContent).toMatch(/^The list has no such key/));
+  await user.click(button("Cancel"));
+  await closed();
+  const noKey = "The vault was read again, and it lists no key called k1.";
+  expect(says()).toEqual([notListed, noKey]);
+  // A reading that has neither changes nothing.
+  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  await later(1000);
+  expect(says()).toEqual([notListed, noKey]);
+  // Azure lists the certificate in other capitals than it was asked for.
+  contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Certificate, "TLS")];
+  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(rows()).toContain("TLS"));
+  expect(says()).toEqual(["The vault lists the certificate TLS now.", noKey]);
+  contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Key, "k1")];
+  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(rows()).toContain("k1"));
+  expect(says()).toEqual(["The vault lists the certificate TLS now.", "The vault lists the key k1 now."]);
 });
 
 test("what Go refuses about the name or about a host name is said at that field, and the keyboard goes there", async () => {

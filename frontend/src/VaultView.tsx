@@ -45,8 +45,11 @@ const patience = 600_000; // which is what Azure says that new roles can take
  * change was made: nobody hears that it has opened, unless the vault has kept it back since.
  */
 type Wait = { reason: Reason; until: number; says?: string; quiet?: boolean };
-/** Line is what the vault says of a key or a certificate that Azure may have made, or has begun to make. */
-type Line = Pick<Item, "kind" | "name"> & { text: string; wrong?: boolean };
+/**
+ * Line is what the vault says of a key or a certificate that Azure may have made, or has begun to make. One that says
+ * that the thing is not there, or not yet, is true until a list has it.
+ */
+type Line = Pick<Item, "kind" | "name"> & { text: string; wrong?: boolean; absent?: boolean };
 /** thing is what such a line is about. To Azure a name is the same one in any capitals. */
 const thing = (of: Pick<Item, "kind" | "name">) => id(of).toLowerCase();
 
@@ -552,13 +555,25 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
     const now = told.map((d) => ({ ...d, item: lists[d.kind].items.find((i) => i.name.toLowerCase() === d.name.toLowerCase()) }));
     setDoubts((old) => old.filter((d) => !told.includes(d)));
     setCame(now);
-    tell(now.map((c) => ({ kind: c.kind, name: c.name, text: outcome(c), wrong: !c.item })));
+    tell(now.map((c) => ({ kind: c.kind, name: c.name, text: outcome(c), wrong: !c.item, absent: !c.item })));
+  }, [again, lists[Kind.Key], lists[Kind.Certificate]]);
+  // A line that says that a thing is not there tells the user to look again, and Azure lists a certificate when it
+  // has made it. Once a whole list from a later reading has the thing, the line is not true any more. The vault says
+  // then that it lists the thing, which is so whatever Azure lists of what it is still making. Nothing is opened for it.
+  useEffect(() => {
+    const listed = ({ kind, name: called }: Line) => (known(kind) ? lists[kind].items.find((i) => i.name.toLowerCase() === called.toLowerCase()) : undefined);
+    setLines((old) =>
+      old.map((line) => {
+        const now = line.absent && listed(line);
+        return now ? { kind: now.kind, name: now.name, text: `The vault lists ${called(now)} now.` } : line;
+      }),
+    );
   }, [again, lists[Kind.Key], lists[Kind.Certificate]]);
   // Azure has taken the request for a certificate, and Go has stopped looking before it knew what has become of
   // it. Go's words say to look again in a while. The vault is read once, for a certificate that is there by now,
   // and nobody looks again and again for the user.
   const begun = (name: string, says: string) => {
-    tell([{ kind: Kind.Certificate, name, text: says, wrong: true }]);
+    tell([{ kind: Kind.Certificate, name, text: says, wrong: true, absent: true }]);
     refresh();
   };
   /** unlisted is why the list of a kind could not be read since something of that kind came into doubt, if it could not. */
