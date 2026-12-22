@@ -486,12 +486,55 @@ test("waiting for an access policy ends after ten minutes, with the refusal and 
   go.AllowMe.mockResolvedValueOnce({ changed: true, message: changed });
   await user.click(send());
   await closed();
-  for (let i = 0; i < 61; i++) await later(10_100);
+  // Azure can take that long, so the vault goes on looking until then.
+  for (let i = 0; i < 58; i++) await later(10_100);
+  const before = go.Items.mock.calls.length;
+  await later(10_100); // 9 minutes and 56 seconds
+  expect(go.Items.mock.calls.length).toBeGreaterThan(before);
+  expect(waiting()).toBe(`${changed} The vault opens here by itself.`);
+  expect(screen.queryByRole("alert")).toBeNull();
+  for (let i = 0; i < 2; i++) await later(10_100);
   expect(ways()).toEqual(["Give yourself an access policy…", "Try again"]);
   expect(status()).toBe("");
   const looks = go.Items.mock.calls.length;
   await later(30_000);
   expect(go.Items.mock.calls.length).toBe(looks);
+});
+
+// A policy does not open what a firewall keeps back, and no wait is said of that.
+test("after a yes the vault waits for what it keeps back for lack of a permission, and says of what it keeps back for another reason what that reason is", async () => {
+  keeps({ [Kind.Secret]: Reason.NoPolicy, [Kind.Key]: Reason.Firewall });
+  const user = await open("payments-prod");
+  await view(user, "Secrets");
+  await user.click(await offer());
+  await user.click(tick("Read Keys"));
+  go.AllowMe.mockResolvedValueOnce({ changed: true, message: changed });
+  await user.click(send());
+  await closed();
+  await waitFor(() => expect(waiting()).toBe(`${changed} The secrets open here by themselves.`));
+  expect(status()).toBe(`${changed} Waiting for Azure to let you in`);
+  const refusal = /^The vault's firewall keeps you outIt does not accept the address you connect from\./;
+  const keys = () => {
+    expect(panel().queryByRole("heading", { name: "Waiting for Azure to let you in" })).toBeNull();
+    expect(panel().getByRole("alert").textContent).toMatch(refusal);
+    expect(ways()).toEqual(["Try again"]);
+  };
+  await view(user, "Keys");
+  keys();
+  expect(status()).toBe(changed); // Go's words, once
+  await view(user, "All");
+  expect(status()).toBe(`${changed} Secrets are still missing. They come by themselves, as soon as Azure lets you see them.Keys are missing. The vault's firewall keeps you out.Details`);
+  // The secrets open, and the keys stay as they are.
+  keeps({ [Kind.Key]: Reason.Firewall });
+  await later(10_100);
+  expect(rows()).toHaveLength(4); // all but the key
+  expect(status()).toBe(`Secrets are open now${changed}Keys are missing. The vault's firewall keeps you out.Details`);
+  await view(user, "Keys");
+  keys();
+  const looks = go.Items.mock.calls.length;
+  await later(30_000);
+  expect(go.Items.mock.calls.length).toBe(looks); // nobody waits for the keys
+  keys();
 });
 
 // The secrets are open already, so no list tells whether the vault goes by the policy yet.
@@ -704,6 +747,42 @@ test("a key that is still down when a change gets no clear answer does not send 
   expect(fireEvent.keyDown(document.activeElement!, { key: "Tab", code: "Tab", repeat: true })).toBe(true);
   enter(false);
   expect(go.AllowMe).toHaveBeenCalledTimes(2);
+});
+
+// A form that the browser sends by itself loads the page anew, and with it everything that the window knows.
+test("the dialog never lets the browser send its form, whatever state it is in", async () => {
+  const user = await asked();
+  const form = send().closest("form")!;
+  let answer!: (got: PolicyChange | null) => void;
+  go.AllowMe.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+  expect(fireEvent.submit(form)).toBe(false);
+  expect(state()).toBe("Asking Azure…");
+  expect(fireEvent.submit(form)).toBe(false); // while Go is asked
+  await act(async () => answer(null)); // the user says no
+  expect(state()).toBe("");
+  for (const name of ticked()) await user.click(tick(name));
+  expect(state()).toBe("Nothing is ticked.");
+  expect(fireEvent.submit(form)).toBe(false);
+  expect(go.AllowMe).toHaveBeenCalledOnce();
+});
+
+// The dialog gives the keyboard back to the button that has opened it, and Enter presses again while it is held.
+test("a key that is still down after Cancel does not open the dialog again", async () => {
+  handsBack();
+  await refused();
+  const offered = await offer();
+  act(() => offered.focus());
+  key(false);
+  act(() => cancel().focus());
+  key(false);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(offered);
+  key(true);
+  key(true);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  key(false); // a new press is the user's
+  expect(screen.getByRole("dialog", { name: "Your access policy on payments-prod" })).toBeTruthy();
+  expect(go.AllowMe).not.toHaveBeenCalled();
 });
 
 // Azure's management answers a change of a policy, not the vault, so nothing is said that only a vault could say.
