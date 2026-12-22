@@ -88,10 +88,12 @@ func Azure() *fakeazure.Azure {
 		// The user has to activate a role before they can read this one. The
 		// narrow role wants a reason, is not for a whole day's work and opens the
 		// secrets only. Somebody has to approve the wide one, which opens the rest.
+		// The one for the vault alone shows all that is in it, and no secret's value.
 		vault("people-prod", production, "rg-people", func(v *fakeazure.Vault) {
 			web(v)
 			v.Refuse = fakeazure.NoRole
 			v.Eligible = []*fakeazure.Eligible{
+				{ID: "e3a9d4c1-6b2f-4d0a-b8c7-1f5e9a7d3c62", Role: fakeazure.Reader, Scope: v.ID(), Place: v.Name},
 				{ID: "5c6f2a0e-7d1b-4b7e-9a57-2f0c3d1e8a41", Role: fakeazure.SecretsUser, Scope: "/subscriptions/" + production + "/resourceGroups/rg-people", Place: "rg-people", Reason: true, Longest: 4 * time.Hour},
 				{ID: "b1d5c7f3-2e4a-4c8d-8f3b-6a9e0d2c4b75", Role: fakeazure.Administrator, Scope: "/subscriptions/" + production, Place: names[production], Until: time.Now().AddDate(0, 3, 0), Status: "PendingApproval"},
 			}

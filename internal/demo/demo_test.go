@@ -512,16 +512,20 @@ func TestARoleForATimeInTheDemo(t *testing.T) {
 			return err != nil
 		}
 		found, err := s.EligibleRoles(t.Context(), "people-prod")
-		if err != nil || found.Problem != nil || len(found.Roles) != 2 || !shut() {
+		if err != nil || found.Problem != nil || len(found.Roles) != 3 || !shut() {
 			t.Fatalf("got %+v, %v", found, err)
 		}
-		narrow, wide := found.Roles[0], found.Roles[1]
-		if narrow.Name != "Key Vault Secrets User" || narrow.Where != "the whole resource group rg-people" || wide.Name != "Key Vault Administrator" || wide.Where != "the whole subscription Contoso Production" || wide.Until == nil {
+		names, narrow, wide := found.Roles[0], found.Roles[1], found.Roles[2]
+		if names.Name != "Key Vault Reader" || names.Where != "this vault" || narrow.Name != "Key Vault Secrets User" || narrow.Where != "the whole resource group rg-people" || wide.Name != "Key Vault Administrator" || wide.Where != "the whole subscription Contoso Production" || wide.Until == nil {
 			t.Errorf("got %+v", found.Roles)
 		}
-		// The narrow one opens a part of the vault only, and says so.
-		if !slices.Equal(narrow.Reads, []azure.Kind{azure.Secret}) || !slices.Equal(wide.Reads, []azure.Kind{azure.Secret, azure.Key, azure.Certificate}) {
-			t.Errorf("they read %q and %q", narrow.Reads, wide.Reads)
+		// The narrow one opens a part of the vault only, and says so. The one for the vault alone lists all and reads no value.
+		all := []azure.Kind{azure.Secret, azure.Key, azure.Certificate}
+		if !slices.Equal(narrow.Reads, []azure.Kind{azure.Secret}) || !slices.Equal(wide.Reads, all) || !slices.Equal(names.Reads, all) {
+			t.Errorf("they read %q, %q and %q", narrow.Reads, wide.Reads, names.Reads)
+		}
+		if names.Values || !narrow.Values || !wide.Values {
+			t.Errorf("values: %v, %v and %v", names.Values, narrow.Values, wide.Values)
 		}
 		for _, tt := range []struct {
 			handle  string
@@ -556,9 +560,46 @@ func TestARoleForATimeInTheDemo(t *testing.T) {
 				t.Errorf("%s: got %+v, %v", kind, page, err)
 			}
 		}
-		// Only what waits for somebody is left to ask for, and that would open them.
-		if found, err := s.EligibleRoles(t.Context(), "people-prod"); err != nil || len(found.Roles) != 1 || found.Roles[0].Name != wide.Name || len(found.Roles[0].Reads) != 3 {
+		// The two that are left would open them.
+		if found, err := s.EligibleRoles(t.Context(), "people-prod"); err != nil || len(found.Roles) != 2 || found.Roles[0].Name != names.Name || found.Roles[1].Name != wide.Name || len(found.Roles[1].Reads) != 3 {
 			t.Errorf("got %+v, %v", found, err)
+		}
+	})
+}
+
+// One of the roles in the demo shows what is in the vault and reads no
+// secret's value, as Key Vault Reader does in Azure.
+func TestARoleThatShowsNamesInTheDemo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		settings, err := store.Open(filepath.Join(t.TempDir(), "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		made := demo.Azure()
+		made.Delay = 0
+		s := app.New(app.Options{Auth: &demo.Auth{}, HTTP: egress.New(made), Store: settings, Demo: true, Confirm: func(app.Question) bool { return true }})
+		if state := s.Start(t.Context()); !state.SignedIn {
+			t.Fatalf("not signed in: %+v", state)
+		}
+		found, err := s.EligibleRoles(t.Context(), "people-prod")
+		if err != nil || len(found.Roles) == 0 || found.Roles[0].Name != "Key Vault Reader" || found.Roles[0].Values {
+			t.Fatalf("got %+v, %v", found, err)
+		}
+		if got, err := s.ActivateRole(t.Context(), "people-prod", found.Roles[0].Handle, 60, ""); err != nil || got == nil || got.Outcome != azure.Active {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+		time.Sleep(time.Minute)
+		for _, kind := range []azure.Kind{azure.Secret, azure.Key, azure.Certificate} {
+			if page, err := s.Items(t.Context(), "people-prod", kind, ""); err != nil {
+				t.Errorf("%s: got %+v, %v", kind, page, err)
+			}
+		}
+		page, err := s.Items(t.Context(), "people-prod", azure.Secret, "")
+		if err != nil || len(page.Items) == 0 {
+			t.Fatalf("got %+v, %v", page, err)
+		}
+		if value, err := s.Reveal(t.Context(), "people-prod", page.Items[0].Name, ""); err == nil || value != "" || !strings.Contains(err.Error(), "not authorized") {
+			t.Errorf("the value: got %v", err)
 		}
 	})
 }
