@@ -224,6 +224,27 @@ test.each([
   expect(offered()).toBe("You can activate a role that opens this vault for a time.");
 });
 
+// What Go has found is for the vault as it was read last, whatever the user looks at meanwhile.
+test("turning to a kind that is open and back does not ask Go for the roles again", async () => {
+  const user = await partly();
+  await view(user, "Keys");
+  await offer();
+  for (let i = 0; i < 3; i++) {
+    await view(user, "Secrets");
+    await later(100);
+    expect(screen.queryByRole("button", { name: "Activate a role…" })).toBeNull();
+    await view(user, "Keys");
+    await offer();
+  }
+  await view(user, "Certificates");
+  await offer();
+  await later(100);
+  expect(go.EligibleRoles).toHaveBeenCalledOnce();
+  // The vault as it is read anew is another matter.
+  await user.keyboard("{F5}");
+  await waitFor(() => expect(go.EligibleRoles).toHaveBeenCalledTimes(2));
+});
+
 test("where none of the roles opens what is refused in view, the refusal offers none", async () => {
   keeps({ [Kind.Key]: Reason.NoRole, [Kind.Certificate]: Reason.NoRole });
   go.EligibleRoles.mockResolvedValue({ roles: [narrow], problem: null });
