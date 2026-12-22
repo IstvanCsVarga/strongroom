@@ -994,6 +994,23 @@ button.quiet:hover {
   font-size: 12px;
   color: var(--muted);
 }
+/* The line between two headings is in the middle of the space between them.
+   It moves with the left edge of the column on its right, and sizes that one.
+   Nothing shows where it is, so the pointer has hold of it in all that space. */
+.head > div {
+  position: relative;
+}
+.head .edge {
+  right: 4px;
+}
+.head .edge::before {
+  content: "";
+  position: absolute;
+  inset: 0 -4px;
+}
+.head .edge::after {
+  left: 2px;
+}
 .head [aria-sort] .icon {
   width: 12px;
   height: 12px;

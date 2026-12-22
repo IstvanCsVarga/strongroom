@@ -1,6 +1,7 @@
 import { useContext, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
-import { Kind, type Item } from "./api";
+import { Kind, service, type Item } from "./api";
 import { AppContext } from "./context";
+import { Edge, useDragged } from "./Edge";
 import { away, moment, validity } from "./format";
 import { character, mac } from "./hooks";
 import * as Icon from "./icons";
@@ -12,6 +13,9 @@ const spare = 8; // rows above and below what can be seen
 const least = 186; // of the width for names
 const enough = 240; // for most of them
 const rest = 58; // the button for copying and the space on the left, as in the style sheet
+const widest = 480; // that the user can make a column, as Go has it
+
+type Size = "width" | "wide";
 
 const cells: Record<Column, (i: Item) => { text?: string; title?: string; level?: string }> = {
   expires: (i) => {
@@ -173,22 +177,43 @@ export function Table({ vault, items, busy, asked, columns, choose, order, sort,
   const last = Math.min(items.length, Math.ceil((view.top + view.height) / height) + spare);
 
   const room = view.width ? view.width - rest : Infinity;
-  const taken = (some: Column[], size: "width" | "wide") => some.reduce((sum, c) => sum + all[c][size], 0);
+  // A column that the user has sized is that wide wherever there is room for it, also while they drag its line.
+  const line = useDragged((to: { column: Column; width: number; shown?: Column[]; size?: Size }) => service.SetColumnWidth(to.column, to.width));
+  const sized: Partial<Record<Column, number>> = { ...app.settings.columnWidths, ...(line.dragged && { [line.dragged.column]: line.dragged.width }) };
+  const span = (c: Column, size: Size) => sized[c] || all[c][size];
+  const taken = (some: Column[], size: Size) => some.reduce((sum, c) => sum + span(c, size), 0);
   // The last ones go first, but not the one that says how the list is sorted.
   const wanted = [...columns].sort((a, b) => Number(b === order.by) - Number(a === order.by));
   const fitting = wanted.filter((_, i) => least + taken(wanted.slice(0, i + 1), "width") <= room);
-  const shown = columns.filter((c) => fitting.includes(c));
-  const size = enough + taken(shown, "wide") <= room ? "wide" : "width";
-  const widths = { gridTemplateColumns: ["minmax(0, 1fr)", ...shown.map((c) => `${all[c][size]}px`), "42px"].join(" ") };
+  // More room could bring a column back, or make the others wider. While a line is dragged, that would take
+  // it away from the pointer, so they stay as they are until it is let go.
+  const shown = line.dragged?.shown ?? columns.filter((c) => fitting.includes(c));
+  const size = line.dragged?.size ?? (enough + taken(shown, "wide") <= room ? "wide" : "width");
+  const widths = { gridTemplateColumns: ["minmax(0, 1fr)", ...shown.map((c) => `${span(c, size)}px`), "42px"].join(" ") };
+  const free = room - (size === "wide" ? enough : least) - taken(shown, size); // what the names can give to a column
 
   const head = (by: Order["by"], label: string, firstDown = false) => {
     const sortedBy = order.by === by;
+    // The names take what the other columns leave, and those end at the right. So a line between two headings
+    // moves with the left edge of the column on its right, and that is the column which it sizes.
+    const next = shown[by === "name" ? 0 : shown.indexOf(by) + 1];
     return (
       <div key={by} role="columnheader" className={by} aria-label={label} aria-sort={sortedBy ? (order.down ? "descending" : "ascending") : "none"}>
         <button onClick={() => sort({ by, down: sortedBy ? !order.down : firstDown })}>
           {label}
           {sortedBy && <Icon.Chevron />}
         </button>
+        {next && (
+          <Edge
+            label={`Width of the ${all[next].label} column`}
+            value={span(next, size)}
+            min={all[next].least}
+            max={Math.min(widest, span(next, size) + free)}
+            left
+            follow={(width) => line.follow(width === null ? null : { column: next, width, shown, size })}
+            keep={(width) => line.keep({ column: next, width })}
+          />
+        )}
       </div>
     );
   };
