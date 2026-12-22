@@ -94,7 +94,7 @@ export function Table({ vault, items, busy, asked, columns, choose, order, sort,
     const row = Math.max(0, Math.min(items.length - 1, to));
     if (!several.size) start.current = selected;
     const from = find(items, start.current);
-    if (from < 0 || from === row) return go(row);
+    if (from < 0 || from === row) return go(row); // one row, which is selected as one is
     select(id(items[row]), new Set(items.slice(Math.min(from, row), Math.max(from, row) + 1).map(id)));
     reveal(row);
   };
@@ -108,7 +108,7 @@ export function Table({ vault, items, busy, asked, columns, choose, order, sort,
     else select([...all][0] ?? "");
   };
   const everything = () => {
-    if (items.length < 2) return go(0);
+    if (items.length < 2) return go(0); // as above
     start.current = selected;
     select(selected, new Set(items.map(id)));
   };
