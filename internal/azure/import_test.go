@@ -22,14 +22,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	azlog "github.com/Azure/azure-sdk-for-go/sdk/azcore/log"
 	"software.sslmate.com/src/go-pkcs12"
 
 	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
@@ -859,19 +859,22 @@ func TestImportErrorsDoNotQuoteThePassword(t *testing.T) {
 	}
 }
 
-// The SDK can write what Azure answers to the terminal: it does for whoever
-// starts a program with AZURE_SDK_GO_LOGGING set. Azure's no to an import can
-// repeat the password, and that answer would be there before Strongroom has
-// seen it. So Strongroom's client lets the SDK write nothing.
+// The SDK writes what Azure answers to the terminal for whoever starts a
+// program with AZURE_SDK_GO_LOGGING set, before Strongroom has seen the
+// answer, and Azure's no can repeat the password that it was sent. The SDK
+// reads that variable as the program starts, so this test starts itself once
+// more with it, and looks at what that writes.
 func TestTheSDKWritesNoAnswerDown(t *testing.T) {
-	var mu sync.Mutex
-	var wrote []string
-	azlog.SetListener(func(_ azlog.Event, text string) {
-		mu.Lock()
-		defer mu.Unlock()
-		wrote = append(wrote, text)
-	})
-	defer azlog.SetListener(nil)
+	if os.Getenv(startedAgain) == "" {
+		again := exec.Command(os.Args[0], "-test.run=^TestTheSDKWritesNoAnswerDown$")
+		again.Env = append(os.Environ(), "AZURE_SDK_GO_LOGGING=all", startedAgain+"=1")
+		var wrote bytes.Buffer
+		again.Stderr = &wrote
+		if err := again.Run(); err != nil || wrote.Len() != 0 {
+			t.Errorf("the SDK wrote %q, %v", wrote.String(), err)
+		}
+		return
+	}
 	az := fakeazure.New(vault("myvault"))
 	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
 		if writes(r) {
@@ -884,12 +887,10 @@ func TestTheSDKWritesNoAnswerDown(t *testing.T) {
 	if _, err := client.ImportCertificate(t.Context(), "myvault", "new", chosen); err == nil || len(changes(az)) != 1 {
 		t.Fatalf("got %v after %v", err, changes(az))
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(wrote) != 0 {
-		t.Errorf("the SDK wrote %q", wrote)
-	}
 }
+
+// startedAgain is set for a test that has started itself once more.
+const startedAgain = "STRONGROOM_TEST_STARTED_AGAIN"
 
 // Whatever Azure refuses about a file is its clear no, and is told in its
 // words: a password that does not open the file, a certificate that has
