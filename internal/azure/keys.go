@@ -299,14 +299,12 @@ func (c *Client) DeletableKey(ctx context.Context, vault, name string) (Removabl
 // could not come back. The list of its versions says how many there are. In
 // Microsoft's example of that list no version says whether Azure would keep
 // it, as those of a secret and of a key do, so that is read of the certificate
-// itself. The two have two minutes together, as deletable has.
+// itself, which has two minutes of its own.
 func (c *Client) DeletableCertificate(ctx context.Context, vault, name string) (Removable, error) {
-	looking, cancel := context.WithTimeout(ctx, patience)
-	defer cancel()
-	versions, err := c.allVersions(looking, vault, Certificate, name)
+	versions, err := c.allVersions(ctx, vault, Certificate, name)
 	switch {
 	case err != nil:
-		return Removable{}, late(looking, err)
+		return Removable{}, err
 	case len(versions) == 0:
 		return Removable{}, gone(vault, name)
 	}
@@ -314,6 +312,8 @@ func (c *Client) DeletableCertificate(ctx context.Context, vault, name string) (
 	if err != nil {
 		return Removable{}, err
 	}
+	looking, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
 	got, err := v.certificates.GetCertificate(looking, name, "", nil)
 	if err != nil {
 		return Removable{}, late(looking, err)

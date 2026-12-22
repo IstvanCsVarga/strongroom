@@ -47,11 +47,25 @@ func (s *Service) alone(show func() error) error {
 // open. The tests choose files faster than anybody does.
 var between = time.Second
 
+// over tells whether nobody is to be asked for a file for a call of the
+// session c any more: the call was given up, or the session is over. It is
+// as with a question in confirmed.
+func (s *Service) over(ctx context.Context, c *connection) bool {
+	now, _ := s.current()
+	return ctx.Err() != nil || now != c
+}
+
 // openPath lets the user choose a file to read, as Options.OpenPath does. The
 // window can ask for that as often as it likes, and a dialog that comes back
 // the moment it is closed keeps the user from everything else. So the next
 // one opens a second after the last one has closed, and not before.
-func (s *Service) openPath(title string, ext ...string) (path string, err error) {
+//
+// No dialog opens for what is over. A file that is chosen for it counts for
+// nothing: there is no path then, so that nobody reads the file.
+func (s *Service) openPath(ctx context.Context, c *connection, title string, ext ...string) (path string, err error) {
+	if s.over(ctx, c) {
+		return "", nil
+	}
 	err = s.alone(func() error {
 		if time.Since(s.chosen) < between {
 			return errAsked
@@ -60,6 +74,9 @@ func (s *Service) openPath(title string, ext ...string) (path string, err error)
 		path, err = s.o.OpenPath(title, ext...)
 		return err
 	})
+	if s.over(ctx, c) {
+		path = ""
+	}
 	return path, err
 }
 
@@ -516,7 +533,12 @@ func describe(from, to azure.Properties) string {
 			say("It no longer %s.", d.remove)
 		}
 	}
-	if from.ContentType != to.ContentType && to.ContentType != "" {
+	// A content type that the window has chosen is as long as checkContentType
+	// lets it be. That of an older version is as long as Azure says, which
+	// nobody has checked, so the question has an end here.
+	if long := utf8.RuneCountInString(to.ContentType); from.ContentType != to.ContentType && long > 255 {
+		say("Its content type is too long to show here: it has %d characters.", long)
+	} else if from.ContentType != to.ContentType && to.ContentType != "" {
 		say("Its content type is %q.", to.ContentType)
 	} else if from.ContentType != to.ContentType {
 		say("It no longer has a content type.")
@@ -704,9 +726,11 @@ func (s *Service) secretFile() error {
 }
 
 // export writes a file to where the user wants it, readable only by them. The
-// path is empty if they don't want it, or if it failed.
+// path is empty if they don't want it, or if it failed. Nobody is asked where
+// to save a file for what is over, as in openPath, and nothing is written
+// for it.
 func (s *Service) export(ctx context.Context, c *connection, title, name string, content []byte) (path string, err error) {
-	if s.o.SavePath == nil {
+	if s.o.SavePath == nil || s.over(ctx, c) {
 		return "", nil
 	}
 	err = s.alone(func() error { path, err = s.o.SavePath(title, name); return err })

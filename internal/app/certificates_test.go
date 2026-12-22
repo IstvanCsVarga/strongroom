@@ -430,6 +430,18 @@ func TestAFileChosenTooLate(t *testing.T) {
 		if got != nil || err != nil || kept != nil || f.kept() != nil {
 			t.Errorf("%s: got %+v, %v, and kept %v and %v", name, got, err, kept, f.kept())
 		}
+		// Nor is the file read then: one that cannot be read is no error.
+		f = signedIn(t)
+		ctx, giveUp = context.WithCancel(t.Context())
+		f.o.OpenPath = func(string, ...string) (string, error) {
+			leave(f, giveUp)
+			return filepath.Join(f.folder, "none.pfx"), nil
+		}
+		got, err = f.ChooseCertificateFile(ctx, "payments-prod")
+		giveUp()
+		if got != nil || err != nil {
+			t.Errorf("%s, a file that cannot be read: got %+v, %v", name, got, err)
+		}
 	}
 }
 

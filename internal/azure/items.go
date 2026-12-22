@@ -150,23 +150,43 @@ func (c *Client) Versions(ctx context.Context, vault string, kind Kind, name str
 // a list, and an entry that says nothing. Neither tells what the item has, so
 // it is an error, as it is before a new secret, and not an item without
 // versions.
+//
+// The window gives up on few of those changes, so each page of the list has
+// two minutes, as a page of the lists of ForChange has: after them nothing is
+// sent. They are for a page and not for the list, because an item can have
+// many versions and Azure can be slow or busy over each page. Such a list
+// would never be read in time, however often somebody tried.
 func (c *Client) allVersions(ctx context.Context, vault string, kind Kind, name string) ([]Item, error) {
-	versions, unread, err := c.readVersions(ctx, vault, kind, name)
+	versions, unread, err := c.readVersions(ForChange(ctx), vault, kind, name)
 	if err == nil && unread {
 		return nil, &finding{Intercepted, "what came back for the versions of " + name + " is not a list as Azure sends it, so nothing was changed"}
 	}
 	return versions, err
 }
 
+// Azure sends 25 versions to a page, so this many pages are a million of
+// them: a new version every minute for two years. The number only keeps a
+// list that goes on and on from keeping whoever reads it, and a change that
+// waits for it.
+const maxVersionPages = 40000
+
 // readVersions lists every version of an item, newest first. unread tells that
-// a page had no list, or an entry that says nothing.
+// a page had no list, or an entry that says nothing. The list has
+// maxVersionPages pages at most.
 func (c *Client) readVersions(ctx context.Context, vault string, kind Kind, name string) (versions []Item, unread bool, err error) {
 	l, err := c.versions(vault, kind, name, &unread)
 	if err != nil {
 		return nil, false, err
 	}
 	versions = []Item{}
-	for l.More() {
+	for n := 0; l.More(); n++ {
+		if n == maxVersionPages {
+			said := "the list of the versions of " + name + " did not end"
+			if ctx.Value(forChangeKey{}) != nil {
+				said += ", so nothing was changed"
+			}
+			return nil, false, errors.New(said)
+		}
 		page, err := l.Next(ctx)
 		if err != nil {
 			return nil, false, err

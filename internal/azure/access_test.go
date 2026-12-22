@@ -2,17 +2,23 @@ package azure
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"uuid"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/IstvanCsVarga/strongroom/internal/auth"
+	"github.com/IstvanCsVarga/strongroom/internal/egress"
 	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
 )
 
@@ -69,35 +75,91 @@ func TestGrantReading(t *testing.T) {
 	}
 }
 
-// Azure can let people give away some roles and not others. If it only has no
-// time for the second one, trying again gets that.
+// noToken is a credential that has no token for one of the changes that ask
+// it for one: the nth of them gets what none returns.
+type noToken struct {
+	*fakeCredential
+	nth  int
+	none func(context.Context) error
+}
+
+func (c *noToken) GetToken(ctx context.Context, o policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	if ctx.Value(leftKey{}) != nil {
+		if c.nth--; c.nth == 0 {
+			return azcore.AccessToken{}, c.none(ctx)
+		}
+	}
+	return c.fakeCredential.GetToken(ctx, o)
+}
+
+// waits is for a token that does not come: whoever asks for it waits until
+// they give up.
+func waits(ctx context.Context) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// The two roles go to Azure one after the other. Azure can let people give
+// away some roles and not others, it can be busy when the second one comes,
+// and the session can be without a token for it. However the second role
+// ends, the first one is there, and that is said: whoever hears only what
+// went wrong would take it that nothing has changed.
 func TestGrantReadingInPart(t *testing.T) {
-	const inPart = "the role Key Vault Secrets User now, but not Key Vault Reader: not that one"
-	for _, tt := range []struct {
-		status int
+	const inPart = "You have the role Key Vault Secrets User now, but not Key Vault Reader: "
+	for name, tt := range map[string]struct {
+		status int // what Azure answers to the second role, if it gets there
 		code   string
-		want   Reason
-		says   bool
-	}{{http.StatusForbidden, "AuthorizationFailed", Unsure, true}, {http.StatusTooManyRequests, "TooManyRequests", Throttled, false}} {
-		v := vault("myvault")
-		v.RBAC = new(true)
-		client, az, known := listed(t, v)
-		client.options.Retry.RetryDelay = time.Millisecond
-		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
-			if r.Method != http.MethodPut || len(v.Roles) == 0 {
-				return false
-			}
-			w.WriteHeader(tt.status)
-			_, _ = w.Write([]byte(`{"error":{"code":"` + tt.code + `","message":"not that one"}}`))
-			return true
-		}
-		p := Explain(client.GrantReading(t.Context(), known, user))
-		if !slices.Equal(v.Roles, []string{fakeazure.SecretsUser}) {
-			t.Fatalf("%s: the user has the roles %v", tt.code, v.Roles)
-		}
-		if p == nil || p.Reason != tt.want || strings.Contains(p.Message, inPart) != tt.says {
-			t.Errorf("%s: got %+v", tt.code, p)
-		}
+		none   func(context.Context) error // or what the session has in place of a token for it
+		says   string
+	}{
+		"Azure does not allow it": {http.StatusForbidden, "AuthorizationFailed", nil, inPart + "not that one"},
+		"Azure is busy":           {http.StatusTooManyRequests, "TooManyRequests", nil, inPart + "not that one"},
+		"Azure does not take it":  {http.StatusBadRequest, "BadRequest", nil, inPart + "not that one"},
+		"its token does not come": {0, "", waits, inPart + "Azure did not answer in time, so the change was not sent"},
+		"the session wants the user": {0, "", func(context.Context) error {
+			return &auth.SignInRequiredError{Request: policy.TokenRequestOptions{Claims: "more proof"}, Err: errors.New("Azure wants to check that it is still you")}
+		}, inPart + "Azure wants to check that it is still you"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				v := vault("myvault")
+				v.RBAC = new(true)
+				az := fakeazure.New(v)
+				var cred azcore.TokenCredential = &fakeCredential{}
+				if tt.none != nil {
+					cred = &noToken{&fakeCredential{short: true}, 2, tt.none} // every request asks for a token
+				}
+				client := New(cred, egress.New(az))
+				client.Tenant = fakeazure.Tenant
+				vaults, err := client.Vaults(t.Context())
+				if err != nil || len(vaults) != 1 {
+					t.Fatalf("got %v, %v", vaults, err)
+				}
+				az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+					if tt.status == 0 || r.Method != http.MethodPut || len(v.Roles) == 0 {
+						return false
+					}
+					w.WriteHeader(tt.status)
+					_, _ = w.Write([]byte(`{"error":{"code":"` + tt.code + `","message":"not that one"}}`))
+					return true
+				}
+				err = client.GrantReading(t.Context(), vaults[0], user)
+				if !slices.Equal(v.Roles, []string{fakeazure.SecretsUser}) {
+					t.Fatalf("the user has the roles %v", v.Roles)
+				}
+				// The window can only help somebody to sign in if it hears what for,
+				// so that stays what it is, with the same words.
+				if need := (*auth.SignInRequiredError)(nil); errors.As(err, &need) {
+					if name != "the session wants the user" || need.Request.Claims != "more proof" || need.Err.Error() != tt.says {
+						t.Errorf("got %+v", need)
+					}
+					return
+				}
+				if p := Explain(err); p == nil || p.Reason != Unsure || p.Intercepted || p.Message != tt.says || name == "the session wants the user" {
+					t.Errorf("got %+v", p)
+				}
+			})
+		})
 	}
 }
 

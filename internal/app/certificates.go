@@ -191,11 +191,11 @@ func (s *Service) ChooseCertificateFile(ctx context.Context, vault string) (*Cer
 	if err != nil || s.o.OpenPath == nil {
 		return nil, err
 	}
-	path, err := s.openPath("Import a certificate into "+vault, ".pfx", ".p12", ".pem")
+	path, err := s.openPath(ctx, c, "Import a certificate into "+vault, ".pfx", ".p12", ".pem")
 	if errors.Is(err, errAsking) || errors.Is(err, errAsked) {
 		return nil, failure{&Problem{Reason: azure.NotNow, Message: err.Error()}}
 	}
-	if err != nil || path == "" || ctx.Err() != nil {
+	if err != nil || path == "" {
 		return nil, s.fail(c, err)
 	}
 	c.keep(nil)

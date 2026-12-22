@@ -136,11 +136,17 @@ func TestVaults(t *testing.T) {
 	}
 }
 
-// Azure's list of vaults is a list, an empty one for somebody who has none,
-// and a page that is cut short says how to read the rest. An answer without a
-// list does not tell which vaults there are, and neither does a part without
-// a way on: a vault that is missing from it may well be the user's. So each is
-// an error, and no short list.
+// Azure's list of vaults is a list, an empty one for somebody who has none.
+// Whoever reads it goes by the vaults that it does not have as well, so it is
+// all of the list or an error: a vault that is missing from a part may well
+// be the user's.
+//
+// Azure says with each page how many rows there are in all, and whether the
+// page was cut short. By Microsoft's words on paging it can call a page cut
+// short that has all there is. So at the end of the list the number decides:
+// the list is a part if fewer rows have come than Azure says there are. Only
+// an answer without that number goes by the other word, and is whole if that
+// is "false". An answer without a list is none.
 func TestAnAnswerThatIsNotAllOfTheListOfVaults(t *testing.T) {
 	const noList, noRest = "what came back for the list of your vaults is not a list as Azure sends it", "Azure sent only a part of the list of your vaults, and no way to read the rest"
 	for name, tt := range map[string]struct {
@@ -155,13 +161,33 @@ func TestAnAnswerThatIsNotAllOfTheListOfVaults(t *testing.T) {
 		"a later page without a list": {[]string{
 			`{"totalRecords":2,"count":1,"data":[{"name":"myvault"}],"$skipToken":"more"}`, `{}`,
 		}, Intercepted, noList, 0},
-		"cut short, and no way on": {[]string{`{"totalRecords":250,"count":1,"resultTruncated":"true","data":[{"name":"myvault"}]}`}, Other, noRest, 0},
+		// Fewer rows than Azure says there are, whatever it says of the page.
+		"1 of 250, called cut short": {[]string{`{"totalRecords":250,"count":1,"resultTruncated":"true","data":[{"name":"myvault"}]}`}, Other, noRest, 0},
+		"1 of 250, called whole":     {[]string{`{"totalRecords":250,"count":1,"resultTruncated":"false","data":[{"name":"myvault"}]}`}, Other, noRest, 0},
+		"1 of 250, called nothing":   {[]string{`{"totalRecords":250,"count":1,"data":[{"name":"myvault"}]}`}, Other, noRest, 0},
+		"2 of 3 in two pages": {[]string{
+			`{"totalRecords":3,"count":1,"resultTruncated":"true","data":[{"name":"myvault"}],"$skipToken":"more"}`,
+			`{"totalRecords":3,"count":1,"resultTruncated":"false","data":[{"name":"other-vault"}]}`,
+		}, Other, noRest, 0},
+		// No number: Azure's other word decides, and only "false" is a whole list.
+		"no number, called cut short": {[]string{`{"count":1,"resultTruncated":"true","data":[{"name":"myvault"}]}`}, Other, noRest, 0},
+		"no number and no word":       {[]string{`{"data":[{"name":"myvault"}]}`}, Intercepted, noList, 0},
+		"no number, another word":     {[]string{`{"resultTruncated":"False","data":[{"name":"myvault"}]}`}, Intercepted, noList, 0},
 		// What is fine as it is.
-		"an empty list": {[]string{`{"totalRecords":0,"count":0,"resultTruncated":"false","data":[]}`}, "", "", 0},
-		"cut short, with a way on": {[]string{
+		"an empty list":                   {[]string{`{"totalRecords":0,"count":0,"resultTruncated":"false","data":[]}`}, "", "", 0},
+		"an empty list, called cut short": {[]string{`{"totalRecords":0,"count":0,"resultTruncated":"true","data":[]}`}, "", "", 0},
+		"all of two, called cut short": {[]string{
+			`{"totalRecords":2,"count":2,"resultTruncated":"true","data":[{"name":"myvault"},{"name":"other-vault"}]}`,
+		}, "", "", 2},
+		"all of two in two pages": {[]string{
 			`{"totalRecords":2,"count":1,"resultTruncated":"true","data":[{"name":"myvault"}],"$skipToken":"more"}`,
 			`{"totalRecords":2,"count":1,"resultTruncated":"false","data":[{"name":"other-vault"}]}`,
 		}, "", "", 2},
+		"no number, called whole": {[]string{`{"count":1,"resultTruncated":"false","data":[{"name":"myvault"}]}`}, "", "", 1},
+		// A row whose name is no vault's is left out, and is a row all the same.
+		"all of three, one of them a vault": {[]string{
+			`{"totalRecords":3,"count":3,"resultTruncated":"false","data":[{"name":"myvault"},{"name":"no vault!"},null]}`,
+		}, "", "", 1},
 	} {
 		for who, tell := range map[string]struct {
 			read func(context.Context) context.Context

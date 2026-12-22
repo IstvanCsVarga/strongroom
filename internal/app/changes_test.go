@@ -18,9 +18,13 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"software.sslmate.com/src/go-pkcs12"
 
+	"github.com/IstvanCsVarga/strongroom/internal/auth"
 	"github.com/IstvanCsVarga/strongroom/internal/azure"
 	"github.com/IstvanCsVarga/strongroom/internal/egress"
 	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
@@ -804,6 +808,99 @@ func TestEveryAnswerToAChangeHasAnEnd(t *testing.T) {
 	}
 }
 
+// tokens is a sign-in whose tokens run out at once, so that every request
+// asks for one. After the user's yes it has so many left: whoever asks for
+// one more waits until they give up, as the CLI and the browser can make
+// them wait.
+type tokens struct {
+	*login
+	mu     sync.Mutex
+	asked  bool // whether the user has said yes
+	left   int
+	waited bool // whether somebody has asked for one more
+}
+
+func (w *tokens) GetToken(ctx context.Context, o policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	w.mu.Lock()
+	if w.asked {
+		w.left--
+	}
+	none := w.left < 0
+	w.waited = w.waited || none
+	w.mu.Unlock()
+	if none {
+		<-ctx.Done()
+		return azcore.AccessToken{}, ctx.Err()
+	}
+	token, err := w.login.GetToken(ctx, o)
+	token.ExpiresOn = time.Now().Add(-time.Second)
+	return token, err
+}
+
+func (w *tokens) FromCLI(ctx context.Context, tenant auth.TenantID) (*auth.Session, error) {
+	return auth.Open(ctx, auth.MethodCLI, w, tenant)
+}
+
+// A change asks for its token when it is about to leave, and the session can
+// take as long over one as the change has. Nothing has left then, so the
+// window hears that the change was not sent, as it does after a look that did
+// not come: not that nobody knows what has come of it, and not that the user
+// has to sign in. A token that does not come after the change has left says
+// nothing against the change.
+//
+// Each token that a change asks for after the yes does not come here once.
+func TestAChangeWhoseTokenDoesNotCome(t *testing.T) {
+	const notSent = "Azure did not answer in time, so the change was not sent"
+	several := []string{"many new secrets", "copies of secrets", "a deletion of several", "several switched off"}
+	// missing tells whether the change has asked for more tokens than these.
+	missing := func(t *testing.T, name string, has int) (was bool) {
+		synctest.Test(t, func(t *testing.T) {
+			time.Sleep(time.Until(deletedAt.Add(time.Hour))) // as in TestEveryAnswerToAChangeHasAnEnd
+			f := start(t, "")
+			w := &tokens{login: f.login, left: has}
+			f.o.Auth = w
+			f.answer = func(Question) bool {
+				w.mu.Lock()
+				defer w.mu.Unlock()
+				w.asked = true
+				return true
+			}
+			if s := f.Start(t.Context()); !s.SignedIn {
+				t.Fatalf("not signed in: %+v", s)
+			}
+			from := time.Now()
+			done, err := changes[name].do(f, t.Context())
+			if was = w.waited; !was {
+				return
+			}
+			if took := time.Since(from); took < 2*time.Minute || took > 5*time.Minute {
+				t.Errorf("%d tokens: it ended after %v, want 2 minutes and what little the rest takes", has, took)
+			}
+			told := failure{Problem: &Problem{}}
+			errors.As(err, &told)
+			ok, sent := false, f.changes()
+			if len(sent) == 0 {
+				ok = told.Reason == azure.Unreachable && told.Message == notSent || err == nil && slices.Contains(several, name)
+			} else {
+				ok = told.Reason == azure.Unsure || err == nil
+			}
+			if !ok {
+				t.Errorf("%d tokens: got %v, %v (%+v) after sending %q", has, done, err, told.Problem, sent)
+			}
+		})
+		return was
+	}
+	for name := range changes {
+		t.Run(name, func(t *testing.T) {
+			for has := 0; missing(t, name, has); has++ {
+				if has == 200 {
+					t.Fatal("the test does not end")
+				}
+			}
+		})
+	}
+}
+
 // Nor is anybody asked for a session that is over. Whoever signs out, or signs
 // in to another tenant, while a change still reads what it needs before its
 // question has left that change behind: a yes to it would count for nothing,
@@ -874,6 +971,88 @@ func TestACallThatIsOverAsksNothing(t *testing.T) {
 	}
 	if yes || len(f.questions) != 0 || len(f.o.Store.Get().Opened) != 0 {
 		t.Errorf("whether the window may open a vault: got %v, asked %+v and keeps %v", yes, f.questions, f.o.Store.Get().Opened)
+	}
+}
+
+// A dialog for a file is asked of the user as a question is. Whoever signs out
+// or signs in to another tenant while a call still reads what it needs has
+// left that call behind: the dialog would be about a vault of the session
+// before, and no file would be read or written for it. A call that is over
+// already has nobody who waits for the file either. So neither opens one.
+func TestWhatIsOverAsksForNoFile(t *testing.T) {
+	calls := map[string]struct {
+		reads string // what it asks Azure for last before the dialog
+		do    func(*fixture, context.Context) error
+	}{
+		"ImportSecrets": {"ResourceGraph", func(f *fixture, ctx context.Context) error {
+			return errorOf(f.ImportSecrets(ctx, "payments-prod"))
+		}},
+		"ChooseCertificateFile": {"ResourceGraph", func(f *fixture, ctx context.Context) error {
+			return errorOf(f.ChooseCertificateFile(ctx, "payments-prod"))
+		}},
+		"ExportCertificate": {"certificates/web", func(f *fixture, ctx context.Context) error {
+			return errorOf(f.ExportCertificate(ctx, "payments-prod", "web", "", false))
+		}},
+		"ExportCertificate with its key": {"certificates/web", func(f *fixture, ctx context.Context) error {
+			return errorOf(f.ExportCertificate(ctx, "payments-prod", "web", "", true))
+		}},
+		"ExportKey": {"keys/signing", func(f *fixture, ctx context.Context) error {
+			return errorOf(f.ExportKey(ctx, "payments-prod", "signing", ""))
+		}},
+		"ExportSecrets": {"secrets/api-key-00", func(f *fixture, ctx context.Context) error {
+			return errorOf(f.ExportSecrets(ctx, "payments-prod", []string{"api-key-00"}))
+		}},
+	}
+	// counted notes each dialog for a file that opens.
+	counted := func(f *fixture) *int {
+		dialogs, open, save := new(int), f.o.OpenPath, f.o.SavePath
+		f.o.OpenPath = func(title string, ext ...string) (string, error) { *dialogs++; return open(title, ext...) }
+		f.o.SavePath = func(title, name string) (string, error) { *dialogs++; return save(title, name) }
+		return dialogs
+	}
+	for what, leave := range map[string]func(*fixture){
+		"signed out":     func(f *fixture) { f.SignOut(t.Context()) },
+		"another tenant": func(f *fixture) { _, _ = f.SwitchTenant(t.Context(), string(other)) },
+	} {
+		for name, c := range calls {
+			t.Run(what+"/"+name, func(t *testing.T) {
+				f := start(t, "")
+				f.opens(t, "name,value\nnew-one,hunter2\n")
+				dialogs := counted(f)
+				asked, let := make(chan struct{}), make(chan struct{})
+				f.o.HTTP = egress.New(slow{f.azure, c.reads, sync.OnceFunc(func() { close(asked) }), let})
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				ended := make(chan struct{})
+				go func() {
+					_ = c.do(f, t.Context())
+					close(ended)
+				}()
+				<-asked
+				leave(f)
+				close(let)
+				<-ended
+				if *dialogs != 0 || len(f.changes()) != 0 {
+					t.Errorf("%d dialogs for a file, and sent %v", *dialogs, f.changes())
+				}
+			})
+		}
+	}
+	// What needs nothing of Azure before it asks for a file comes as far as
+	// its dialog.
+	for _, name := range []string{"ImportSecrets", "ChooseCertificateFile"} {
+		f := signedIn(t)
+		if _, err := f.Vaults(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		f.opens(t, "name,value\nnew-one,hunter2\n")
+		dialogs := counted(f)
+		ctx, giveUp := context.WithCancel(t.Context())
+		giveUp()
+		if _ = calls[name].do(f, ctx); *dialogs != 0 || len(f.questions) != 0 {
+			t.Errorf("%s, for a call that is over: %d dialogs for a file, asked %+v", name, *dialogs, f.questions)
+		}
 	}
 }
 
@@ -1621,6 +1800,33 @@ func TestQuestionsShowTheWholeContentType(t *testing.T) {
 	odd := azure.Properties{Enabled: true, ContentType: "x\n"}
 	if _, err := f.SaveProperties(t.Context(), "payments-prod", "api-key-00", versionA, odd, azure.Properties{ContentType: "x\n"}); err != nil {
 		t.Error(err)
+	}
+}
+
+// The copy of an older version gets the content type of that version, which
+// Azure says and nobody has checked. Azure takes up to 255 characters for
+// one, and the question shows such a one as a whole. A longer one would make
+// a question without an end, megabytes of it if something answers in Azure's
+// place. So the question says of it that it is too long to show, and how
+// long it is.
+func TestAQuestionAboutAnOlderVersionHasAnEnd(t *testing.T) {
+	for _, tt := range []struct{ contentType, says string }{
+		{strings.Repeat("ä", 255), `Its content type is "` + strings.Repeat("ä", 255) + `".`},
+		{strings.Repeat("ä", 256), "Its content type is too long to show here: it has 256 characters."},
+		{strings.Repeat("x", 2<<20), "Its content type is too long to show here: it has 2097152 characters."},
+	} {
+		f := signedIn(t)
+		f.answer = func(Question) bool { return false }
+		f.azure.Change(func() { f.vaults[0].Secrets[0].Versions[0].ContentType = tt.contentType })
+		if got, err := f.MakeCurrent(t.Context(), "payments-prod", "api-key-00", versionA); got != nil || err != nil {
+			t.Errorf("%d characters: got %+v, %v", utf8.RuneCountInString(tt.contentType), got, err)
+		}
+		if len(f.questions) != 1 {
+			t.Fatalf("%d characters: asked %d times", utf8.RuneCountInString(tt.contentType), len(f.questions))
+		}
+		if asked := f.questions[0].Text; !strings.Contains(asked+"\n", "\n"+tt.says+"\n") || len(asked) > 2000 {
+			t.Errorf("%d characters: the question has %d bytes, and begins %q", utf8.RuneCountInString(tt.contentType), len(asked), asked[:min(len(asked), 400)])
+		}
 	}
 }
 
