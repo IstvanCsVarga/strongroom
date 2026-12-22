@@ -126,6 +126,25 @@ func TestAllowMeCallsNewOnlyWhatIsNew(t *testing.T) {
 	}
 }
 
+// Azure has a word for everything, "all". Who has it is asked about nothing
+// that a tick could add. Nobody knows whether it is for purging as well, so
+// the question says it in Azure's word and not as the levels that it may be.
+func TestAllowMeSaysAllInAzuresWord(t *testing.T) {
+	f := signedIn(t)
+	f.refusing(&fakeazure.Policy{ObjectID: fakeazure.ObjectID, Permissions: map[string][]string{"secrets": {"All"}, "keys": {"get", "list", "all"}}})
+	got, err := f.AllowMe(t.Context(), "payments-dev", ticks(azure.Want{Kind: azure.Certificate, Level: azure.Read}, azure.Want{Kind: azure.Secret, Level: azure.Write}))
+	if err != nil || got == nil || !got.Changed {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	want := "ada@contoso.com has an access policy on this vault. After the change it allows:\n" +
+		"Secrets: what Azure calls \"All\".\nKeys: read (get, list), and what Azure calls \"all\".\nCertificates: read (get, list).\n" +
+		"New in it:\nCertificates: read (get, list).\n" + opens +
+		"Whoever manages the vault can see the policy, and can change or remove it."
+	if len(f.questions) != 1 || f.questions[0].Text != want {
+		t.Errorf("asked %+v", f.questions)
+	}
+}
+
 // Key Vault keeps the private key of a certificate as a secret. Whoever may get
 // secrets may get that key, if the certificate lets it be exported. The
 // question says so wherever the entry will allow getting secrets, by a tick or
