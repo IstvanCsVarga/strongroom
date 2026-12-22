@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
+import { useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
 import { address, possible, type Target } from "./address";
 import { Kind, service, type Vault } from "./api";
 import { AppContext, type App } from "./context";
@@ -46,7 +46,9 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare
     away.current = null;
   }, [folded.join(" ")]);
   const listed = (name: string) => all.some((v) => v.name.toLowerCase() === name.toLowerCase());
-  const filter = offer(all, chosen);
+  // The list is drawn anew for every move of its edge and every letter that is typed. What there is to choose
+  // from is the same then, and working it out takes a while where there are thousands of vaults.
+  const filter = useMemo(() => offer(all, chosen), [vaults.value, chosen]);
   const choose = (on: typeof filter.on) => setChosen(on.map(key));
   // A vault shows if it fits both what is typed and the filter. Azure has not said where a pinned vault is that
   // it does not list, so that one fits no filter.

@@ -286,6 +286,28 @@ test("a subscription has no heading when the filter leaves none of its vaults, a
   expect(nav().queryByText("Partner")).toBeNull();
 });
 
+// The list of vaults is drawn anew for every move of its edge, and for much else. What the filter has to choose
+// from is the same then, and working it out takes a while where there are thousands of vaults.
+test("what the filter has to choose from is worked out when the vaults or the choices change, and not at every draw", async () => {
+  // Without a region in the filter, nothing else asks where a vault is.
+  let asked = 0;
+  const counted = company.map((v) => Object.defineProperty({ ...v }, "location", { get: () => (asked++, v.location) }));
+  const user = await begin(counted);
+  const once = asked; // for the vaults that have come
+  expect(once).toBeGreaterThan(0);
+  const edge = screen.getByRole("separator", { name: "Width of the list of vaults" });
+  fireEvent.pointerDown(edge, { clientX: 256, pointerId: 7, button: 0 });
+  for (let x = 260; x <= 300; x += 4) fireEvent.pointerMove(edge, { clientX: x, pointerId: 7 });
+  expect(edge.getAttribute("aria-valuenow")).toBe("300");
+  await user.type(search(), "pay");
+  await waitFor(() => expect(listed()).toEqual([["Production", ["payments-prod", "payroll-prod"]]]));
+  await user.click(button());
+  expect(asked).toBe(once);
+  await user.click(line("Development"));
+  expect(asked).toBe(2 * once);
+  expect(lines("Resource group")).toEqual(["rg-people 1 vault", "rg-sandbox 1 vault"]);
+});
+
 test("the button of the filter says what it opens, and how much is chosen", async () => {
   const user = await begin();
   expect(button().getAttribute("aria-label")).toBe("Filter the vaults");

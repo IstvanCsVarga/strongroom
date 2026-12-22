@@ -34,7 +34,12 @@ export const key = (c: Choice) => `${c.by}/${c.id}`;
 const called = (c: Choice) => (!c.apart ? c.name : c.by === "Subscription" ? `${c.name} ${c.apart}` : `${c.name} in ${c.apart}`);
 
 /** twins gives each choice whose name another one has as well what tells the two apart. */
-const twins = (all: Choice[], apart: (c: Choice) => string) => all.map((c) => (all.some((other) => other !== c && other.name.toLowerCase() === c.name.toLowerCase()) ? { ...c, apart: apart(c) } : c));
+function twins(all: Choice[], apart: (c: Choice) => string) {
+  // Counted first: to look at all the others for each one takes too long where there are thousands.
+  const times = new Map<string, number>();
+  for (const c of all) times.set(c.name.toLowerCase(), (times.get(c.name.toLowerCase()) ?? 0) + 1);
+  return all.map((c) => (times.get(c.name.toLowerCase())! > 1 ? { ...c, apart: apart(c) } : c));
+}
 
 /**
  * lines are the choices of one kind that these vaults have, in the order of the list: by name, and subscriptions
