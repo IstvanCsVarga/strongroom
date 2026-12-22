@@ -31,6 +31,7 @@ const (
 const (
 	custom = "cccccccc-0000-0000-0000-000000000001"
 	purger = "cccccccc-0000-0000-0000-000000000002"
+	keeper = "cccccccc-0000-0000-0000-000000000003"
 )
 
 func eligible(role, scope string) *fakeazure.Eligible {
@@ -72,7 +73,7 @@ func TestEligible(t *testing.T) {
 	wider.Group = "bbbbbbbb-0000-0000-0000-000000000002"
 	widest := eligible(fakeazure.SecretsUser, inManagement)
 	widest.Place = "Contoso (all of it)"
-	on := eligible(fakeazure.Administrator, inSubscription)
+	on := eligible(keeper, inSubscription)
 	on.Since, on.For = time.Now(), time.Hour
 	v.Eligible = []*fakeazure.Eligible{
 		widest, wider, wide, eligible(fakeazure.SecretsUser, v.ID()),
@@ -88,6 +89,7 @@ func TestEligible(t *testing.T) {
 	client, az, known := listed(t, v)
 	az.Roles[custom] = &fakeazure.Role{Name: "Custom", DataActions: []string{"Microsoft.KeyVault/vaults/*", "Microsoft.Storage/*"}, NotDataActions: []string{"Microsoft.KeyVault/*"}}
 	az.Roles[purger] = &fakeazure.Role{Name: "Purger", DataActions: []string{"Microsoft.KeyVault/vaults/secrets/purge/action", "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read"}}
+	az.Roles[keeper] = &fakeazure.Role{Name: "Keeper", DataActions: []string{"Microsoft.KeyVault/vaults/*"}}
 	found, why, err := client.Eligible(t.Context(), known)
 	if err != nil || why != nil {
 		t.Fatalf("got %v, %v", why, err)
@@ -115,12 +117,54 @@ func TestEligible(t *testing.T) {
 	}
 }
 
+// A role that is on reads the vault wherever it is on for: at the vault or at
+// anything above it. To switch it on once more for another place gets the user
+// nothing here, so it is not offered, whatever place the user may have it for.
+func TestEligibleForARoleThatIsOn(t *testing.T) {
+	const here = "/subscriptions/00000000-0000-0000-0000-00000000000a/resourceGroups/rg-shared/providers/Microsoft.KeyVault/vaults/myvault"
+	for name, tt := range map[string]struct {
+		on, may string // where the role is on, and where the user may switch it on
+		want    []string
+	}{
+		"for a place above":          {inSubscription, inGroup, nil},
+		"for a place below":          {inGroup, inSubscription, nil},
+		"for the vault":              {here, inManagement, nil},
+		"far above":                  {inManagement, here, nil},
+		"for the same place":         {inGroup, inGroup, nil},
+		"for a secret in the vault":  {here + "/secrets/a", here, []string{"Key Vault Secrets User, vault, myvault"}},
+		"for another vault":          {inGroup + "/providers/Microsoft.KeyVault/vaults/other", inGroup, []string{"Key Vault Secrets User, resource-group, RG-Shared"}},
+		"for another resource group": {inSubscription + "/resourceGroups/other", inSubscription, []string{"Key Vault Secrets User, subscription, Production"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			on := eligible(fakeazure.SecretsUser, tt.on)
+			on.Since, on.For = time.Now(), time.Hour
+			other := eligible(fakeazure.Administrator, inSubscription) // another role is on as well
+			other.Since, other.For = time.Now(), time.Hour
+			client, _, known := listed(t, refused(on, other, eligible(fakeazure.SecretsUser, tt.may)))
+			found, why, err := client.Eligible(t.Context(), known)
+			if got := roles(found); err != nil || why != nil || !slices.Equal(got, tt.want) {
+				t.Errorf("got %q, %v, %v; want %q", got, why, err, tt.want)
+			}
+		})
+	}
+
+	// So is a role that the user has for good.
+	v := refused(eligible(fakeazure.Reader, inSubscription), eligible(fakeazure.SecretsUser, inSubscription))
+	v.Roles = []string{fakeazure.Reader}
+	client, _, known := listed(t, v)
+	found, why, err := client.Eligible(t.Context(), known)
+	if got := roles(found); err != nil || why != nil || !slices.Equal(got, []string{"Key Vault Secrets User, subscription, Production"}) {
+		t.Errorf("got %q, %v, %v", got, why, err)
+	}
+}
+
 // Azure's lists come in pages.
 func TestEligibleInPages(t *testing.T) {
-	v := refused(eligible(fakeazure.SecretsUser, inManagement), eligible(fakeazure.Administrator, inGroup), eligible(fakeazure.Administrator, inSubscription), eligible(fakeazure.Reader, inGroup))
+	v := refused(eligible(fakeazure.SecretsUser, inManagement), eligible(fakeazure.Administrator, inGroup), eligible(keeper, inSubscription), eligible(fakeazure.Reader, inGroup))
 	v.Eligible[2].Since, v.Eligible[2].For = time.Now(), time.Hour
 	v.Roles = []string{fakeazure.Owner, fakeazure.Contributor}
 	client, az, known := listed(t, v)
+	az.Roles[keeper] = &fakeazure.Role{Name: "Keeper", DataActions: []string{"Microsoft.KeyVault/vaults/*"}}
 	az.RolePage = 1
 	found, why, err := client.Eligible(t.Context(), known)
 	if err != nil || why != nil {

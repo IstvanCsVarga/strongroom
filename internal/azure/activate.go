@@ -265,7 +265,8 @@ func nothing(err error) (roles []Eligible, why, failed error) {
 // Eligible finds the roles that the user may switch on for a time to read a
 // listed vault: those for the vault itself, its resource group, its
 // subscription or a management group, that let somebody read what is in a
-// vault, and that are not on already. The narrowest come first.
+// vault, and that are not on already for any of these. The narrowest come
+// first.
 //
 // If Azure refuses to say, there are none, and why tells the reason. It is
 // also why some are missing if Azure does not let the user read what a role
@@ -302,12 +303,19 @@ func (c *Client) eligible(ctx context.Context, v Vault) (roles []Eligible, why, 
 		role, ok := v.roleOf(s.Properties.Role)
 		return key{role, strings.ToLower(s.Properties.Scope)}, ok
 	}
-	seen := map[key]bool{}
+	// A role that is on reads the vault if it is on for the vault or for anything
+	// above it. To switch it on for another such place as well gets the user
+	// nothing here.
+	on := map[string]bool{}
 	for _, s := range has {
+		if _, _, _, covers := v.reach(s.Properties.Scope); !covers {
+			continue
+		}
 		if k, ok := keyOf(s); ok {
-			seen[k] = true
+			on[k.role] = true
 		}
 	}
+	seen := map[key]bool{}
 	// What a role allows is read at the vault, which is below every place that a
 	// role can be for. Azure shows it to whoever may read there. Where its list
 	// has the role, it may not: somebody can be eligible for a role on a
@@ -319,7 +327,7 @@ func (c *Client) eligible(ctx context.Context, v Vault) (roles []Eligible, why, 
 		place, name, scope, inReach := v.reach(p.Scope)
 		k, isRole := keyOf(s)
 		id := p.Schedule[strings.LastIndex(p.Schedule, "/")+1:]
-		if !inReach || !isRole || !guid.MatchString(id) || seen[k] {
+		if !inReach || !isRole || !guid.MatchString(id) || on[k.role] || seen[k] {
 			continue
 		}
 		seen[k] = true
