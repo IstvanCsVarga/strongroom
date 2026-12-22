@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"slices"
 	"time"
 
@@ -78,7 +79,12 @@ func (c *Client) CreateKey(ctx context.Context, vault string, spec KeySpec) (Ite
 			return Item{}, &finding{Exists, fmt.Sprintf("%s already has a key named %s. Open that key to give it a new version", vault, spec.Name)}
 		}
 	}
-	p := azkeys.CreateKeyParameters{Kty: new(azkeys.KeyType(spec.Kind))}
+	return c.makeKey(ctx, vault, spec.Name, parameters(spec, nil))
+}
+
+// parameters is what Azure is asked for a key that CheckKey lets through.
+func parameters(spec KeySpec, tags map[string]*string) azkeys.CreateKeyParameters {
+	p := azkeys.CreateKeyParameters{Kty: new(azkeys.KeyType(spec.Kind)), Tags: tags}
 	if spec.Kind == "RSA" {
 		p.KeySize = new(int32(spec.Size))
 	} else {
@@ -87,7 +93,65 @@ func (c *Client) CreateKey(ctx context.Context, vault string, spec KeySpec) (Ite
 	if spec.Expires != nil {
 		p.KeyAttributes = &azkeys.KeyAttributes{Expires: spec.Expires}
 	}
-	return c.makeKey(ctx, vault, spec.Name, p)
+	return p
+}
+
+// Renewable says what a new version of a key would be like: of the kind and
+// the size or curve of the current version. It has an error if the key is not
+// there, if it belongs to a certificate, whose versions Azure makes, and if it
+// is of a kind that Strongroom does not make.
+func (c *Client) Renewable(ctx context.Context, vault, name string) (KeySpec, error) {
+	like, _, err := c.current(ctx, vault, name)
+	return like, err
+}
+
+// current reads what a new version of a key takes over from the current one,
+// which also has its tags. Its errors are those of Renewable.
+func (c *Client) current(ctx context.Context, vault, name string) (KeySpec, map[string]*string, error) {
+	v, err := c.open(vault)
+	if err != nil {
+		return KeySpec{}, nil, err
+	}
+	if err := CheckItem(name, ""); err != nil {
+		return KeySpec{}, nil, err
+	}
+	got, err := v.keys.GetKey(ctx, name, "", nil)
+	if err != nil {
+		return KeySpec{}, nil, err
+	}
+	k := value(got.Key)
+	like := KeySpec{Name: name, Kind: string(value(k.Kty))}
+	switch like.Kind {
+	case "RSA":
+		like.Size = new(big.Int).SetBytes(k.N).BitLen()
+	case "EC":
+		like.Curve = string(value(k.Crv))
+	}
+	switch {
+	case value(got.Managed):
+		return KeySpec{}, nil, fmt.Errorf("%s belongs to a certificate, and Azure makes its versions", name)
+	case CheckKey(like) != nil:
+		return KeySpec{}, nil, fmt.Errorf("%s is a key of a kind that Strongroom does not make, such as one in an HSM, so it gets no new version here", name)
+	}
+	return like, got.Tags, nil
+}
+
+// NewKeyVersion gives a key a new version, which becomes the current one: a
+// key of the kind and the size or curve of the current version, with its tags,
+// as a new version of a secret takes over the tags that nobody has touched.
+// Dates belong to a version, so it has none. It is made as a new key is, under
+// the name that is taken, and the versions before it stay. Nothing is sent
+// unless the key is still like seen, which the user was asked about. Its
+// errors before that are those of Renewable.
+func (c *Client) NewKeyVersion(ctx context.Context, vault, name string, seen KeySpec) (Item, error) {
+	now, tags, err := c.current(ctx, vault, name)
+	switch {
+	case err != nil:
+		return Item{}, err
+	case now.Kind != seen.Kind || now.Size != seen.Size || now.Curve != seen.Curve:
+		return Item{}, fmt.Errorf("%s has changed meanwhile, so it got no new version. Look at it once more", name)
+	}
+	return c.makeKey(ctx, vault, name, parameters(now, tags))
 }
 
 // makeKey sends the making of a key, once: a new key, or a new version of the

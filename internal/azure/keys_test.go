@@ -3,10 +3,12 @@ package azure
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -80,6 +82,10 @@ var keyChanges = map[string]struct {
 	}, "certificates/delete"},
 	"CreateKey": {func(ctx context.Context, c *Client) error {
 		_, err := c.CreateKey(ctx, "myvault", KeySpec{Name: "new", Kind: "RSA", Size: 2048})
+		return err
+	}, "keys/create/action"},
+	"NewKeyVersion": {func(ctx context.Context, c *Client) error {
+		_, err := c.NewKeyVersion(ctx, "myvault", "k", KeySpec{Name: "k", Kind: "EC", Curve: "P-256"})
 		return err
 	}, "keys/create/action"},
 }
@@ -538,5 +544,126 @@ func TestAzureRefusesAKey(t *testing.T) {
 	}
 	if got := names(all(t, client, "myvault", Key)); len(got) != 2 {
 		t.Errorf("the vault has %v", got)
+	}
+}
+
+// A new version of a key is a key of the same kind and the same size or curve,
+// made under the same name, with the tags of the version before it: a new
+// version of a secret takes over the tags that nobody has touched as well.
+// Dates belong to a version, so it has none. The versions before it stay.
+func TestNewKeyVersion(t *testing.T) {
+	tags, later := map[string]string{"team": "payments", "empty": ""}, t0.AddDate(10, 0, 0)
+	for _, tt := range []struct {
+		spec KeySpec
+		kind string
+		asks map[string]any
+	}{
+		{KeySpec{Name: "a", Kind: "RSA", Size: 3072}, "RSA 3072", map[string]any{"kty": "RSA", "key_size": 3072.0}},
+		{KeySpec{Name: "a", Kind: "EC", Curve: "P-384"}, "EC P-384", map[string]any{"kty": "EC", "crv": "P-384"}},
+	} {
+		v := vault("myvault")
+		az := fakeazure.New(v)
+		client, _ := connect(az)
+		first, err := client.CreateKey(t.Context(), "myvault", tt.spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		az.Change(func() {
+			was := v.Keys[0].Versions[0]
+			was.Tags, was.Expires, was.Created = tags, later, t0
+		})
+		asked := asking(az)
+		seen, err := client.Renewable(t.Context(), "myvault", "a")
+		if err != nil || seen != tt.spec || len(changes(az)) != 1 {
+			t.Fatalf("%s: got %+v, %v, and sent %v", tt.kind, seen, err, changes(az))
+		}
+		added, err := client.NewKeyVersion(t.Context(), "myvault", "a", seen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if added.Kind != Key || added.Name != "a" || added.Version == "" || added.Version == first.Version || !added.Enabled || added.Expires != nil || !maps.Equal(added.Tags, tags) {
+			t.Errorf("%s: got %+v", tt.kind, added)
+		}
+		// As a key is made, and not with what Azure calls rotating.
+		if c := changes(az); !slices.Equal(c, []string{"POST myvault /keys/a/create", "POST myvault /keys/a/create"}) {
+			t.Errorf("%s: sent %v", tt.kind, c)
+		}
+		var asks map[string]any
+		tt.asks["tags"] = map[string]any{"team": "payments", "empty": ""}
+		if err := json.Unmarshal(*asked, &asks); err != nil || !reflect.DeepEqual(asks, tt.asks) {
+			t.Errorf("%s: asked for %s, %v", tt.kind, *asked, err)
+		}
+		versions, err := client.Versions(t.Context(), "myvault", Key, "a")
+		if err != nil || len(versions) != 2 || versions[0].Version != added.Version || versions[1].Version != first.Version || versions[1].Expires == nil {
+			t.Fatalf("%s: the key has %+v, %v", tt.kind, versions, err)
+		}
+		for _, version := range []string{"", added.Version, first.Version} {
+			if info, err := client.KeyDetails(t.Context(), "myvault", "a", version); err != nil || info.Type != tt.kind {
+				t.Errorf("%s, version %q: got %+v, %v", tt.kind, version, info, err)
+			}
+		}
+		current, err := client.KeyDetails(t.Context(), "myvault", "a", "")
+		before, err2 := client.KeyDetails(t.Context(), "myvault", "a", first.Version)
+		if err != nil || err2 != nil || current.PublicKey == before.PublicKey {
+			t.Errorf("%s: the new version is the key that the one before it is: %v, %v", tt.kind, err, err2)
+		}
+	}
+}
+
+// The key of a certificate gets its versions from Azure, and Strongroom gives
+// no version to a key of a kind that it does not make, nor to one that is not
+// what the user was asked about. Nothing is sent for those.
+func TestNewKeyVersionLeavesOthersAlone(t *testing.T) {
+	v := stocked()
+	az := fakeazure.New(v)
+	client, _ := connect(az)
+	like := KeySpec{Name: "k", Kind: "EC", Curve: "P-256"}
+	if seen, err := client.Renewable(t.Context(), "myvault", "k"); err != nil || seen != like {
+		t.Fatalf("got %+v, %v", seen, err)
+	}
+	both := func(name string, seen KeySpec) []error {
+		_, look := client.Renewable(t.Context(), "myvault", name)
+		_, err := client.NewKeyVersion(t.Context(), "myvault", name, seen)
+		return []error{look, err}
+	}
+	for _, err := range both("cert", KeySpec{Name: "cert", Kind: "EC", Curve: "P-256"}) {
+		if err == nil || !strings.Contains(err.Error(), "belongs to a certificate") {
+			t.Errorf("the key of a certificate: got %v", err)
+		}
+	}
+	for _, err := range both("nothing", like) {
+		if p := Explain(err); p == nil || p.Reason != NotFound {
+			t.Errorf("a key that is not there: got %+v", p)
+		}
+	}
+	for _, seen := range []KeySpec{{Name: "k", Kind: "RSA", Size: 2048}, {Name: "k", Kind: "EC", Curve: "P-384"}, {Name: "k", Kind: "EC", Curve: "P-256", Size: 2048}} {
+		if _, err := client.NewKeyVersion(t.Context(), "myvault", "k", seen); err == nil || !strings.Contains(err.Error(), "changed") {
+			t.Errorf("%+v: got %v", seen, err)
+		}
+	}
+	encode := base64.RawURLEncoding.EncodeToString
+	for name, key := range map[string]string{
+		"in an HSM":            `"kty":"RSA-HSM","n":"` + encode(bytes.Repeat([]byte{0xff}, 256)) + `","e":"AQAB"`,
+		"on a curve in an HSM": `"kty":"EC-HSM","crv":"P-256","x":"AQ","y":"Ag"`,
+		"symmetric":            `"kty":"oct-HSM"`,
+		"of 1024 bits":         `"kty":"RSA","n":"` + encode(bytes.Repeat([]byte{0xff}, 128)) + `","e":"AQAB"`,
+		"on secp256k1":         `"kty":"EC","crv":"P-256K","x":"AQ","y":"Ag"`,
+		"of no kind":           `"kid":"https://myvault.vault.azure.net/keys/k/11111111111111111111111111111111"`,
+	} {
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" || r.URL.Path != "/keys/k/" {
+				return false
+			}
+			_, _ = fmt.Fprintf(w, `{"key":{%s},"attributes":{"enabled":true}}`, key)
+			return true
+		}
+		for _, err := range both("k", like) {
+			if err == nil || !strings.Contains(err.Error(), "does not make") {
+				t.Errorf("a key %s: got %v", name, err)
+			}
+		}
+	}
+	if c := changes(az); len(c) != 0 || len(v.Keys[0].Versions) != 1 {
+		t.Errorf("sent %v", c)
 	}
 }
