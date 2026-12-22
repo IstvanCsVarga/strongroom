@@ -50,7 +50,7 @@ export function DeletedDialog({ vault, shown, back, tell, close }: Props) {
   const [coming, setComing] = useState<Row | null>(null); // the one that is on its way
   const [going, setGoing] = useState<Row | null>(null); // the one that is being purged
   const [purged, setPurged] = useState<Row[]>([]);
-  const [trouble, setTrouble] = useState<{ problem: Problem; change: "recover" | "purge"; kind: Listed } | null>(null);
+  const [trouble, setTrouble] = useState<{ problem: Problem; change: "recover" | "purge"; kind: Listed; name: string } | null>(null);
   const tried = useRef(false); // whether a bring-back has failed here, which may have got through all the same
   // An answer can come long after its question, to a vault that shows something else by then.
   const now = useRef({ shown, back, tell, close });
@@ -101,7 +101,7 @@ export function DeletedDialog({ vault, shown, back, tell, close }: Props) {
       (e) => {
         setComing(null);
         tried.current = true;
-        setTrouble({ problem: problem(e), change: "recover", kind: row.kind });
+        setTrouble({ problem: problem(e), change: "recover", kind: row.kind, name: row.name });
         if (now.current.shown) return;
         now.current.back();
         now.current.tell(unsure(e) ? `It is not clear whether ${called(row)} is back. The deleted items say more.` : `Bringing ${called(row)} back went wrong. The deleted items say why.`, true);
@@ -122,7 +122,7 @@ export function DeletedDialog({ vault, shown, back, tell, close }: Props) {
       },
       (e) => {
         setGoing(null);
-        setTrouble({ problem: problem(e), change: "purge", kind: row.kind });
+        setTrouble({ problem: problem(e), change: "purge", kind: row.kind, name: row.name });
         // It may be purged all the same, or it is not what the list shows any more.
         read[row.kind].reload();
         outside(unsure(e) ? `It is not clear whether ${called(row)} was purged. The deleted items say more.` : `The purge of ${called(row)} went wrong. The deleted items say why.`, true);
@@ -145,7 +145,7 @@ export function DeletedDialog({ vault, shown, back, tell, close }: Props) {
       {left.some((d) => d.kind === Kind.Certificate) && (
         <p className="hint">A certificate comes back with its key and its secret, and takes them along when it is purged. Azure does neither for one of the two alone, so they are not in this list.</p>
       )}
-      {trouble && <Trouble problem={trouble.problem} vault={vault} change={trouble.change} kind={trouble.kind} />}
+      {trouble && <Trouble problem={trouble.problem} vault={vault} change={trouble.change} kind={trouble.kind} name={trouble.name} />}
       {kept &&
         unread.map((kind) => (
           <Fragment key={kind}>

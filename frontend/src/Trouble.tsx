@@ -17,8 +17,8 @@ type Change = "save" | "import" | "copy" | "delete" | "delete several" | "switch
 const officer = (kind: Kind) => (kind === Kind.Key ? "Key Vault Crypto Officer" : kind === Kind.Certificate ? "Key Vault Certificates Officer" : "Key Vault Secrets Officer");
 export const plural = (kind: Kind) => (kind === Kind.Key ? "keys" : kind === Kind.Certificate ? "certificates" : "secrets");
 
-/** help says what a problem means, also for a change to something of a kind, and what the user can do about it. */
-export function help(p: Problem, vault: string, app: App, change?: Change, role = roleFor(Kind.Secret), kind = Kind.Secret): Help {
+/** help says what a problem means, also for a change to something of a kind, and what the user can do about it. name is that of the thing. */
+export function help(p: Problem, vault: string, app: App, change?: Change, role = roleFor(Kind.Secret), kind = Kind.Secret, name = ""): Help {
   const signIn = (label: string) => ({ label, run: () => app.signIn(p.signIn) });
   const what = kind === Kind.Key || kind === Kind.Certificate ? kind : "secret";
   switch (p.reason) {
@@ -121,7 +121,7 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
       };
     case Reason.Exists:
       // Go says which key has the name, and what to do about that one. It can be the key of a certificate.
-      if (kind === Kind.Key) return { title: "There is a key with this name already", text: `${capital(p.message)}.` };
+      if (kind === Kind.Key) return { title: "There is a key with this name already", text: `${sentence(p.message, vault, name)}.` };
       return {
         title: "There is a secret with this name already",
         text: "Choose another name. To change the one that is there, open it and add a version.",
@@ -152,11 +152,17 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
         action: { label: app.askingCLI ? "Asking the Azure CLI…" : "Continue with that account", run: app.takeCLI },
       };
     default:
-      return { title: "That did not work", text: capital(p.message) };
+      return { title: "That did not work", text: sentence(p.message, vault, name) };
   }
 }
 
 export const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/**
+ * sentence is what Go has said, with a capital letter to begin with. Go begins with a small letter, or with the
+ * name of the vault or of the thing that it is about. A name is spelled as it is, also there.
+ */
+const sentence = (said: string, ...names: string[]) => (names.some((name) => name && said.startsWith(`${name} `)) ? said : capital(said));
 
 type TroubleProps = {
   problem: Problem;
@@ -166,6 +172,8 @@ type TroubleProps = {
   role?: string;
   /** kind is what a change was about, if not a secret. */
   kind?: Kind;
+  /** name is that of the thing that a change was about. Go can begin what it says with it. */
+  name?: string;
   /** fix is something that Strongroom can do about it here. */
   fix?: Action;
   retry?: () => void;
@@ -173,8 +181,8 @@ type TroubleProps = {
   says?: Pick<Help, "title" | "text">;
 };
 
-export function Trouble({ problem, vault = "", change, role, kind, fix, retry, says }: TroubleProps) {
-  const { title, text, action = fix } = { ...help(problem, vault, useContext(AppContext), change, role, kind), ...says };
+export function Trouble({ problem, vault = "", change, role, kind, name, fix, retry, says }: TroubleProps) {
+  const { title, text, action = fix } = { ...help(problem, vault, useContext(AppContext), change, role, kind, name), ...says };
   return (
     <div className="trouble" role="alert">
       <Icon.Warning />
@@ -198,7 +206,7 @@ export function Trouble({ problem, vault = "", change, role, kind, fix, retry, s
             )}
           </div>
         )}
-        {problem.message && !text.includes(capital(problem.message)) && (
+        {problem.message && !text.includes(sentence(problem.message, vault, name ?? "")) && (
           <details>
             <summary>Details</summary>
             <pre>{problem.message}</pre>

@@ -248,8 +248,8 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
               </div>
             )}
           </div>
-          {restoring?.problem && restoring.version === version && <Trouble problem={restoring.problem} vault={vault} change="restore" />}
-          {renewing?.problem && <Trouble problem={renewing.problem} vault={vault} change="renew" kind={Kind.Key} />}
+          {restoring?.problem && restoring.version === version && <Trouble problem={restoring.problem} vault={vault} change="restore" name={item.name} />}
+          {renewing?.problem && <Trouble problem={renewing.problem} vault={vault} change="renew" kind={Kind.Key} name={item.name} />}
           {all.length > 0 && (
             <div className="versions" role="group" aria-labelledby="versions">
               {all.map((v, i) => {
@@ -283,7 +283,7 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
           </button>
         </div>
       )}
-      {removal?.problem && <Trouble problem={removal.problem} vault={vault} change="delete" kind={item.kind} />}
+      {removal?.problem && <Trouble problem={removal.problem} vault={vault} change="delete" kind={item.kind} name={item.name} />}
     </>,
   );
 }

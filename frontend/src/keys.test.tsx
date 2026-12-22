@@ -314,7 +314,7 @@ test("a key that was not made says why, in Go's words", async () => {
     [trouble(Reason.NoRole), /^You may not change keys here.*Key Vault Crypto Officer/],
     // Before it makes a key, Go lists the versions of the name.
     [trouble(Reason.NoPolicy), /Ask someone who manages it for the permissions List and Create for keys\./],
-    [trouble(Reason.Exists, { message: "payments-prod already has a key named tls-signing. Open that key to give it a new version" }), /^There is a key with this name already\s*Payments-prod already has a key named tls-signing\. Open that key to give it a new version\.$/],
+    [trouble(Reason.Exists, { message: "payments-prod already has a key named tls-signing. Open that key to give it a new version" }), /^There is a key with this name already\s*payments-prod already has a key named tls-signing\. Open that key to give it a new version\.$/], // the vault is spelled as it is
     [trouble(Reason.Deleted), /^Something deleted has this name/],
     [trouble(Reason.Other, { message: "a new key cannot expire in the past. Choose a later date, or none" }), /^That did not work\s*A new key cannot expire in the past\. Choose a later date, or none$/],
     [trouble(Reason.Unreachable), /^No answer from payments-prod/],
@@ -1133,7 +1133,7 @@ test("a key and a certificate that were not deleted stay, and say why where a se
       [trouble(Reason.NoPolicy), new RegExp(`Ask someone who manages it for the permissions ${permissions} for ${kind}s\\.`), false],
       // Go looks once more before it deletes, and says in its own words what it has found. The window shows what
       // was before, so it reads the vault again: nobody can look once more at what is not shown.
-      [trouble(Reason.Other, { message: `${called} has changed meanwhile, so it was not deleted. Look at it once more` }), /^That did not work\s*\w+ has changed meanwhile, so it was not deleted\. Look at it once more$/, true],
+      [trouble(Reason.Other, { message: `${called} has changed meanwhile, so it was not deleted. Look at it once more` }), new RegExp(`^That did not work\\s*${called} has changed meanwhile, so it was not deleted\\. Look at it once more$`), true],
       [trouble(Reason.NotFound), /^It is not there any more\s*Somebody may have deleted it\./, true],
       // Nobody knows how far it got, so the window looks, and sends nothing again.
       [trouble(Reason.Unsure), new RegExp(`^It is not clear whether that worked\\s*The ${kind} may be gone\\. If it is still in the list in a minute, try again\\.`), true],
@@ -1379,6 +1379,27 @@ test("what goes wrong without a word of Go's is no clear answer to a new key, a 
   await waitFor(() => expect(reads()).toBe(read + 1));
   await arrive();
   await waitFor(() => expect(box().getByRole("alert").textContent).toMatch(/^The list has no such key/));
+});
+
+// Go begins what it says with a small letter, or with the name of the vault or of the thing that it is about.
+test("what Go says about a key or a certificate begins with a name as it is spelled, and with a capital letter otherwise", async () => {
+  const user = await open("payments-prod");
+  for (const [called, label, call, message, said] of [
+    ["signing", "New version", go.NewKeyVersion, "signing is a key of a kind that Strongroom does not make, such as one in an HSM, so it gets no new version here", ""],
+    ["signing", "Delete key", go.DeleteKey, "payments-prod does not keep what is deleted, so signing would be gone for good", ""],
+    ["pay", "Delete certificate", go.DeleteCertificate, "pay has changed meanwhile, so it was not deleted. Look at it once more", ""],
+    // A word that only begins as the name does is no name.
+    ["pay", "Delete certificate", go.DeleteCertificate, "payments are not what this is about", "Payments are not what this is about"],
+    ["signing", "Delete key", go.DeleteKey, "the vault has no such key", "The vault has no such key"],
+  ] as const) {
+    await user.click(await row(called));
+    call.mockRejectedValueOnce(trouble(Reason.Other, { message }));
+    await user.click(await details(called).findByRole("button", { name: label }));
+    const alert = await details(called).findByRole("alert");
+    expect(alert.textContent).toBe(`That did not work${said || message}`);
+    expect(within(alert).queryByText("Details")).toBeNull(); // it has said all of it
+    await user.click(await row("api-token")); // which takes it away
+  }
 });
 
 // The answer can take minutes. A button that does nothing until then does not look as if it worked.

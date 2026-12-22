@@ -313,7 +313,7 @@ test("a purge of something that has changed meanwhile shows what is there now", 
     throw trouble(Reason.Other, { message: "old-login has changed meanwhile, so it was not purged. Look at it once more" });
   });
   await user.click(box().getByRole("button", { name: "Purge old-login" }));
-  expect((await box().findByRole("alert")).textContent).toMatch(/Old-login has changed meanwhile, so it was not purged/);
+  expect((await box().findByRole("alert")).textContent).toMatch(/^That did not work\s*old-login has changed meanwhile, so it was not purged/); // its name is spelled as it is
   await waitFor(() => expect(box().getAllByRole("listitem").map((li) => li.textContent)).toEqual([expect.stringMatching(/^old-loginSecretDeleted just now, gone for good on /)]));
   expect(go.DeletedSecrets.mock.calls.length).toBe(lists + 1);
 });
@@ -671,7 +671,7 @@ test("what Go refuses because the thing is being purged or brought back already 
   expect(box().getByRole("status").textContent).toBe("");
   expect(box().getByRole("button", { name: "Purge old-login" }).getAttribute("aria-disabled")).toBe("false");
   const refusal = trouble(Reason.Other, { message: "old-login is being purged already. Wait for what Azure says about it" });
-  const said = "That did not workOld-login is being purged already. Wait for what Azure says about it";
+  const said = "That did not workold-login is being purged already. Wait for what Azure says about it"; // its name is spelled as it is
   const lists = go.DeletedSecrets.mock.calls.length;
   go.PurgeSecret.mockRejectedValueOnce(refusal);
   await user.click(box().getByRole("button", { name: "Purge old-login" }));
