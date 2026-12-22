@@ -154,7 +154,7 @@ On Linux, Strongroom never installs a new version itself, with or without a rule
 
 **The app is for signing in with the browser.** Strongroom still offers the session of the Azure CLI, which uses no app of yours: to Microsoft that is the Azure CLI. If only your app may sign in, block the Azure CLI in your tenant as well.
 
-**A sign-in that was made as another app is not picked up.** If somebody has signed in before you set `AppID`, Strongroom deletes what it has stored for that sign-in at its next start, and they sign in again as your app.
+**A sign-in that was made as another app is not picked up.** If somebody has signed in before you set `AppID`, Strongroom deletes what it has stored for that sign-in at its next start, and they sign in again as your app. If it cannot delete that, it says so and does not sign in with the browser. It tries again at the next sign-in and at its next start.
 
 ## What was not tried
 
