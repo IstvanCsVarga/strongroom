@@ -97,8 +97,8 @@ export function useDoubt(of: Doubt, { doubts, unread, came, doubt, has, made, cl
   return {
     /** held says that the thing is in doubt, so it is not asked for. */
     held,
-    /** says is what the alert about the last try means once the list has no such thing. */
-    says: asked?.absent && { title: `The list has no such ${of.kind}`, text: `${outcome(asked.absent)} You can try again: Strongroom looks first whether the name is still free.` },
+    /** says is what the alert about the last try means once the list has no such thing. Azure may still be making a new certificate then, so nobody is invited to ask for it once more. */
+    says: asked?.absent && { title: `The list has no such ${of.kind}`, text: `${outcome(asked.absent)}${of.kind === Kind.Certificate && !of.imported ? "" : " You can try again: Strongroom looks first whether the name is still free."}` },
     /** line is what the dialog says while it does nothing else. Where its button does nothing, that is why. An alert that has said so can be gone by then: signing in again takes it away, and another dialog has never had it. */
     line: !held ? said : unread ? `The vault could not be read, so nobody knows whether it has this ${of.kind}.` : `Reading the vault again, to see whether it has this ${of.kind}…`,
     /** begin is for a new try: what was said about the last one is over. What the vault has before Go is asked is not what the try makes. */

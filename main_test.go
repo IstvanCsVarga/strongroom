@@ -178,6 +178,18 @@ func TestTheWindowStartsInItsOwnColour(t *testing.T) {
 	}
 }
 
+// WebView2 can fill in a form with what was typed into one before, and can
+// offer to save a password. The dialog for an import has a field for the
+// password of a file. Wails switches both as the options of the window say,
+// and these say no, whichever colour the window has.
+func TestTheWindowKeepsNothingThatIsTypedIntoAForm(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		if on := windowOptions(dark).Windows; on.GeneralAutofillEnabled || on.PasswordAutosaveEnabled {
+			t.Errorf("dark %v: filling in forms is %v, and saving passwords is %v", dark, on.GeneralAutofillEnabled, on.PasswordAutosaveEnabled)
+		}
+	}
+}
+
 // The dialog for a new key says what such a key can be used for, before Go's
 // question says it. Both have to say what Azure is asked for.
 func TestThePageSaysWhatANewKeyCanBeUsedFor(t *testing.T) {

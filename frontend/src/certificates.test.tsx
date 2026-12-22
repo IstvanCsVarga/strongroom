@@ -87,6 +87,36 @@ const secret = "correct horse battery";
 /** written tells whether a text is written into the page: into what it shows, into an attribute of anything, or into its title. What somebody has typed into a field is in none of these, unless the page has put it there. */
 const written = (text: string) => document.documentElement.outerHTML.includes(text) || document.title.includes(text);
 
+/**
+ * holds looks through all that React keeps for the page for a text: what its components are given, what they keep
+ * and what their fields hold on to. It says where it has found it. What is in a field of the page is not React's.
+ */
+const holds = (text: string) => {
+  const found: string[] = [];
+  const seen = new Set<unknown>();
+  const queue: [unknown, string][] = [];
+  for (const e of [document.body, ...document.querySelectorAll("*")]) for (const key of Object.keys(e)) if (key.startsWith("__react")) queue.push([(e as never)[key], `${e.tagName}.${key.slice(0, 12)}`]);
+  while (queue.length && seen.size < 400_000) {
+    const [at, path] = queue.pop()!;
+    if (typeof at === "string") {
+      if (at.includes(text)) found.push(path);
+      continue;
+    }
+    if (!at || (typeof at !== "object" && typeof at !== "function") || seen.has(at) || at instanceof Node || at === window) continue;
+    seen.add(at);
+    for (const key of Object.getOwnPropertyNames(at)) {
+      let value: unknown;
+      try {
+        value = (at as never)[key];
+      } catch {
+        continue;
+      }
+      queue.push([value, path.length > 160 ? path : `${path}.${key}`]);
+    }
+  }
+  return found;
+};
+
 /** uncertain has Go say once that nobody knows whether Azure has the certificate of a file. The made-up vault has it then, or not. */
 const uncertain = (there: boolean, how: () => Error = () => trouble(Reason.Unsure)) =>
   go.ImportCertificate.mockImplementationOnce(async (vault, called) => {
@@ -595,7 +625,8 @@ test("after no clear answer the vault is read again, and the same certificate is
   // The list is there, and it has no such certificate. Azure may not be done with it. Go looks once more before anything is asked of Azure.
   await arrive();
   await waitFor(() => expect(off("Create…")).toBe(false));
-  expect(box().getByRole("alert").textContent).toMatch(/^The list has no such certificate\s*The vault was read again, and it lists no certificate called tls\. Azure may still be making it: look again in a while\. You can try again: Strongroom looks first whether the name is still free\./);
+  // Azure may be at it, so the alert does not invite another try as it does for a key and for an import.
+  expect(box().getByRole("alert").textContent).toBe(`The list has no such certificate${notListed}Detailsazure says unsure`);
   const news = screen.getAllByText(notListed).find((said) => !said.closest("dialog"))!.closest("p")!;
   expect([news.className, !!news.closest("[role=status]")]).toEqual(["partly", true]);
   expect(reads()).toBe(read + 1); // nobody reads again and again
@@ -649,6 +680,38 @@ test("after no clear answer, what the user has typed since stays, and the dialog
   await user.click(button("Create…"));
   await waitFor(() => expect(off("Create…")).toBe(false));
   expect(line()).toBe("");
+});
+
+// A list that could not be read is a dialog's problem where something of its kind waits for that list, and nowhere else.
+test("while a key is in doubt, certificates that cannot be read are no problem of a dialog for a certificate", async () => {
+  const user = await open("payments-prod");
+  const keys = slowly(Kind.Key);
+  const works = unread(Reason.Unreachable);
+  await user.click(await more());
+  await user.click(entry("New key…"));
+  await user.type(field("Name"), "tls");
+  go.CreateKey.mockRejectedValueOnce(trouble(Reason.Unsure));
+  await user.click(button("Create"));
+  await box().findByRole("alert");
+  await user.click(button("Cancel"));
+  await closed();
+  await screen.findByText(/^Certificates are missing\./); // they were read for the key in doubt, and could not be
+  for (const opens of [() => begin(user), () => bring(user)]) {
+    await opens();
+    expect(box().queryByRole("alert")).toBeNull();
+    expect(line()).toBe("");
+    await user.click(button("Cancel"));
+    await closed();
+  }
+  // The key still waits for its own list.
+  await user.click(await more());
+  await user.click(entry("New key…"));
+  await user.type(field("Name"), "tls");
+  expect([off("Create"), line()]).toEqual([true, "Reading the vault again, to see whether it has this key…"]);
+  expect(box().queryByRole("alert")).toBeNull();
+  works();
+  await keys();
+  await waitFor(() => expect(off("Create")).toBe(false));
 });
 
 // What has kept the answer away often keeps the list away as well.
@@ -1250,6 +1313,43 @@ test("the password of a file is typed into a password field, goes to Go with the
   for (const said of consoles) expect(JSON.stringify(said.mock.calls)).not.toContain(secret);
   // And Go has heard it once, with the import.
   for (const [call, heard] of Object.entries(go)) expect(JSON.stringify(heard.mock.calls).split(secret).length - 1, call).toBe(call === "ImportCertificate" ? 1 : 0);
+});
+
+// What React keeps of a field, it writes into the page sooner or later, and whatever reads the page's memory finds it there long after the dialog.
+test("React keeps no copy of the password of a file: not while it is typed, sent or refused, and not after the file is gone", async () => {
+  const user = await open("payments-prod");
+  await bring(user, "tls", secret);
+  expect(holds("tls.pfx").length).toBeGreaterThan(0); // the search finds what React does keep
+  expect(holds(secret)).toEqual([]);
+  go.ImportCertificate.mockRejectedValueOnce(trouble(Reason.WrongPassword, { message: "the password does not open the file" }));
+  await user.click(button("Import…"));
+  await box().findByRole("alert");
+  expect(field("Password").value).toBe(secret);
+  expect(holds(secret)).toEqual([]);
+  go.ImportCertificate.mockImplementationOnce(never);
+  await user.click(button("Import…"));
+  expect(go.ImportCertificate).toHaveBeenLastCalledWith("payments-prod", "tls", secret);
+  expect(holds(secret)).toEqual([]); // nor while Go asks
+  await user.click(button("Cancel"));
+  await closed();
+  expect(holds(secret)).toEqual([]);
+});
+
+// A form that the browser sends puts what is in its fields into an address or into a request of the browser's own.
+test("the browser does not send the form of an import, and nothing in it has a name to be sent under", async () => {
+  const user = await open("payments-prod");
+  await bring(user, "tls", secret);
+  const form = screen.getByRole("dialog").querySelector("form")!;
+  expect(["action", "method", "target"].map((a) => form.getAttribute(a))).toEqual([null, null, null]);
+  expect(form.querySelectorAll("[name]")).toHaveLength(0);
+  go.ImportCertificate.mockResolvedValueOnce(null); // a no to the question, so the dialog stays
+  const address = location.href;
+  let left = true;
+  await act(async () => void (left = fireEvent.submit(form)));
+  expect(left).toBe(false); // the page has taken it, and the browser does nothing more
+  expect(go.ImportCertificate).toHaveBeenCalledExactlyOnceWith("payments-prod", "tls", secret);
+  expect(location.href).toBe(address);
+  expect(field("Password").value).toBe(secret);
 });
 
 test("a password that does not open the file is said at the password, which is selected, and the file stays chosen", async () => {
