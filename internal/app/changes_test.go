@@ -14,12 +14,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"software.sslmate.com/src/go-pkcs12"
 
 	"github.com/IstvanCsVarga/strongroom/internal/azure"
+	"github.com/IstvanCsVarga/strongroom/internal/egress"
 	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
 	"github.com/IstvanCsVarga/strongroom/internal/search"
 )
@@ -749,6 +751,141 @@ func TestAPurgeWithoutAnAnswer(t *testing.T) {
 	ok, err := f.PurgeSecret(t.Context(), "payments-prod", "old-key")
 	if got := (failure{}); ok || !errors.As(err, &got) || got.Reason != azure.Unsure || got.Intercepted || sent != 1 {
 		t.Errorf("got %v and %+v after %d purges", ok, got.Problem, sent)
+	}
+}
+
+// keep gives a vault something deleted of one kind.
+func keep(v *fakeazure.Vault, kind azure.Kind, name string) {
+	switch kind {
+	case azure.Secret:
+		v.Deleted = append(v.Deleted, &fakeazure.Deleted{Object: &fakeazure.Object{Name: name, Versions: []*fakeazure.Version{{ID: versionA, Value: "x"}}}, At: deletedAt})
+	case azure.Key:
+		v.DeletedKeys = append(v.DeletedKeys, deletedKey(name))
+	case azure.Certificate:
+		deleteCertificate(v, name)
+	}
+}
+
+// The page lets one purge or bring-back run at a time. But it forgets what is
+// on its way when its vault is closed and opened again, and it is not trusted
+// anyway. So Go itself refuses a second purge or bring-back of a thing while
+// the first one is on its way: it asks nobody, sends nothing and says what is
+// on its way. What else is deleted is not held up, and neither is a thing of
+// that name in another vault or of another kind.
+func TestOnePurgeOrBringBackOfAThingAtATime(t *testing.T) {
+	type call func(*fixture, context.Context, string, string) (bool, error)
+	for kind, of := range map[azure.Kind]struct {
+		purge, bring call
+		called       string
+	}{
+		azure.Secret:      {(*fixture).PurgeSecret, (*fixture).RecoverSecret, ""},
+		azure.Key:         {(*fixture).PurgeKey, (*fixture).RecoverKey, "the key "},
+		azure.Certificate: {(*fixture).PurgeCertificate, (*fixture).RecoverCertificate, "the certificate "},
+	} {
+		for doing, first := range map[string]call{"purged": of.purge, "brought back": of.bring} {
+			t.Run(string(kind)+", "+doing, func(t *testing.T) {
+				f := start(t, "")
+				ctx := t.Context()
+				during := func() {
+					asked, sent := len(f.questions), len(f.azure.Requests())
+					again := func(vault, name string) {
+						for what, second := range map[string]call{"a purge": of.purge, "a bring-back": of.bring} {
+							want := of.called + name + " is being " + doing + " already. Wait for what Azure says about it"
+							if ok, err := second(f, ctx, vault, name); ok || err == nil || err.Error() != want || reason(err) != azure.Other {
+								t.Errorf("%s of %s in %s meanwhile: got %v, %v", what, name, vault, ok, err)
+							}
+						}
+					}
+					again("payments-prod", "old-one")
+					again("Payments-Prod", "OLD-ONE") // which is the same thing to Azure
+					var many sync.WaitGroup
+					for range 8 {
+						many.Go(func() { again("payments-prod", "old-one") })
+					}
+					many.Wait()
+					if len(f.questions) != asked || len(f.azure.Requests()) != sent {
+						t.Errorf("asked %+v and sent %q for what is on its way already", f.questions[asked:], f.azure.Requests()[sent:])
+					}
+					free := map[string]func() (bool, error){
+						"another thing":    func() (bool, error) { return of.purge(f, ctx, "payments-prod", "other-one") },
+						"in another vault": func() (bool, error) { return of.bring(f, ctx, "payments-dev", "old-one") },
+					}
+					if kind == azure.Secret { // a key can have the name of a secret
+						f.azure.Change(func() { keep(f.vaults[0], azure.Key, "old-one") })
+						free["of another kind"] = func() (bool, error) { return f.PurgeKey(ctx, "payments-prod", "old-one") }
+					}
+					for what, other := range free {
+						if ok, err := other(); !ok || err != nil {
+							t.Errorf("%s meanwhile: got %v, %v", what, ok, err)
+						}
+					}
+					if len(f.questions) != asked+len(free) {
+						t.Errorf("asked %+v", f.questions[asked:])
+					}
+				}
+				var out atomic.Bool
+				let := make(chan struct{})
+				close(let)
+				f.o.HTTP = egress.New(slow{f.azure, "/deleted" + string(kind) + "s/old-one", func() {
+					if out.CompareAndSwap(false, true) {
+						during()
+					}
+				}, let})
+				f.Start(ctx)
+				f.azure.Change(func() {
+					keep(f.vaults[0], kind, "old-one")
+					keep(f.vaults[0], kind, "other-one")
+					keep(f.vaults[1], kind, "old-one")
+				})
+				if ok, err := first(f, ctx, "payments-prod", "old-one"); !ok || err != nil || !out.Load() {
+					t.Fatalf("got %v, %v", ok, err)
+				}
+				about := func(r string) bool { return strings.Contains(r, " payments-prod /deleted"+string(kind)+"s/old-one") }
+				if sent := slices.DeleteFunc(f.changes(), func(r string) bool { return !about(r) }); len(sent) != 1 {
+					t.Errorf("sent %q", sent)
+				}
+				// It has its answer, so the next one is about what is there now.
+				for what, next := range map[string]call{"a purge": of.purge, "a bring-back": of.bring} {
+					if ok, err := next(f, ctx, "payments-prod", "old-one"); ok || reason(err) != azure.NotFound {
+						t.Errorf("%s afterwards: got %v, %v", what, ok, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// Whatever comes of a purge or a bring-back, its thing is free for the next
+// try once it has ended: after a no, after Azure's no, and when nobody knows.
+func TestAThingIsFreeOnceItsPurgeOrBringBackHasEnded(t *testing.T) {
+	type call func(*fixture, context.Context, string, string) (bool, error)
+	for what, do := range map[string]call{"a purge": (*fixture).PurgeSecret, "a bring-back": (*fixture).RecoverSecret} {
+		for how, status := range map[string]int{"the user's no": 0, "Azure's no": http.StatusForbidden, "no clear answer": http.StatusBadGateway} {
+			t.Run(what+", "+how, func(t *testing.T) {
+				f := signedIn(t)
+				f.azure.Change(func() { keep(f.vaults[0], azure.Secret, "old-one") })
+				f.answer = func(Question) bool { return status != 0 }
+				f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+					if status == 0 || !strings.HasPrefix(r.URL.Path, "/deletedsecrets/") || r.Header.Get("Authorization") == "" {
+						return false
+					}
+					w.WriteHeader(status)
+					if status == http.StatusForbidden {
+						_, _ = w.Write([]byte(`{"error":{"code":"Forbidden","message":"Not today."}}`))
+					}
+					return true
+				}
+				ok, err := do(f, t.Context(), "payments-prod", "old-one")
+				if ok || (err == nil) != (status == 0) || (reason(err) == azure.Unsure) != (status == http.StatusBadGateway) {
+					t.Fatalf("got %v, %v", ok, err)
+				}
+				f.answer = nil
+				f.azure.Change(func() { f.azure.Intercept = nil })
+				if ok, err := do(f, t.Context(), "payments-prod", "old-one"); !ok || err != nil || len(f.questions) != 2 {
+					t.Errorf("the next try: got %v, %v after asking %+v", ok, err, f.questions)
+				}
+			})
+		}
 	}
 }
 

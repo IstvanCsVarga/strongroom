@@ -71,6 +71,7 @@ type Service struct {
 	changes int               // how often conn has changed
 	wishes  int               // how often the user wanted it to
 	asked   map[string]signIn // what Azure wants to be asked for, by Problem.SignIn
+	onWay   map[string]string // by vault, kind and name: what is being purged or brought back, of any session, and which of the two
 
 	copies  atomic.Int64 // how often something was to be copied
 	copying sync.Mutex   // held while writing to the clipboard
@@ -92,7 +93,9 @@ type signIn struct {
 	tenant  auth.TenantID // where the user wants to be afterwards
 }
 
-func New(o Options) *Service { return &Service{o: o, asked: map[string]signIn{}} }
+func New(o Options) *Service {
+	return &Service{o: o, asked: map[string]signIn{}, onWay: map[string]string{}}
+}
 
 // State is who is signed in, and what went wrong if it should be someone.
 type State struct {
