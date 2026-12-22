@@ -326,11 +326,39 @@ func called(kind azure.Kind, name string) string {
 	return "the " + string(kind) + " " + name
 }
 
+// only lets one purge or bring-back of a thing run at a time. A second one
+// would ask about what the first is changing, and send it once more. The page
+// keeps to that as well, but it is not trusted, and it forgets what is on its
+// way when its vault is closed and opened again. Whoever signs in again or
+// changes the tenant leaves the first one behind, which goes on, so this
+// belongs to no session. doing is what happens to the thing, in the words of
+// the refusal: purged or brought back. Whoever gets no error calls done when
+// theirs has ended, whatever has come of it.
+func (s *Service) only(vault string, kind azure.Kind, name, doing string) (done func(), err error) {
+	key := strings.ToLower(vault + "/" + string(kind) + "/" + name) // as Azure reads names
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if first, ok := s.onWay[key]; ok {
+		return nil, fmt.Errorf("%s is being %s already. Wait for what Azure says about it", called(kind, name), first)
+	}
+	s.onWay[key] = doing
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.onWay, key)
+	}, nil
+}
+
 func (s *Service) recoverDeleted(ctx context.Context, vault string, kind azure.Kind, name string) (bool, error) {
 	c, err := s.with(ctx, vault)
 	if err != nil {
 		return false, err
 	}
+	done, err := s.only(vault, kind, name, "brought back")
+	if err != nil {
+		return false, s.fail(c, err)
+	}
+	defer done()
 	if _, err := c.azure.Deleted(ctx, vault, kind, name); err != nil {
 		return false, s.fail(c, err)
 	}
@@ -375,6 +403,11 @@ func (s *Service) purge(ctx context.Context, vault string, kind azure.Kind, name
 	if err != nil {
 		return false, err
 	}
+	done, err := s.only(vault, kind, name, "purged")
+	if err != nil {
+		return false, s.fail(c, err)
+	}
+	defer done()
 	seen, err := c.azure.Purgeable(ctx, vault, kind, name)
 	if err != nil {
 		return false, s.fail(c, err)
