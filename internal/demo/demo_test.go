@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/IstvanCsVarga/strongroom/internal/app"
 	"github.com/IstvanCsVarga/strongroom/internal/azure"
@@ -482,4 +484,71 @@ func TestWhatIsDeletedInTheDemo(t *testing.T) {
 	if err1 != nil || err2 != nil || len(keys) != 0 || len(certificates) != 0 {
 		t.Errorf("got %+v and %+v; %v, %v", keys, certificates, err1, err2)
 	}
+}
+
+// "The vault refuses me until I have activated my role." Whoever tries the demo
+// finds a vault like that, with a role for its resource group that wants a
+// reason and is not given for a whole day's work, and a wider one that somebody
+// has to approve. Once the first is active, the vault opens after a while, as
+// in Azure.
+func TestARoleForATimeInTheDemo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		settings, err := store.Open(filepath.Join(t.TempDir(), "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		made := demo.Azure()
+		made.Delay = 0
+		var asked []app.Question
+		s := app.New(app.Options{Auth: &demo.Auth{}, HTTP: egress.New(made), Store: settings, Demo: true, Confirm: func(q app.Question) bool {
+			asked = append(asked, q)
+			return true
+		}})
+		if state := s.Start(t.Context()); !state.SignedIn {
+			t.Fatalf("not signed in: %+v", state)
+		}
+		shut := func() bool {
+			_, err := s.Items(t.Context(), "people-prod", azure.Secret, "")
+			return err != nil
+		}
+		found, err := s.EligibleRoles(t.Context(), "people-prod")
+		if err != nil || found.Problem != nil || len(found.Roles) != 2 || !shut() {
+			t.Fatalf("got %+v, %v", found, err)
+		}
+		narrow, wide := found.Roles[0], found.Roles[1]
+		if narrow.Name != "Key Vault Secrets User" || narrow.Where != "the whole resource group rg-people" || wide.Name != "Key Vault Administrator" || wide.Where != "the whole subscription Contoso Production" || wide.Until == nil {
+			t.Errorf("got %+v", found.Roles)
+		}
+		for _, tt := range []struct {
+			handle  string
+			minutes int
+			why     string
+			outcome azure.Outcome
+			refusal azure.Refusal
+		}{
+			{narrow.Handle, 60, "", azure.Refused, azure.NeedsReason},
+			{narrow.Handle, 480, "on call", azure.Refused, azure.TooLong},
+			{wide.Handle, 60, "on call", azure.Waiting, ""},
+			{narrow.Handle, 60, "on call", azure.Active, ""},
+		} {
+			got, err := s.ActivateRole(t.Context(), "people-prod", tt.handle, tt.minutes, tt.why)
+			if err != nil || got == nil || got.Outcome != tt.outcome || got.Refusal != tt.refusal {
+				t.Errorf("%d minutes, %q: got %+v, %v", tt.minutes, tt.why, got, err)
+			}
+		}
+		if len(asked) != 4 || !strings.Contains(asked[3].Text, `on the resource group "rg-people"`) || !strings.Contains(asked[2].Text, `on all of that subscription`) {
+			t.Errorf("asked %+v", asked)
+		}
+		if !shut() {
+			t.Error("the vault has opened at once, which Azure never does")
+		}
+		time.Sleep(time.Minute)
+		if page, err := s.Items(t.Context(), "people-prod", azure.Secret, ""); err != nil || len(page.Items) == 0 {
+			t.Errorf("the vault has stayed shut: %+v, %v", page, err)
+		}
+		// Only what waits for somebody is left to ask for.
+		if found, err := s.EligibleRoles(t.Context(), "people-prod"); err != nil || len(found.Roles) != 1 || found.Roles[0].Name != wide.Name {
+			t.Errorf("got %+v, %v", found, err)
+		}
+	})
 }
