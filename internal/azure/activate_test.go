@@ -157,6 +157,9 @@ func TestEligibleInPages(t *testing.T) {
 func TestEligibleStaysWhereItAsked(t *testing.T) {
 	for _, link := range []string{
 		"https://evil.example/subscriptions/x?api-version=2020-10-01",
+		"https://evil.example/PATH?$filter=asTarget()&api-version=2020-10-01&$skiptoken=1",
+		"https://management.azure.com:8443/PATH?$filter=asTarget()&api-version=2020-10-01&$skiptoken=1",
+		"https://somebody@management.azure.com/PATH?$filter=asTarget()&api-version=2020-10-01&$skiptoken=1",
 		"http://management.azure.com/PATH?$filter=asTarget()&api-version=2020-10-01&$skiptoken=1",
 		"https://management.azure.com@evil.example/PATH?api-version=2020-10-01",
 		"https://management.azure.com/subscriptions/00000000-0000-0000-0000-00000000000a/providers/Microsoft.Authorization/roleEligibilityScheduleInstances?api-version=2020-10-01",

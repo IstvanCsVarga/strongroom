@@ -1,14 +1,17 @@
 package app
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
+	"io"
 	"math"
 	"net/http"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"uuid"
@@ -159,6 +162,19 @@ func TestActivateRoleAsksTheTruth(t *testing.T) {
 		if _, err := f.Items(t.Context(), "payments-prod", azure.Secret, ""); reason(err) != azure.NoRole {
 			t.Fatalf("got %v", err)
 		}
+		var sent struct {
+			Properties struct{ PrincipalID, Justification string }
+		}
+		f.azure.Change(func() {
+			f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodPut {
+					raw, _ := io.ReadAll(r.Body)
+					r.Body = io.NopCloser(bytes.NewReader(raw))
+					_ = json.Unmarshal(raw, &sent)
+				}
+				return false
+			}
+		})
 		got, err := f.ActivateRole(t.Context(), "payments-prod", f.offered(t, "payments-prod")[0].Handle, tt.minutes, tt.why)
 		const active = "The role is active. Azure can take some minutes until the vault opens."
 		if err != nil || got == nil || *got != (Activation{Outcome: azure.Active, Message: active}) {
@@ -171,8 +187,9 @@ func TestActivateRoleAsksTheTruth(t *testing.T) {
 		if sent := f.changes(); len(sent) != 1 || !strings.HasPrefix(sent[0], "PUT management "+cmp.Or(tt.scope, f.vaults[0].ID())+"/providers/Microsoft.Authorization/roleAssignmentScheduleRequests/") {
 			t.Errorf("sent %v", sent)
 		}
-		if e.For != time.Duration(tt.minutes)*time.Minute {
-			t.Errorf("it is on for %v", e.For)
+		// What was asked is what is sent.
+		if e.For != time.Duration(tt.minutes)*time.Minute || sent.Properties.Justification != tt.why || sent.Properties.PrincipalID != fakeazure.ObjectID {
+			t.Errorf("it is on for %v, after sending %+v", e.For, sent)
 		}
 		if _, err := f.Items(t.Context(), "payments-prod", azure.Secret, ""); err != nil {
 			t.Errorf("the vault has stayed shut: %v", err)
@@ -407,10 +424,8 @@ func TestActivateRoleWhileTheWindowGoes(t *testing.T) {
 // One role at a time: a second request waits for no answer of the first one,
 // asks nobody and sends nothing.
 func TestActivateRoleOneAtATime(t *testing.T) {
-	f := signedIn(t)
-	first, second := role(fakeazure.SecretsUser, inGroup), role(fakeazure.Administrator, inSubscription)
-	f.eligible(first, second)
-	offered := f.offered(t, "payments-prod")
+	f := start(t, "")
+	var offered []EligibleRole
 	again := func(when string) {
 		for _, r := range offered {
 			if got, err := f.ActivateRole(t.Context(), "payments-prod", r.Handle, 60, "x"); got != nil || err == nil || !strings.Contains(err.Error(), "another role") {
@@ -418,24 +433,30 @@ func TestActivateRoleOneAtATime(t *testing.T) {
 			}
 		}
 	}
-	f.answer = func(Question) bool { again("while the question is open"); return true }
-	f.azure.Change(func() {
-		f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
-			if r.Method == http.MethodPut {
-				again("while the request is out")
-			}
-			return false
+	var out atomic.Bool
+	let := make(chan struct{})
+	close(let)
+	f.o.HTTP = egress.New(slow{f.azure, "/roleAssignmentScheduleRequests/", func() {
+		if out.CompareAndSwap(false, true) {
+			again("while the request is out")
 		}
-	})
+	}, let})
+	f.Start(t.Context())
+	first, second := role(fakeazure.SecretsUser, inGroup), role(fakeazure.Administrator, inSubscription)
+	f.eligible(first, second)
+	offered = f.offered(t, "payments-prod")
+	f.answer = func(Question) bool {
+		f.answer = nil
+		again("while the question is open")
+		return true
+	}
 	if got, err := f.ActivateRole(t.Context(), "payments-prod", offered[0].Handle, 60, "x"); err != nil || got == nil || got.Outcome != azure.Active {
 		t.Errorf("got %+v, %v", got, err)
 	}
-	if sent := f.activations(); len(sent) != 1 || len(f.questions) != 1 || second.For != 0 {
+	if sent := f.activations(); len(sent) != 1 || len(f.questions) != 1 || second.For != 0 || !out.Load() {
 		t.Errorf("sent %v after asking %+v", sent, f.questions)
 	}
 	// The next one can go once the first has its answer.
-	f.answer = nil
-	f.azure.Change(func() { f.azure.Intercept = nil })
 	if got, err := f.ActivateRole(t.Context(), "payments-prod", offered[1].Handle, 60, "x"); err != nil || got == nil || got.Outcome != azure.Active || second.For == 0 {
 		t.Errorf("got %+v, %v", got, err)
 	}
