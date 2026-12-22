@@ -1384,6 +1384,46 @@ dialog:has(.comparison) {
 .deleted button {
   flex: none;
 }
+.protection {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.protection li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.protection .icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--muted);
+}
+.protection [data-state="good"] .icon {
+  color: var(--text);
+}
+.protection [data-state="advice"] .icon {
+  color: var(--warning);
+}
+.protection div {
+  flex: 1;
+  min-width: 0;
+}
+.protection b,
+.protection span {
+  display: block;
+}
+.protection b {
+  font-weight: 500;
+}
+.protection span {
+  color: var(--muted);
+}
+.protection button {
+  margin-top: 8px; /* under its sentence, which keeps the whole width */
+}
 .found {
   max-height: 40vh; /* so that the buttons below stay in view */
   margin: 12px -15px 0; /* the names line up with the title */

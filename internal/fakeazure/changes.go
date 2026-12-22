@@ -228,6 +228,15 @@ func (a *Azure) readVault(w http.ResponseWriter, _ *http.Request, v *Vault) {
 	if v.Network != nil {
 		properties["networkAcls"] = v.Network
 	}
+	// Azure leaves out the days of vaults from before they could be chosen, and
+	// protection against purging unless it is on.
+	properties["enableSoftDelete"] = !v.Forgets
+	if v.Keeps > 0 {
+		properties["softDeleteRetentionInDays"] = v.Keeps
+	}
+	if v.Protected {
+		properties["enablePurgeProtection"] = true
+	}
 	reply(w, http.StatusOK, map[string]any{"id": v.ID(), "name": v.Name, "type": "Microsoft.KeyVault/vaults", "location": v.Location, "properties": properties})
 }
 

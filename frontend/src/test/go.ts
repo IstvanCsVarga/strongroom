@@ -3,7 +3,7 @@ import { vi, type Mock } from "vitest";
 import { Verdict, type Compared } from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/app/models";
 import type * as Real from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/app/service";
 import { Method } from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/auth/models";
-import { Kind, Reason } from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
+import { Kind, Reach, Reason, Setting } from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
 import type { Item, Look, Problem, State, Vault } from "../api"; // api itself needs this file
 
 type Service = {
@@ -160,6 +160,8 @@ const company: Service = {
   ExportCertificate: async (_, name, _version, withKey) => ({ file: name + (withKey ? ".pfx" : ".crt"), seconds: withKey ? 30 : 0 }),
   CopyPassword: async () => 30,
   OpenPortal: async () => {},
+  Protection: async () => ({ softDelete: Setting.On, days: 90, purgeProtection: true, roles: true, reach: Reach.Private, addresses: 0, subnets: 0, trusted: false }),
+  OpenAdvice: async () => {},
 };
 
 /** go records every call. Change one answer with go.Vaults.mockRejectedValue() and so on. */

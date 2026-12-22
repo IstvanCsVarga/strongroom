@@ -78,9 +78,6 @@ func Azure() *fakeazure.Azure {
 		}
 		return v
 	}
-	refuse := func(why string) func(*fakeazure.Vault) {
-		return func(v *fakeazure.Vault) { v.Refuse = why }
-	}
 
 	a := fakeazure.New(
 		vault("payments-prod", production, "rg-payments-prod", payments),
@@ -93,7 +90,7 @@ func Azure() *fakeazure.Azure {
 			v.Refuse, v.PublicAccess = fakeazure.Firewall, "Enabled"
 			v.Network = map[string]any{"bypass": "AzureServices", "defaultAction": "Deny", "ipRules": []any{map[string]any{"value": "198.51.100.0/24"}}, "virtualNetworkRules": []any{}}
 		}),
-		vault("core-network-prod", production, "rg-network", refuse(fakeazure.PrivateOnly)),
+		vault("core-network-prod", production, "rg-network", func(v *fakeazure.Vault) { v.Refuse, v.PublicAccess = fakeazure.PrivateOnly, "Disabled" }),
 		vault("billing-legacy", production, "rg-billing", func(v *fakeazure.Vault) { v.Refuse, v.RBAC = fakeazure.NoPolicy, &no }),
 		vault("reports-2019", production, "rg-billing", func(v *fakeazure.Vault) { v.Refuse, v.RBAC = fakeazure.Gone, nil }),
 		vault("payments-stg", staging, "rg-payments-stg", func(v *fakeazure.Vault) { drifted(v); v.ReadOnly, v.Fixed = true, true }),

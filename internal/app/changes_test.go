@@ -65,12 +65,13 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 	_, exportPrivate := f.ExportCertificate(ctx, vault, "a", "", true)
 	_, grant := f.GrantAccess(ctx, vault)
 	_, allow := f.AllowAddress(ctx, vault)
+	_, protection := f.Protection(ctx, vault)
 	return map[string]error{
 		"Items": items, "Versions": versions, "Reveal": reveal, "Copy": copied, "KeyDetails": key, "CertificateDetails": certificate,
 		"OpenPortal": f.OpenPortal(ctx, vault, azure.Secret, "a"), "OpenPortal of the vault": f.OpenPortal(ctx, vault, "", ""),
 		"SaveSecret": create, "SaveSecret with a version": set, "SaveProperties": update, "MakeCurrent": current, "ExportKey": exportKey,
 		"DeleteSecret": remove, "DeletedSecrets": removed, "ImportSecrets": many, "ExportSecrets": save, "RecoverSecret": recoverIt,
-		"ExportCertificate": exportCertificate, "ExportCertificate with its key": exportPrivate, "GrantAccess": grant, "AllowAddress": allow,
+		"ExportCertificate": exportCertificate, "ExportCertificate with its key": exportPrivate, "GrantAccess": grant, "AllowAddress": allow, "Protection": protection,
 		"CopySecrets": copyFrom, "CopySecrets to it": copyTo,
 		"Compare": compare, "Compare with it": compareWith, "CompareValues": values, "CompareValues with it": valuesWith,
 	}

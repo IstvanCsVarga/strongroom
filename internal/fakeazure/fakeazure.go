@@ -91,6 +91,7 @@ type Vault struct {
 	Deleted        []*Deleted // secrets that could be brought back
 	Forgets        bool       // what is deleted is gone for good, as in old vaults
 	Keeps          int        // for how many days what is deleted can come back, if not for 90
+	Protected      bool       // nobody can purge what is deleted, as with purge protection
 
 	changed time.Time // when its roles or its firewall changed
 }

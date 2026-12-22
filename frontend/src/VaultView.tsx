@@ -13,6 +13,7 @@ import { enter, shortcut, useKeys, useSearch, useWhen } from "./hooks";
 import * as Icon from "./icons";
 import { ImportDialog, some } from "./ImportDialog";
 import { id, kinds, plural, sorted, together, useItems, type Column, type Order } from "./items";
+import { ProtectionDialog } from "./ProtectionDialog";
 import { SecretDialog, type Writing } from "./SecretDialog";
 import { typed } from "./Sidebar";
 import { Table, type TableHandle } from "./Table";
@@ -72,6 +73,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const [restoring, setRestoring] = useState<Restoring | null>(null);
   const [news, setNews] = useState<{ text: string; bin?: boolean } | null>(null); // what has come of something that the user wanted
   const [looking, look] = useState(false); // at what was deleted
+  const [guarded, guard] = useState(false); // looking at how the vault is protected
   const [made, setMade] = useState(""); // the last version that the user has added
   const [kept, keep] = useState<string[]>([]); // what they have changed since the last search, which may not find it any more
   const search = useRef<HTMLInputElement>(null);
@@ -335,6 +337,11 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
             <Icon.Refresh />
           </button>
           {vault && (
+            <button className="quiet" aria-label={`How ${name} is protected`} title="How this vault is protected" onClick={() => guard(true)}>
+              <Icon.Shield />
+            </button>
+          )}
+          {vault && (
             <button className="quiet" aria-label="Open in the Azure portal" title="Open in the Azure portal" onClick={() => void service.OpenPortal(name, Kind.$zero, "").then(null, app.fail)}>
               <Icon.Outside />
             </button>
@@ -454,6 +461,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
         {/* Not a part of the details, which can go away while the user types. */}
         {active && choosing && <ColumnsDialog close={() => choose(false)} />}
         {active && looking && <DeletedDialog vault={name} back={back} close={() => look(false)} />}
+        {active && guarded && <ProtectionDialog vault={name} close={() => guard(false)} />}
         {active && writing && <SecretDialog vault={name} {...writing} saved={save} many={many} close={() => write(null)} />}
       </section>
       {/* Another tab can become the active one while Go creates secrets, when a vault opens late. These two are not in what is hidden then: they stay until Go has said what it has done. */}
