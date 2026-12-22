@@ -564,7 +564,10 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
   // A thing that the list has after the reading is not the one that was made if the vault had it before. The list
   // tells that when a try begins, if it is whole: one that is still on its way, or that could not be read, can only
   // tell that the vault has the thing. A whole one can be old, so it does not tell that the name was free.
-  const holds = ({ kind, name: called }: Doubt) => lists[kind].items.some((i) => i.name.toLowerCase() === called.toLowerCase()) || (lists[kind].whole ? false : undefined);
+  // The key and the secret that Azure keeps for a certificate are the certificate's, under its name, and the list
+  // shows neither. Such a key is not the key of that name that somebody has asked for.
+  const entry = ({ kind, name: called }: Pick<Item, "kind" | "name">) => lists[kind].items.find((i) => !i.managed && i.name.toLowerCase() === called.toLowerCase());
+  const holds = (of: Doubt) => !!entry(of) || (lists[of.kind].whole ? false : undefined);
   const doubt = (of: Doubt) => {
     doubting((old) => [...old, of]);
     tell([unsure(of)]);
@@ -573,7 +576,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
   useEffect(() => {
     const told = doubts.filter((d) => known(d.kind));
     if (!told.length) return;
-    const now = told.map((d) => ({ ...d, item: lists[d.kind].items.find((i) => i.name.toLowerCase() === d.name.toLowerCase()) }));
+    const now = told.map((d) => ({ ...d, item: entry(d) }));
     doubting((old) => old.filter((d) => !told.includes(d)));
     setCame(now);
     tell(now.map((c) => ({ kind: c.kind, name: c.name, text: outcome(c), wrong: !ours(c), absent: !c.item })));
@@ -582,10 +585,9 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
   // has made it. Once a whole list from a later reading has the thing, the line is not true any more. The vault says
   // then that it lists the thing, which is so whatever Azure lists of what it is still making. Nothing is opened for it.
   useEffect(() => {
-    const listed = ({ kind, name: called }: Line) => (known(kind) ? lists[kind].items.find((i) => i.name.toLowerCase() === called.toLowerCase()) : undefined);
     setLines((old) =>
       old.map((line) => {
-        const now = line.absent && listed(line);
+        const now = line.absent && known(line.kind) && entry(line);
         return now ? { kind: now.kind, name: now.name, text: `The vault lists ${called(now)} now.` } : line;
       }),
     );

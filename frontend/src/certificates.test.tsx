@@ -861,6 +861,85 @@ test("a key that may have been made does not keep a certificate of its name from
   expect([go.CreateKey.mock.calls.length, go.CreateCertificate.mock.calls.length]).toEqual([1, 1]);
 });
 
+/** whole has Azure make a certificate once as it does: with a key and a secret of its name, which are the certificate's. */
+const whole = () =>
+  go.CreateCertificate.mockImplementationOnce(async (vault, { name }) => {
+    const made = item(Kind.Certificate, name);
+    contents[vault] = [...contents[vault], made, item(Kind.Key, name, { managed: true }), item(Kind.Secret, name, { managed: true })];
+    return { outcome: Making.Made, item: made, message: `Azure has made the certificate ${name}.` };
+  });
+/** key opens the dialog for a new key and types its name. */
+const key = async (user: User, called: string) => {
+  await user.click(await more());
+  await user.click(entry("New key…"));
+  await user.type(field("Name"), called);
+};
+
+// Azure keeps a key and a secret for each certificate, under its name. They are the certificate's, and the list shows neither as a row.
+test("the key that Azure keeps for a certificate does not make the vault say that it lists a key of that name now", async () => {
+  const none = "The vault was read again, and it lists no key called shop.";
+  const user = await open("payments-prod");
+  await key(user, "shop");
+  go.CreateKey.mockRejectedValueOnce(trouble(Reason.Unsure)); // and Azure has not made it
+  await user.click(button("Create"));
+  await waitFor(() => expect(box().getByRole("alert").textContent).toMatch(/^The list has no such key/));
+  await user.click(button("Cancel"));
+  await closed();
+  expect(says()).toEqual([none]);
+  await begin(user, "shop");
+  whole();
+  await user.click(button("Create…"));
+  await closed();
+  // The keys have been read since: one that somebody else has made meanwhile is there.
+  contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Key, "other")];
+  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(rows()).toContain("other"));
+  expect(says()).toEqual(["Azure has made the certificate shop.", none]);
+  expect(rows().filter((called) => called === "shop")).toHaveLength(1); // the certificate
+});
+
+test("a key in doubt is not told as created for the key of a certificate that was made while the keys could not be read", async () => {
+  const user = await open("payments-prod");
+  await waitFor(() => expect(rows()).toContain("signing"));
+  const real = go.Items.getMockImplementation()!;
+  go.Items.mockImplementation(async (...args) => {
+    if (args[1] === Kind.Key) throw trouble(Reason.Throttled);
+    return real(...args);
+  });
+  await key(user, "shop");
+  go.CreateKey.mockRejectedValueOnce(trouble(Reason.Unsure)); // and Azure has not made it
+  await user.click(button("Create"));
+  await box().findAllByRole("alert"); // nobody knows, and the keys cannot be read
+  await user.click(button("Cancel"));
+  await closed();
+  await begin(user, "shop");
+  whole();
+  await user.click(button("Create…"));
+  await closed();
+  expect(says().slice(0, 2)).toEqual(["Azure has made the certificate shop.", "The key shop may have been created. Strongroom reads the vault again to see whether it is there."]); // and then that the keys are missing
+  go.Items.mockImplementation(real);
+  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(says()).toEqual(["Azure has made the certificate shop.", "The vault was read again, and it lists no key called shop."]));
+  expect(screen.queryByText(/The key shop was created/)).toBeNull();
+});
+
+test("a key is told as created under a name that only the key of a certificate had before", async () => {
+  contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Certificate, "web"), item(Kind.Key, "web", { managed: true }), item(Kind.Secret, "web", { managed: true })];
+  const user = await open("payments-prod");
+  await waitFor(() => expect(rows()).toContain("web"));
+  // Somebody deletes the certificate, and its key with it. The window has not read the vault since.
+  contents["payments-prod"] = contents["payments-prod"].filter((i) => i.name !== "web");
+  await key(user, "web");
+  go.CreateKey.mockImplementationOnce(async (vault, spec) => {
+    contents[vault] = [...contents[vault], item(Kind.Key, spec.name)];
+    throw trouble(Reason.Unsure);
+  });
+  await user.click(button("Create"));
+  await closed(); // the key is there, and the dialog has its name
+  expect(said("The key web was created.")).toBeTruthy();
+  expect(screen.getByRole("region", { name: "web" })).toBeTruthy();
+});
+
 // Each list is there when it is there, and what the vault has said of one kind is not over when the other one is told.
 test("the vault says what has come of a key and of a certificate that were both in doubt, whichever list is there first", async () => {
   const user = await open("payments-prod");
