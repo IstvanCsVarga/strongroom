@@ -700,7 +700,8 @@ func TestWritesAreRefused(t *testing.T) {
 	err6 := makeCurrent(t, client, "two", version)
 	_, err7 := client.CopySecret(t.Context(), "myvault", "a", "myvault", "b")
 	err8 := purge(t, client, Secret, "old")
-	for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8} {
+	err9 := client.DeleteListed(t.Context(), "myvault", "a")
+	for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8, err9} {
 		if p := Explain(err); p == nil || p.Reason != NoRole {
 			t.Errorf("%d: got %+v", i, p)
 		}
@@ -748,7 +749,8 @@ func TestWritesCheckNames(t *testing.T) {
 		_, err10 := client.CopySecret(t.Context(), "myvault", "a", tt[0], tt[1])
 		_, err11 := client.Purgeable(t.Context(), tt[0], Secret, tt[1])
 		err12 := client.Purge(t.Context(), tt[0], Secret, tt[1], DeletedItem{})
-		if err2 == nil || err3 == nil || err4 == nil || err5 == nil || err6 == nil || err7 == nil || err8 == nil || err9 == nil || err10 == nil || err11 == nil || err12 == nil {
+		err13 := client.DeleteListed(t.Context(), tt[0], tt[1])
+		if err2 == nil || err3 == nil || err4 == nil || err5 == nil || err6 == nil || err7 == nil || err8 == nil || err9 == nil || err10 == nil || err11 == nil || err12 == nil || err13 == nil {
 			t.Errorf("wrote %v", tt)
 		}
 	}
@@ -991,6 +993,7 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 		"MakeCurrent":   {func(c *Client, _ Vault) error { return makeCurrent(t, c, "two", version) }, true, false},
 		"CopySecret":    {func(c *Client, _ Vault) error { return item(c.CopySecret(t.Context(), "myvault", "a", "myvault", "b")) }, true, false},
 		"DeleteSecret":  {func(c *Client, _ Vault) error { return c.DeleteSecret(t.Context(), "myvault", "a", Deletable{1, 90}) }, true, false},
+		"DeleteListed":  {func(c *Client, _ Vault) error { return c.DeleteListed(t.Context(), "myvault", "a") }, true, false},
 		"RecoverSecret": {func(c *Client, _ Vault) error { return c.Recover(t.Context(), "myvault", Secret, "old") }, false, false},
 		"PurgeSecret":   {func(c *Client, _ Vault) error { return purge(t, c, Secret, "old") }, true, false},
 		"recover a key": {func(c *Client, _ Vault) error { return c.Recover(t.Context(), "myvault", Key, "old-key") }, false, false},
@@ -1098,19 +1101,25 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 
 // An answer to a change can begin and never end: its headers come, and something
 // on the way holds the rest. A copy and an import do not give up on a change,
-// so they would wait for good. So a change has an end of its own, which a slow
-// Azure does not reach. After it nobody knows whether Azure has made the
-// change, and it is not sent again.
+// and neither does whoever changes several secrets, so they would wait for
+// good. So a change has an end of its own, which a slow Azure does not reach.
+// After it nobody knows whether Azure has made the change, and it is not sent
+// again.
 func TestAChangeWhoseAnswerNeverEnds(t *testing.T) {
 	item := func(_ Item, err error) error { return err }
-	for name, change := range map[string]func(context.Context, *Client) error{
-		"CreateSecret": func(ctx context.Context, c *Client) error {
+	for name, tt := range map[string]struct {
+		change func(context.Context, *Client) error
+		left   int // how many secrets the vault has once Azure has made it
+	}{
+		"CreateSecret": {func(ctx context.Context, c *Client) error {
 			return item(c.CreateSecret(ctx, "myvault", "b", "hunter2", Properties{Enabled: true}))
-		},
-		"CopySecret": func(ctx context.Context, c *Client) error {
+		}, 2},
+		"CopySecret": {func(ctx context.Context, c *Client) error {
 			return item(c.CopySecret(ctx, "myvault", "a", "myvault", "b"))
-		},
+		}, 2},
+		"DeleteListed": {func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", "a") }, 0},
 	} {
+		change := tt.change
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				v := vault("myvault")
@@ -1137,7 +1146,7 @@ func TestAChangeWhoseAnswerNeverEnds(t *testing.T) {
 					<-ended
 				}
 				// Azure has made it all the same.
-				if len(az.wrote) != 1 || len(v.Secrets) != 2 {
+				if len(az.wrote) != 1 || len(v.Secrets) != tt.left {
 					t.Errorf("sent %v, and the vault has %d secrets", az.wrote, len(v.Secrets))
 				}
 			})
@@ -1147,26 +1156,29 @@ func TestAChangeWhoseAnswerNeverEnds(t *testing.T) {
 
 // A copy and an import also wait for what they read before they change
 // anything: the value that is to go to the other vault, and whether its name is
-// free there. Such an answer can stall like the one to a change, and nobody can
-// stop a copy before its next secret. So each of these reads has the same end.
-// Nothing was changed when it comes, so nobody has to wonder what Azure has
-// done: it did not answer.
+// free there. Whoever changes several secrets looks at each one first. Such an
+// answer can stall like the one to a change, and nobody can stop a copy before
+// its next secret. So each of these reads has the same end. Nothing was changed
+// when it comes, so nobody has to wonder what Azure has done: it did not
+// answer.
 func TestAReadForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 	item := func(_ Item, err error) error { return err }
 	copied := func(ctx context.Context, c *Client) error {
 		return item(c.CopySecret(ctx, "myvault", "a", "myvault", "b"))
 	}
 	versions := func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/secrets/b/versions") }
+	looks := func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/secrets/a/versions") }
 	for name, tt := range map[string]struct {
 		change func(context.Context, *Client) error
 		stuck  func(*http.Request) bool
-		read   bool // whether the other vault was asked for anything
+		read   bool // whether it is something else than the value that was not read
 	}{
 		"CopySecret, the value": {copied, func(r *http.Request) bool { return strings.Contains(r.URL.Path, "/secrets/a") }, false},
 		"CopySecret, the name":  {copied, versions, true},
 		"CreateSecret, the name": {func(ctx context.Context, c *Client) error {
 			return item(c.CreateSecret(ctx, "myvault", "b", "hunter2", Properties{Enabled: true}))
 		}, versions, true},
+		"DeleteListed, the versions": {func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", "a") }, looks, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

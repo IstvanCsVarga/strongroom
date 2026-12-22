@@ -30,14 +30,30 @@ func recovery(a *azsecrets.SecretAttributes) Recovery {
 	return Recovery{true, int(value(a.RecoverableDays))}
 }
 
+// Recovery is what a list says of a secret. Azure says it of no key and of no
+// certificate.
+func (i Item) Recovery() Recovery { return i.recovery }
+
 // Deletable is what would go with a secret, and how long it could come back.
 type Deletable struct {
 	Versions int
 	Days     int // 0 if Azure does not say
 }
 
+// NotChanged is the error for a secret that is there and stays as it is,
+// because of what it is. Nothing was sent for it. Managed says that it belongs
+// to a certificate.
+type NotChanged struct {
+	Err     error
+	Managed bool
+}
+
+func (e *NotChanged) Error() string { return e.Err.Error() }
+func (e *NotChanged) Unwrap() error { return e.Err }
+
 // Deletable has an error if the secret is not there, or if Strongroom does not
-// delete it: what belongs to a certificate, and what could not come back.
+// delete it: what belongs to a certificate, which is a NotChanged, and what
+// could not come back.
 func (c *Client) Deletable(ctx context.Context, vault, name string) (Deletable, error) {
 	versions, err := c.Versions(ctx, vault, Secret, name)
 	switch {
@@ -46,7 +62,7 @@ func (c *Client) Deletable(ctx context.Context, vault, name string) (Deletable, 
 	case len(versions) == 0:
 		return Deletable{}, gone(vault, name)
 	case versions[0].Managed:
-		return Deletable{}, fmt.Errorf("%s belongs to a certificate, and goes when that is deleted", name)
+		return Deletable{}, &NotChanged{fmt.Errorf("%s belongs to a certificate, and goes when that is deleted", name), true}
 	case !versions[0].recovery.Possible:
 		return Deletable{}, fmt.Errorf("%s does not keep what is deleted, so %s would be gone for good. Strongroom only deletes what can be brought back. Somebody who manages the vault can switch on soft delete", vault, name)
 	}
@@ -61,6 +77,29 @@ func (c *Client) DeleteSecret(ctx context.Context, vault, name string, seen Dele
 	} else if now != seen {
 		return fmt.Errorf("%s has changed meanwhile, so it was not deleted. Look at it once more", name)
 	}
+	if err := c.remove(ctx, vault, name); err != nil {
+		return err
+	}
+	c.Settled(ctx, vault, []string{name})
+	return nil
+}
+
+// DeleteListed deletes a secret with all its versions, if it can come back as
+// it is now. It is for several secrets that a list of the vault has just had.
+// Nobody can give up on one of them, so it has two minutes, as a secret that
+// is saved has. It does not wait until Azure has finished: Settled does that
+// for all of them at once.
+func (c *Client) DeleteListed(ctx context.Context, vault, name string) error {
+	ctx, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	if _, err := c.Deletable(ctx, vault, name); err != nil {
+		return late(ctx, err)
+	}
+	return c.remove(ctx, vault, name)
+}
+
+// remove sends a deletion, once.
+func (c *Client) remove(ctx context.Context, vault, name string) error {
 	v, err := c.open(vault)
 	if err != nil {
 		return err
@@ -70,15 +109,29 @@ func (c *Client) DeleteSecret(ctx context.Context, vault, name string, seen Dele
 	if err != nil {
 		return unsure(change, err)
 	}
-	if err := named(string(value(deleted.ID))); err != nil {
-		return err
+	return named(string(value(deleted.ID)))
+}
+
+// Settled waits until Azure has finished deleting these secrets, but not
+// forever, and for all of them no longer than for one. Until then its lists
+// show what was before, as if nothing had worked.
+func (c *Client) Settled(ctx context.Context, vault string, names []string) {
+	v, err := c.open(vault)
+	if err != nil || slices.ContainsFunc(names, func(name string) bool { return CheckItem(name, "") != nil }) {
+		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
 	settle(ctx, func() bool {
-		_, err := v.secrets.GetDeletedSecret(ctx, name, nil)
-		p := Explain(err)
-		return p == nil || p.Reason != NotFound
+		for len(names) > 0 {
+			_, err := v.secrets.GetDeletedSecret(ctx, names[0], nil)
+			if p := Explain(err); p != nil {
+				return p.Reason != NotFound // any other answer will stay the same
+			}
+			names = names[1:]
+		}
+		return true
 	})
-	return nil
 }
 
 // settle waits until Azure has finished what it has said yes to, but not

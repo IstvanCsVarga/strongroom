@@ -2,6 +2,7 @@ package azure
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -80,7 +81,7 @@ func TestDeleteOnlyWhatCanComeBack(t *testing.T) {
 		}
 		client, _ := connect(az)
 		_, look := client.Deletable(t.Context(), "myvault", "a")
-		for _, err := range []error{look, client.DeleteSecret(t.Context(), "myvault", "a", Deletable{1, 0})} {
+		for _, err := range []error{look, client.DeleteSecret(t.Context(), "myvault", "a", Deletable{1, 0}), client.DeleteListed(t.Context(), "myvault", "a")} {
 			if err == nil || !strings.Contains(err.Error(), "for good") {
 				t.Errorf("%s: got %v", name, err)
 			}
@@ -94,6 +95,32 @@ func TestDeleteOnlyWhatCanComeBack(t *testing.T) {
 	client, _ := connect(fakeazure.New(v))
 	if err := client.DeleteSecret(t.Context(), "myvault", "a", Deletable{1, 0}); err == nil || len(v.Secrets) != 1 {
 		t.Errorf("got %v, and the vault has %d secrets", err, len(v.Secrets))
+	}
+	if err := client.DeleteListed(t.Context(), "myvault", "a"); err == nil || len(v.Secrets) != 1 {
+		t.Errorf("one of several: got %v, and the vault has %d secrets", err, len(v.Secrets))
+	}
+}
+
+// A list of secrets says of each one whether Azure would keep it once it is
+// deleted, as the list of its versions does. Whoever deletes several of them
+// can tell before anybody is asked.
+func TestListedSecretsSayWhetherTheyComeBack(t *testing.T) {
+	for name, tt := range map[string]struct {
+		change func(*fakeazure.Vault)
+		want   Recovery
+	}{
+		"a vault as they are made": {func(*fakeazure.Vault) {}, Recovery{true, 90}},
+		"for a week":               {func(v *fakeazure.Vault) { v.Keeps = 7 }, Recovery{true, 7}},
+		"with purge protection":    {func(v *fakeazure.Vault) { v.Protected = true }, Recovery{true, 90}},
+		"an old vault":             {func(v *fakeazure.Vault) { v.Forgets = true }, Recovery{}},
+	} {
+		v := vault("myvault")
+		v.Secrets = []*fakeazure.Object{secret("a")}
+		tt.change(v)
+		client, _ := connect(fakeazure.New(v))
+		if got := all(t, client, "myvault", Secret); len(got) != 1 || got[0].Recovery() != tt.want {
+			t.Errorf("%s: got %+v, want %+v", name, got, tt.want)
+		}
 	}
 }
 
@@ -153,6 +180,14 @@ func TestDeleteLeavesOthersAlone(t *testing.T) {
 	if p := Explain(client.DeleteSecret(t.Context(), "myvault", "nothing", Deletable{1, 90})); p == nil || p.Reason != NotFound {
 		t.Errorf("got %+v", p)
 	}
+	// Whoever deletes several has to tell a certificate's from trouble.
+	var stays *NotChanged
+	if err := client.DeleteListed(t.Context(), "myvault", "web"); !errors.As(err, &stays) || !stays.Managed || !strings.Contains(err.Error(), "certificate") {
+		t.Errorf("a certificate's secret among several: got %v", err)
+	}
+	if p := Explain(client.DeleteListed(t.Context(), "myvault", "nothing")); p == nil || p.Reason != NotFound {
+		t.Errorf("among several: got %+v", p)
+	}
 	if c := changes(az); len(c) != 0 {
 		t.Errorf("sent %v", c)
 	}
@@ -207,6 +242,91 @@ func TestDeleteWaitsUntilItIsDone(t *testing.T) {
 		from = time.Now()
 		if err := client.DeleteSecret(t.Context(), "myvault", "c", Deletable{1, 90}); err != nil || time.Since(from) > 10*time.Second {
 			t.Errorf("got %v after %v", err, time.Since(from))
+		}
+	})
+}
+
+// Twenty secrets that each wait for Azure would take twenty times as long. So
+// one of several is sent without a wait, and whoever sends them waits once
+// for all: no longer than for one, and not for an answer that will stay the
+// same.
+func TestSeveralDeletionsAreWaitedForOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		v := vault("myvault")
+		for _, name := range []string{"a", "b", "c", "d", "e", "f", "g"} {
+			v.Secrets = append(v.Secrets, secret(name, &fakeazure.Version{Value: "old"}, &fakeazure.Version{Value: "new"}))
+		}
+		az := fakeazure.New(v)
+		az.Settling = 10 * time.Second
+		client, _ := connect(az)
+		time.Sleep(time.Minute) // since they were made
+		from := time.Now()
+		for _, name := range []string{"a", "b", "c"} {
+			if err := client.DeleteListed(t.Context(), "myvault", name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if time.Since(from) != 0 || len(v.Deleted) != 3 || len(v.Deleted[0].Versions) != 2 {
+			t.Errorf("after %v the vault keeps %d deleted secrets", time.Since(from), len(v.Deleted))
+		}
+		// Each one was looked at and sent once, and none was asked about since.
+		if got, want := az.Requests()[1:], []string{
+			"GET myvault /secrets/a/versions", "DELETE myvault /secrets/a",
+			"GET myvault /secrets/b/versions", "DELETE myvault /secrets/b",
+			"GET myvault /secrets/c/versions", "DELETE myvault /secrets/c",
+		}; !slices.Equal(got, want) {
+			t.Errorf("asked for %q", got)
+		}
+		client.Settled(t.Context(), "myvault", []string{"a", "b", "c"})
+		if took := time.Since(from); took < 10*time.Second || took > 12*time.Second {
+			t.Errorf("waited for %v", took)
+		}
+		if got := names(all(t, client, "myvault", Secret)); !slices.Equal(got, []string{"d", "e", "f", "g"}) {
+			t.Errorf("the vault has %v", got)
+		}
+
+		// Nobody waits forever, nor longer for several than for one.
+		az.Change(func() { az.Settling = time.Hour })
+		for _, name := range []string{"d", "e", "f"} {
+			if err := client.DeleteListed(t.Context(), "myvault", name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		from = time.Now()
+		client.Settled(t.Context(), "myvault", []string{"d", "e", "f"})
+		if took := time.Since(from); took < 30*time.Second || took > 2*time.Minute {
+			t.Errorf("waited for %v", took)
+		}
+		// An answer that will stay the same is asked for once, not for each.
+		asked := 0
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if !strings.HasPrefix(r.URL.Path, "/deletedsecrets") {
+				return false
+			}
+			asked++
+			w.WriteHeader(http.StatusForbidden)
+			return true
+		}
+		from = time.Now()
+		client.Settled(t.Context(), "myvault", []string{"d", "e", "f"})
+		if time.Since(from) > 10*time.Second || asked != 1 {
+			t.Errorf("waited for %v and asked %d times", time.Since(from), asked)
+		}
+		// Nor after the window is gone.
+		az.Intercept = nil
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		from = time.Now()
+		client.Settled(ctx, "myvault", []string{"d", "e", "f"})
+		if time.Since(from) > 6*time.Second {
+			t.Errorf("went on for %v after the window was gone", time.Since(from))
+		}
+		// Names that cannot be are asked about nowhere.
+		before := len(az.Requests())
+		client.Settled(t.Context(), "myvault", []string{"d", "../keys/signing"})
+		client.Settled(t.Context(), "evil.example/", []string{"d"})
+		if len(az.Requests()) != before {
+			t.Errorf("asked for %q", az.Requests()[before:])
 		}
 	})
 }
