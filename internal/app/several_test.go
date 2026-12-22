@@ -519,7 +519,8 @@ func TestSeveralSecretsThatChangeOnTheWay(t *testing.T) {
 // value would tell which of them is the current one, so nothing is sent for
 // that secret. That is no trouble with Azure, and nothing about it is unclear:
 // the window says which secret it is, and the others are switched. A deletion
-// takes all versions, whichever is the current one.
+// takes all versions, whichever is the current one, also if the look at the
+// secret finds the other of the two first, which is not as the list had it.
 func TestSwitchesGoOnWhenNobodyCanTellTheCurrentVersion(t *testing.T) {
 	names := []string{"api-key-00", "api-key-01", "api-key-02"}
 	for name, want := range map[string]Changed{
@@ -529,7 +530,7 @@ func TestSwitchesGoOnWhenNobodyCanTellTheCurrentVersion(t *testing.T) {
 		f := signedIn(t)
 		f.azure.Change(func() {
 			twins := f.vaults[0].Secrets[1].Versions
-			twins[0].Created = twins[1].Created
+			twins[0].Created, twins[0].Disabled = twins[1].Created, true
 		})
 		got, err := atOnce[name].do(f, t.Context(), names)
 		if err != nil || !reflect.DeepEqual(got, &want) || len(f.changes()) != len(want.Done) {
