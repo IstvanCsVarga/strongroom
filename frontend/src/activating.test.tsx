@@ -608,7 +608,8 @@ test.each([
   const waiting = screen.getByRole("heading", { name: "Waiting for Azure to let you in" }).parentElement!;
   expect(waiting.textContent).toBe(`Waiting for Azure to let you in${outcome.message} The vault opens here by itself.`);
   expect(go.Items.mock.calls.length).toBeGreaterThan(before); // it may work at once
-  expect(heard()).toMatch(/Waiting for Azure to let you in/);
+  // Who cannot see hears both: what Go says of the role, and that the window waits.
+  expect(panel().getByRole("status").textContent).toBe(`${outcome.message} Waiting for Azure to let you in`);
   for (let i = 0; i < 3; i++) {
     const tries = go.Items.mock.calls.length;
     await later(10_100);

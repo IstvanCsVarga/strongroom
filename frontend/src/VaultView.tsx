@@ -505,7 +505,12 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
           </label>
         </div>
         <div role="status" aria-atomic="false">
-          {shut && <p className="unseen">Waiting for Azure to let you in</p>}
+          {shut && (
+            <p className="unseen">
+              {each((wait) => wait.says).map((says) => `${says} `)}
+              Waiting for Azure to let you in
+            </p>
+          )}
           {opened && <p className="unseen">{opened.length < kinds.length ? `${listed(opened)} are` : `${name} is`} open now</p>}
           {saved && (
             <p key={saved.updated} className="unseen">
