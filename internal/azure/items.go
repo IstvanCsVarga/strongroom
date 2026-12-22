@@ -44,7 +44,8 @@ type Item struct {
 	Tags        map[string]string `json:"tags"`
 	Managed     bool              `json:"managed"` // a certificate's secret or key
 
-	recovery Recovery // only known of secrets
+	recovery  Recovery // only read of secrets and keys
+	purgeable bool     // whether somebody could purge it once it is deleted. Only read of keys
 }
 
 // List hands out a vault's items a page at a time. Key Vault returns only 25
@@ -170,7 +171,7 @@ func secretItem(p *azsecrets.SecretProperties) Item {
 	i.ContentType, i.Managed = value(p.ContentType), value(p.Managed)
 	if a := p.Attributes; a != nil {
 		i.Enabled, i.Created, i.Updated, i.Expires, i.NotBefore = value(a.Enabled), value(a.Created), value(a.Updated), utc(a.Expires), utc(a.NotBefore)
-		i.recovery = recovery(a)
+		i.recovery = recovery(a.RecoveryLevel, a.RecoverableDays)
 	}
 	return i
 }
@@ -180,6 +181,7 @@ func keyItem(p *azkeys.KeyProperties) Item {
 	i.Managed = value(p.Managed)
 	if a := p.Attributes; a != nil {
 		i.Enabled, i.Created, i.Updated, i.Expires, i.NotBefore = value(a.Enabled), value(a.Created), value(a.Updated), utc(a.Expires), utc(a.NotBefore)
+		i.recovery, i.purgeable = recovery(a.RecoveryLevel, a.RecoverableDays), !protected(a.RecoveryLevel)
 	}
 	return i
 }
