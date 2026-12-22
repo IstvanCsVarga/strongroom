@@ -613,6 +613,44 @@ func TestSeveralThatStop(t *testing.T) {
 	}
 }
 
+// Only Azure knows what a vault does not have, and it says so in the form of
+// its errors. A 404 from something on the way says nothing about a secret: if
+// that counted, every secret would be called missing, and the run would look
+// as if it had ended well. It is trouble with that secret instead. Nothing
+// was sent, so nobody has to wonder what was changed.
+func TestSeveralOnlyAzureSaysWhatIsMissing(t *testing.T) {
+	names := []string{"api-key-00", "api-key-01"}
+	for name, change := range atOnce {
+		for what, tt := range map[string]struct {
+			kind, body string
+			want       Changed
+		}{
+			"Azure":             {"application/json", `{"error":{"code":"SecretNotFound","message":"A secret with (name/id) api-key-00 was not found in this key vault."}}`, Changed{Missing: names[:1], Done: names[1:]}},
+			"somebody else":     {"text/plain", "no such page", Changed{Failed: "api-key-00", Rest: names[1:]}},
+			"in another form":   {"application/json", `{"code":"NotFound","message":"nothing here"}`, Changed{Failed: "api-key-00", Rest: names[1:]}},
+			"without any words": {"application/json", "", Changed{Failed: "api-key-00", Rest: names[1:]}},
+		} {
+			f := signedIn(t)
+			f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != "/secrets/api-key-00/versions" || r.Header.Get("Authorization") == "" {
+					return false
+				}
+				w.Header().Set("Content-Type", tt.kind)
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(tt.body))
+				return true
+			}
+			got, err := change.do(f, t.Context(), names)
+			if err != nil || got == nil || (got.Problem == nil) != (tt.want.Failed == "") || got.Problem != nil && (got.Problem.Reason != azure.Other || got.Problem.Message == "") {
+				t.Fatalf("%s, %s: got %+v, %v", name, what, got, err)
+			}
+			if tt.want.Problem = got.Problem; !reflect.DeepEqual(got, &tt.want) || len(f.changes()) != len(tt.want.Done) {
+				t.Errorf("%s, %s: got %+v, want %+v; sent %q", name, what, got, tt.want, f.changes())
+			}
+		}
+	}
+}
+
 // People can end it between two secrets. The one that is under way is finished
 // and not cut off, and the window hears which ones were not tried. Meanwhile it
 // can ask how far it has come.

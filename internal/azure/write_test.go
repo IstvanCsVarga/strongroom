@@ -121,6 +121,25 @@ func TestCreateSecretAfterNotFound(t *testing.T) {
 	if _, err := client.CreateSecret(t.Context(), "myvault", "a", "new", Properties{Enabled: true}); err != nil {
 		t.Error(err)
 	}
+
+	// Something on the way can say that as well, in words of its own. It does not
+	// know what the vault has, so the name may be taken, and nothing is written.
+	v := vault("myvault")
+	v.Secrets = []*fakeazure.Object{secret("a")}
+	az = fakeazure.New(v)
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Authorization") == "" || r.Method != http.MethodGet {
+			return false
+		}
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte("no such page"))
+		return true
+	}
+	client, _ = connect(az)
+	if _, err := client.CreateSecret(t.Context(), "myvault", "a", "new", Properties{Enabled: true}); err == nil || len(changes(az)) != 0 || len(v.Secrets[0].Versions) != 1 {
+		t.Errorf("a 404 that is not Azure's: got %v, sent %v", err, changes(az))
+	}
 }
 
 // Without an answer to whether the name is taken, nothing is written.

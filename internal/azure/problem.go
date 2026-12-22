@@ -113,6 +113,7 @@ func errorCode(err error) string {
 func explainResponse(refused *azcore.ResponseError) *Problem {
 	var body struct {
 		Error struct {
+			Code    string `json:"code"`
 			Message string `json:"message"`
 			Inner   struct {
 				Code string `json:"code"`
@@ -161,7 +162,9 @@ func explainResponse(refused *azcore.ResponseError) *Problem {
 		p.Reason = Disabled
 	case strings.HasPrefix(p.Message, "AKV10032"):
 		p.Reason = WrongTenant
-	case refused.StatusCode == http.StatusNotFound:
+	// Only Azure knows what is not there, and its errors have a code. A 404 of
+	// something on the way says nothing about a vault or what is in it.
+	case refused.StatusCode == http.StatusNotFound && body.Error.Code != "":
 		p.Reason = NotFound
 	case refused.StatusCode == http.StatusTooManyRequests:
 		p.Reason = Throttled
