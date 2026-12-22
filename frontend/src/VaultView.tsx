@@ -309,7 +309,6 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const asking = useRef<AbortController>(null);
   useEffect(() => () => asking.current?.abort(), []);
   const toFile = (names: string[]) => {
-    if (exporting) return;
     setExporting(true);
     setNews(null);
     const stop = (asking.current = new AbortController());
