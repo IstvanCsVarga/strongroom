@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { expect, test } from "vitest";
+import { expect, onTestFinished, test } from "vitest";
 import { Kind, Reason } from "./api";
 import { cancelled, contents, days, go, item, trouble } from "./test/go";
 import { later, open, start } from "./test/setup";
@@ -516,6 +516,28 @@ test("after no clear answer, asking for another key leaves the first one in doub
   await closed(); // the first one is there, and its name is in the field
   expect(said("The key tls-signing was created.")).toBeTruthy();
   expect(screen.getByRole("region", { name: "tls-signing" })).toBeTruthy();
+});
+
+// In a small window the dialog scrolls, and what it says is above its buttons. The alert about the list says why
+// "Create" does nothing, and has the only way to read the list again.
+test("after no clear answer, what the dialog says about the list comes into view as its first alert does", async () => {
+  const shown: string[] = [];
+  const none = Element.prototype.scrollIntoView;
+  onTestFinished(() => void (Element.prototype.scrollIntoView = none));
+  Element.prototype.scrollIntoView = function () {
+    if (this.closest("dialog")) shown.push(this.textContent);
+  };
+  const user = await open("payments-prod");
+  await begin(user);
+  const real = go.Items.getMockImplementation()!;
+  go.Items.mockImplementation(async (...args) => {
+    if (args[1] === Kind.Key) throw trouble(Reason.Unreachable);
+    return real(...args);
+  });
+  unsure(true);
+  await user.click(create());
+  await box().findByRole("button", { name: "Try again" });
+  expect(shown).toEqual([expect.stringMatching(/^It is not clear whether that worked/), expect.stringMatching(/^No answer from payments-prod/)]);
 });
 
 // Signing in again takes away what the dialog has said, and has the vault read once more.

@@ -141,7 +141,11 @@ export function KeyDialog({ vault, doubts, unread, came, doubt, made, refresh, c
             />
           </div>
         )}
-        {unread && <Trouble problem={unread} vault={vault} role={roleFor(Kind.Key)} retry={refresh} />}
+        {unread && (
+          <div ref={reveal}>
+            <Trouble problem={unread} vault={vault} role={roleFor(Kind.Key)} retry={refresh} />
+          </div>
+        )}
         <div className="buttons">
           <p role="status">{busy ? "Asking Azure…" : said}</p>
           <button type="button" onClick={cancel}>
