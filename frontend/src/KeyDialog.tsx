@@ -1,5 +1,5 @@
 import { useContext, useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { Kind, Reason, service, tried, until, type Item, type Problem } from "./api";
+import { Kind, problem, Reason, service, tried, until, type Item, type Problem } from "./api";
 import { AppContext } from "./context";
 import { Dialog } from "./Dialog";
 import { Field, Moment, reveal } from "./SecretDialog";
@@ -18,29 +18,37 @@ export const curves = ["P-256", "P-384", "P-521"];
 /**
  * Doubt is a key or a certificate that Azure may have made, by the name that was asked for. One from a file was
  * imported, if it is there. had tells whether the vault's list had one of that name when it was asked for, if there
- * was a whole list then: what the vault had before is not what was made.
+ * was a whole list then: what the vault had before is not what was made. That list can be hours old, so one without
+ * the name does not tell that the name was free. sent says that Go has sent the thing, which it does only under a
+ * name that it has found free a moment before: Go says itself then that there was no clear answer. Whoever gives up
+ * while Go is asked does not hear whether Go has sent anything, and what comes back without a word of Go's does not
+ * tell either.
  */
-export type Doubt = { kind: Kind; name: string; imported?: boolean; had?: boolean };
+export type Doubt = { kind: Kind; name: string; imported?: boolean; had?: boolean; sent?: boolean };
 
 /** Came is what a reading of the vault has said about one of them: the thing, if its list has one of that name. */
 export type Came = Doubt & { item?: Item };
 
 /**
- * outcome says that in a sentence. Azure takes a while to make a certificate, and lists it when it is done. A thing
- * that the list has is the one that was made if the list before did not have it. One that the vault had before is
- * told as that, and without a list from before nobody can tell.
+ * ours tells whether what a reading has said is that the thing was made: the list has it, the list before did not,
+ * and Go has sent it under a name that it had found free. No clock is asked: when the thing was made is Azure's
+ * time against this computer's, and a thing that is newer than the try is still somebody else's if nothing was sent.
  */
-export const outcome = ({ kind, name, imported, had, item }: Came) =>
-  !item
-    ? `The vault was read again, and it lists no ${kind} called ${name}.${kind === Kind.Certificate && !imported ? " Azure may still be making it: look again in a while." : ""}`
-    : had === false
-      ? `The ${kind} ${item.name} was ${imported ? "imported" : "created"}.`
-      : had
-        ? `The vault was read again. It has a ${kind} called ${item.name}, and it had one of that name before.`
-        : `The vault was read again. It has a ${kind} called ${item.name}. Strongroom cannot tell whether that is the one that was asked for, because it had no list of the vault's ${kind}s before.`;
+export const ours = (c: Came) => !!c.item && c.had === false && !!c.sent;
 
-/** ours tells whether what a reading has said is that the thing was made: the list has it, and the list before did not. */
-export const ours = (c: Came) => !!c.item && c.had === false;
+/**
+ * outcome says that in a sentence. Azure takes a while to make a certificate, and lists it when it is done. One that
+ * the vault had before is told as that. Without a list from before nobody can tell, and neither where the list did
+ * not have the thing and the window has not heard that Go has sent it: somebody else may have made it since.
+ */
+export const outcome = (c: Came) => {
+  const { kind, name, imported, had, item } = c;
+  if (!item) return `The vault was read again, and it lists no ${kind} called ${name}.${kind === Kind.Certificate && !imported ? " Azure may still be making it: look again in a while." : ""}`;
+  if (ours(c)) return `The ${kind} ${item.name} was ${imported ? "imported" : "created"}.`;
+  const has = `The vault was read again. It has a ${kind} called ${item.name}`;
+  if (had) return `${has}, and it had one of that name before.`;
+  return `${has}. Strongroom cannot tell whether that is the one that was asked for, because ${had === false ? "somebody else may have made it since the vault was read before" : `it had no list of the vault's ${kind}s before`}.`;
+};
 
 /** Doubts is what a dialog that makes something hears from its vault about what Azure may have made, and what it tells the vault. */
 export type Doubts = {
@@ -67,7 +75,8 @@ export type Doubts = {
  * the thing is not asked for again, by this dialog or by the next one: to Azure a name is the same key, or the same
  * certificate, in any capitals, whatever else is chosen for it. If the list has no such thing then, it can be asked
  * for: Go looks once more before it makes one. A thing that the list has then was made if the list did not have it
- * when the try began. One that the vault had before, or may have had, is no reason to close the dialog.
+ * when the try began, and if Go has sent it. One that the vault had before, or may have had, or that somebody else
+ * may have made, is no reason to close the dialog.
  *
  * trouble says whether the dialog shows what went wrong with its last try, and settle takes that away.
  */
@@ -107,12 +116,12 @@ export function useDoubt(of: Doubt, { doubts, unread, came, doubt, has, made, cl
       say("");
       before.current = has(of);
     },
-    /** unanswered is for a try that got no clear answer. */
-    unanswered: () => {
+    /** unanswered is for a try that got no clear answer, with what was thrown: Go's own words that it has sent the thing, or nothing of Go's. */
+    unanswered: (e: unknown) => {
       setAsked({ name: of.name });
-      doubt({ ...of, had: before.current });
+      doubt({ ...of, had: before.current, sent: problem(e).reason === Reason.Unsure });
     },
-    /** left is for a try that somebody gives up on while Go is asked. It may be too late, and Azure may be at it. */
+    /** left is for a try that somebody gives up on while Go is asked. It may be too late, and Azure may be at it. The window does not hear which. */
     left: () => doubt({ ...of, had: before.current }),
   };
 }
@@ -167,7 +176,7 @@ export function KeyDialog(props: Props) {
         setBusy(false);
         const why = tried(e);
         setTrouble(why);
-        if (why.reason === Reason.Unsure) doubtful.unanswered();
+        if (why.reason === Reason.Unsure) doubtful.unanswered(e);
       },
     );
   };

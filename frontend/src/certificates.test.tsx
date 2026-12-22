@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { Kind, Making, Reason, type CertificateFile } from "./api";
-import { ada, cancelled, contents, go, item, next, trouble } from "./test/go";
+import { ada, cancelled, contents, days, go, item, next, trouble } from "./test/go";
 import { later, open, start } from "./test/setup";
 
 type User = ReturnType<typeof start>;
@@ -132,6 +132,8 @@ const file = () => within(box().getByRole("group", { name: "File" })).getAllByRo
 
 const mayBe = "The certificate tls may have been created. Strongroom reads the vault again to see whether it is there.";
 const notListed = "The vault was read again, and it lists no certificate called tls. Azure may still be making it: look again in a while.";
+/** theirs is what the vault says of a certificate that its list has got since, where the window has not heard whether Go has sent anything. */
+const theirs = (called = "tls") => `The vault was read again. It has a certificate called ${called}. Strongroom cannot tell whether that is the one that was asked for, because somebody else may have made it since the vault was read before.`;
 
 /** says is what the vault in view says in its lines, one after the other. */
 const says = () => [...document.querySelectorAll("[role=tabpanel]:not([hidden]) [role=status] .partly")].map((p) => p.textContent);
@@ -788,10 +790,12 @@ test("giving up while Go looks and asks has the vault read again, and that vault
   expect(screen.queryByText("Azure has made the certificate tls.")).toBeNull(); // nobody has waited for these words
   expect(web.queryByText(/tls/)).toBeNull();
   expect(web.queryByRole("row", { selected: true })).toBeNull();
-  // The vault that was asked says it, where it is, and its tab says that there is something.
+  // The vault that was asked says it, where it is, and its tab says that there is something. The window has not
+  // heard whether Go had sent anything when the user gave up, so it does not say whose certificate that is.
   await user.click(screen.getByRole("tab", { name: "payments-prod, not looked at yet" }));
-  const told = screen.getByText("The certificate tls was created.").closest("p")!;
-  expect([told.className, !!told.closest("[role=status]"), !!told.closest("[role=tabpanel]")!.getAttribute("aria-label")]).toEqual(["partly done", true, true]);
+  const told = screen.getByText(theirs()).closest("p")!;
+  expect([told.className, !!told.closest("[role=status]"), !!told.closest("[role=tabpanel]")!.getAttribute("aria-label")]).toEqual(["partly", true, true]);
+  expect(screen.queryByText(/was created/)).toBeNull();
   expect(told.closest("[role=tabpanel]")!.getAttribute("aria-label")).toBe("payments-prod");
   expect(rows()).toContain("tls");
   expect(screen.queryByRole("row", { selected: true })).toBeNull(); // whoever has closed the dialog is at something else by now
@@ -1773,10 +1777,12 @@ test("giving up while Go asks about an import has the vault read again, and that
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(web.queryByText(/tls/)).toBeNull();
   expect(web.queryByRole("row", { selected: true })).toBeNull();
-  // The vault that was asked says it, where it is, and its tab says that there is something.
+  // The vault that was asked says it, where it is, and its tab says that there is something. The window has not
+  // heard whether Go had sent anything when the user gave up, so it does not say whose certificate that is.
   await user.click(screen.getByRole("tab", { name: "payments-prod, not looked at yet" }));
-  const told = screen.getByText("The certificate tls was imported.").closest("p")!;
-  expect([told.className, !!told.closest("[role=status]"), told.closest("[role=tabpanel]")!.getAttribute("aria-label")]).toEqual(["partly done", true, "payments-prod"]);
+  const told = screen.getByText(theirs()).closest("p")!;
+  expect([told.className, !!told.closest("[role=status]"), told.closest("[role=tabpanel]")!.getAttribute("aria-label")]).toEqual(["partly", true, "payments-prod"]);
+  expect(screen.queryByText(/was imported/)).toBeNull();
   expect(rows()).toContain("tls");
   expect(screen.queryByRole("row", { selected: true })).toBeNull(); // whoever has closed the dialog is at something else by now
   expect(go.ImportCertificate).toHaveBeenCalledOnce();
@@ -1801,6 +1807,34 @@ test("giving up on an import whose certificate the list does not have then says 
   await user.click(button("Choose a file…"));
   await box().findByLabelText("Name");
   expect([field("Name").value, field("Password").value]).toEqual(["", ""]);
+});
+
+// The list in the window can be hours old, and Go looks whether the name is free only after its question. Whoever
+// gives up while that is open has sent nothing, and the window does not hear whether Go has.
+test("giving up under a name that the list did not have does not say that a certificate was imported which the vault has by then, and the dialog that has its name stays", async () => {
+  go.ImportCertificate.mockImplementationOnce(never); // Go's question is open
+  const user = await open("payments-prod", "db-password");
+  await waitFor(() => expect(rows()).toContain("pay"));
+  contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Certificate, "shop", { created: days(-0.125) })]; // somebody else has made it three hours ago
+  await bring(user, "shop", secret);
+  await user.click(button("Import…"));
+  const arrive = slowly();
+  await user.click(button("Cancel"));
+  await closed();
+  // A dialog that is opened under that name before the list is there keeps its file and its password, and opens nothing.
+  await bring(user, "shop", secret);
+  await arrive();
+  await waitFor(() => expect(line()).toBe(theirs("shop")));
+  expect([field("Name").value, field("Password").value, off("Import…")]).toEqual(["shop", secret, false]);
+  expect(file()[0]).toBe("tls.pfx");
+  await user.click(button("Cancel"));
+  await closed();
+  expect(says()).toEqual([theirs("shop")]);
+  expect(screen.getByText(theirs("shop")).closest("p")!.className).toBe("partly");
+  expect(screen.queryByText(/was imported/)).toBeNull();
+  expect(rows()).toContain("shop");
+  expect(screen.getByRole("row", { selected: true }).textContent).toContain("db-password");
+  expect(go.ImportCertificate).toHaveBeenCalledOnce();
 });
 
 // Go looks whether the name is free before it sends anything, and whoever gives up meanwhile may have been in time. What the vault had all along is not what was asked for.
@@ -1915,7 +1949,7 @@ test("what the vault lists only after a try has begun is not what it had before"
   await waitFor(() => expect(rows()).toContain("tls"));
   await user.click(button("Cancel"));
   await closed();
-  await waitFor(() => expect(says()).toEqual(["The certificate tls was created."]));
+  await waitFor(() => expect(says()).toEqual([theirs()])); // and not that the vault had one of that name before
 });
 
 // The list that is there stays while the vault is read again, and it still tells what the vault had.
@@ -1939,13 +1973,11 @@ test("a certificate that is asked for while the vault is read again is told as m
 // Azure may be at it whether the vault's tab is open or not. A tab that is opened again is a vault that knows nothing of before.
 test("a certificate stays in doubt when its vault's tab is closed, and the vault says what has come of it when it is open again", async () => {
   const user = await open("payments-prod");
-  go.ImportCertificate.mockImplementationOnce(async (vault, name) => {
-    contents[vault] = [...contents[vault], item(Kind.Certificate, name)]; // Azure has it, and nobody hears so
-    return never();
-  });
+  uncertain(true); // Azure has it, and nobody hears so
   await bring(user, "tls", secret);
-  await user.click(button("Import…"));
   const arrive = slowly();
+  await user.click(button("Import…"));
+  await box().findByRole("alert");
   await user.click(button("Cancel"));
   await closed();
   const maybe = "The certificate tls may have been imported. Strongroom reads the vault again to see whether it is there.";

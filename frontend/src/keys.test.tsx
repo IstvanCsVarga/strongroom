@@ -345,6 +345,52 @@ test("giving up under a name that the vault had before does not say that a key w
   expect(go.CreateKey).toHaveBeenCalledOnce();
 });
 
+const theirs = (called: string) => `The vault was read again. It has a key called ${called}. Strongroom cannot tell whether that is the one that was asked for, because somebody else may have made it since the vault was read before.`;
+
+// The list in the window can be hours old, and Go looks whether the name is free only after its question. Whoever
+// gives up while that is open has sent nothing, and the window does not hear whether Go has.
+test("giving up under a name that the list did not have does not say that a key was created which the vault has by then, and opens nothing", async () => {
+  go.CreateKey.mockImplementationOnce(never); // Go's question is open
+  const user = await open("payments-prod", "db-password");
+  await row("signing");
+  contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Key, "shop", { created: days(-0.125) })]; // somebody else has made it three hours ago
+  await begin(user, "shop");
+  await user.click(create());
+  const arrive = slowly();
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  await closed();
+  // A dialog that has the name stays open, and says what the vault has.
+  await begin(user, "shop");
+  await arrive();
+  await waitFor(() => expect(box().getByRole("status").textContent).toBe(theirs("shop")));
+  expect([name().value, create().getAttribute("aria-disabled")]).toEqual(["shop", "false"]);
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  await closed();
+  const line = screen.getByText(theirs("shop")).closest("p")!;
+  expect([line.className, !!line.closest("[role=status]")]).toEqual(["partly", true]);
+  expect(screen.queryByText(/was created/)).toBeNull();
+  expect(rows()).toContain("shop");
+  expect(screen.getByRole("row", { selected: true }).textContent).toContain("db-password");
+  expect(go.CreateKey).toHaveBeenCalledOnce();
+});
+
+// Go sends a key only under a name that it has found free a moment before, and says itself that there was no clear
+// answer. What comes back without a word of Go's does not tell that Go has looked, or sent anything.
+test("what goes wrong without a word of Go's does not say that a key was created which the vault has by then", async () => {
+  const user = await open("payments-prod", "db-password");
+  await row("signing");
+  await begin(user);
+  go.CreateKey.mockImplementationOnce(async (vault, spec) => {
+    contents[vault] = [...contents[vault], item(Kind.Key, spec.name)];
+    throw new Error("runtime error: index out of range");
+  });
+  await user.click(create());
+  await waitFor(() => expect(box().getByRole("status").textContent).toBe(theirs("tls-signing")));
+  expect(box().queryByRole("alert")).toBeNull(); // which has said that nobody knows
+  expect(screen.queryByText(/was created/)).toBeNull();
+  expect(screen.getByRole("row", { selected: true }).textContent).toContain("db-password");
+});
+
 test("a key that was not made says why, in Go's words", async () => {
   const user = await open("payments-prod");
   await begin(user);

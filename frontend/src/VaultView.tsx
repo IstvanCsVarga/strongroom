@@ -547,7 +547,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
     if (!secret || item) return;
     present(secret.name);
   };
-  const forged = (made: Item, says = outcome({ kind: made.kind, name: made.name, had: false, item: made })) => {
+  const forged = (made: Item, says = outcome({ kind: made.kind, name: made.name, had: false, sent: true, item: made })) => {
     changed(made);
     present(made.name, made.kind);
     setNews({ text: says });
@@ -561,9 +561,9 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
   // vault has said of the one stays when it says what has come of the other. Azure may be at it whether this tab is
   // open or not, so the workspace keeps what is in doubt: a tab that is opened again waits for its list as well.
   const [came, setCame] = useState<Came[]>([]); // what the last such reading has said about each
-  // A thing that the list has after the reading is the one that was made if the vault did not have it before. The
-  // list tells that when a try begins, if it is whole: one that is still on its way, or that could not be read, can
-  // only tell that the vault has the thing.
+  // A thing that the list has after the reading is not the one that was made if the vault had it before. The list
+  // tells that when a try begins, if it is whole: one that is still on its way, or that could not be read, can only
+  // tell that the vault has the thing. A whole one can be old, so it does not tell that the name was free.
   const holds = ({ kind, name: called }: Doubt) => lists[kind].items.some((i) => i.name.toLowerCase() === called.toLowerCase()) || (lists[kind].whole ? false : undefined);
   const doubt = (of: Doubt) => {
     doubting((old) => [...old, of]);

@@ -87,7 +87,7 @@ export function CertificateDialog(props: Props) {
         // A name that is taken is about the name. What Go says about a host name begins with that name, in quotes.
         const at = [Reason.Exists, Reason.Deleted].includes(why.reason) ? "name" : why.reason === Reason.Other && hosts.some((host) => why.message.startsWith(`${JSON.stringify(host)} `)) ? "names" : undefined;
         setTrouble({ problem: why, at });
-        if (why.reason === Reason.Unsure) doubtful.unanswered();
+        if (why.reason === Reason.Unsure) doubtful.unanswered(e);
       },
     );
   };
