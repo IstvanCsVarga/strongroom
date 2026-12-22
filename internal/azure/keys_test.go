@@ -61,9 +61,12 @@ var removals = []removal{
 	}, "/certificates/a/", `{"id":"https://myvault.vault.azure.net/certificates/a/11111111111111111111111111111111","attributes":{%s}}`},
 }
 
+// only is the ID of the one version of the key that stock gives a vault.
+const only = "cccccccccccccccccccccccccccccccc"
+
 // stock gives a vault what keyChanges are about.
 func stock(v *fakeazure.Vault) *fakeazure.Vault {
-	v.Keys = append(v.Keys, key("k"))
+	v.Keys = append(v.Keys, key("k", &fakeazure.Version{ID: only}))
 	v.AddCertificate("cert", "cert.example", t0, t0.AddDate(1, 0, 0))
 	return v
 }
@@ -85,7 +88,7 @@ var keyChanges = map[string]struct {
 		return err
 	}, "keys/create/action"},
 	"NewKeyVersion": {func(ctx context.Context, c *Client) error {
-		_, err := c.NewKeyVersion(ctx, "myvault", "k", Renewable{Like: KeySpec{Name: "k", Kind: "EC", Curve: "P-256"}, Operations: []string{"sign", "verify"}})
+		_, err := c.NewKeyVersion(ctx, "myvault", "k", Renewable{Like: KeySpec{Name: "k", Kind: "EC", Curve: "P-256"}, Operations: []string{"sign", "verify"}, version: only})
 		return err
 	}, "keys/create/action"},
 }
@@ -620,7 +623,7 @@ func TestNewKeyVersionLeavesOthersAlone(t *testing.T) {
 	v := stocked()
 	az := fakeazure.New(v)
 	client, _ := connect(az)
-	like := Renewable{Like: KeySpec{Name: "k", Kind: "EC", Curve: "P-256"}, Operations: []string{"sign", "verify"}}
+	like := Renewable{Like: KeySpec{Name: "k", Kind: "EC", Curve: "P-256"}, Operations: []string{"sign", "verify"}, version: only}
 	if seen, err := client.Renewable(t.Context(), "myvault", "k"); err != nil || !reflect.DeepEqual(seen, like) {
 		t.Fatalf("got %+v, %v", seen, err)
 	}
@@ -629,7 +632,7 @@ func TestNewKeyVersionLeavesOthersAlone(t *testing.T) {
 		_, err := client.NewKeyVersion(t.Context(), "myvault", name, seen)
 		return []error{look, err}
 	}
-	for _, err := range both("cert", Renewable{Like: KeySpec{Name: "cert", Kind: "EC", Curve: "P-256"}, Operations: like.Operations}) {
+	for _, err := range both("cert", Renewable{Like: KeySpec{Name: "cert", Kind: "EC", Curve: "P-256"}, Operations: like.Operations, version: only}) {
 		if err == nil || !strings.Contains(err.Error(), "belongs to a certificate") {
 			t.Errorf("the key of a certificate: got %v", err)
 		}
@@ -640,7 +643,7 @@ func TestNewKeyVersionLeavesOthersAlone(t *testing.T) {
 		}
 	}
 	for _, seen := range []KeySpec{{Name: "k", Kind: "RSA", Size: 2048}, {Name: "k", Kind: "EC", Curve: "P-384"}, {Name: "k", Kind: "EC", Curve: "P-256", Size: 2048}} {
-		if _, err := client.NewKeyVersion(t.Context(), "myvault", "k", Renewable{Like: seen, Operations: like.Operations}); err == nil || !strings.Contains(err.Error(), "changed") {
+		if _, err := client.NewKeyVersion(t.Context(), "myvault", "k", Renewable{Like: seen, Operations: like.Operations, version: only}); err == nil || !strings.Contains(err.Error(), "changed") {
 			t.Errorf("%+v: got %v", seen, err)
 		}
 	}
@@ -669,7 +672,7 @@ func TestNewKeyVersionLeavesOthersAlone(t *testing.T) {
 	// Nor to a key whose new version would not be like the current one. A new
 	// version is switched on and valid at once, it stays in the vault, and Azure
 	// may give it all operations if it is asked for none.
-	const current = `{"key":{"kid":"https://myvault.vault.azure.net/keys/k/11111111111111111111111111111111","kty":"EC","crv":"P-256","key_ops":[%s],"x":"AQ","y":"Ag"},"attributes":{%s}%s}`
+	const current = `{"key":{"kid":"https://myvault.vault.azure.net/keys/k/` + only + `","kty":"EC","crv":"P-256","key_ops":[%s],"x":"AQ","y":"Ag"},"attributes":{%s}%s}`
 	answers := func(ops, attributes, more string) {
 		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
 			if r.Header.Get("Authorization") == "" || r.URL.Path != "/keys/k/" {
@@ -698,6 +701,59 @@ func TestNewKeyVersionLeavesOthersAlone(t *testing.T) {
 		}
 	}
 	if c := changes(az); len(c) != 0 || len(v.Keys[0].Versions) != 1 {
+		t.Errorf("sent %v", c)
+	}
+}
+
+// The user has said yes to a new version of the key as it was. A key that has
+// another current version by then, or whose current version has changed, is
+// another key than the question was about, also if it is of the same kind.
+func TestNewKeyVersionOnlyOfTheKeyTheUserSaw(t *testing.T) {
+	for name, change := range map[string]func(*fakeazure.Object){
+		"another version of the same kind": func(o *fakeazure.Object) {
+			o.Versions = append(o.Versions, &fakeazure.Version{ID: fakeazure.VersionID(), Key: fakeazure.NewKey()})
+		},
+		"the same version, changed since": func(o *fakeazure.Object) { o.Versions[0].Updated = t0 },
+		"other operations":                func(o *fakeazure.Object) { o.Versions[0].Operations = []string{"sign"} },
+	} {
+		v := stocked()
+		az := fakeazure.New(v)
+		client, _ := connect(az)
+		seen, err := client.Renewable(t.Context(), "myvault", "k")
+		if err != nil {
+			t.Fatal(err)
+		}
+		az.Change(func() { change(v.Keys[0]) })
+		if _, err := client.NewKeyVersion(t.Context(), "myvault", "k", seen); err == nil || !strings.Contains(err.Error(), "k has changed meanwhile, so it got no new version") {
+			t.Errorf("%s: got %v", name, err)
+		}
+		if c := changes(az); len(c) != 0 {
+			t.Errorf("%s: sent %v", name, c)
+		}
+	}
+
+	// An answer that does not say which version it is about cannot be compared.
+	az := fakeazure.New(stocked())
+	client, _ := connect(az)
+	seen, err := client.Renewable(t.Context(), "myvault", "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Authorization") == "" || r.URL.Path != "/keys/k/" {
+			return false
+		}
+		_, _ = w.Write([]byte(`{"key":{"kty":"EC","crv":"P-256","key_ops":["sign","verify"],"x":"AQ","y":"Ag"},"attributes":{"enabled":true}}`))
+		return true
+	}
+	_, look := client.Renewable(t.Context(), "myvault", "k")
+	_, send := client.NewKeyVersion(t.Context(), "myvault", "k", seen)
+	for _, err := range []error{look, send} {
+		if p := Explain(err); p == nil || p.Reason != Intercepted || !strings.Contains(p.Message, "not a key as Azure sends it") {
+			t.Errorf("a key without the ID of a version: got %+v", p)
+		}
+	}
+	if c := changes(az); len(c) != 0 {
 		t.Errorf("sent %v", c)
 	}
 }

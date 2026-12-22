@@ -291,19 +291,27 @@ func TestNewKeyVersion(t *testing.T) {
 	if len(f.questions) != 0 || len(f.changes()) != sent {
 		t.Errorf("asked %+v and sent %v", f.questions, f.changes()[sent:])
 	}
-	// Meanwhile, somebody makes a version of another kind.
-	f.answer = func(Question) bool {
-		f.azure.Change(func() {
-			o := f.vaults[0].Keys[0]
-			o.Versions = append(o.Versions, &fakeazure.Version{ID: fakeazure.VersionID(), Modulus: bytes.Repeat([]byte{0xff}, 256)})
-		})
-		return true
-	}
-	if i, err := f.NewKeyVersion(ctx, vault, "signing"); i != nil || err == nil || !strings.Contains(err.Error(), "changed") {
-		t.Errorf("got %+v, %v", i, err)
-	}
-	if len(f.questions) != 1 || len(f.changes()) != sent {
-		t.Errorf("asked %+v and sent %v", f.questions, f.changes()[sent:])
+	// Meanwhile, somebody makes a version, of the same kind or of another. The
+	// yes was for a version like the one that was the current one then.
+	for name, theirs := range map[string]*fakeazure.Version{
+		"of the same kind": {ID: fakeazure.VersionID(), Key: fakeazure.NewKey(), Operations: []string{"verify"}, Created: made.Created, Updated: made.Updated},
+		"of another kind":  {ID: fakeazure.VersionID(), Modulus: bytes.Repeat([]byte{0xff}, 256)},
+	} {
+		f.questions = nil
+		f.answer = func(Question) bool {
+			f.azure.Change(func() {
+				o := f.vaults[0].Keys[0]
+				o.Versions = append(o.Versions[:2:2], theirs)
+			})
+			return true
+		}
+		if i, err := f.NewKeyVersion(ctx, vault, "signing"); i != nil || err == nil || !strings.Contains(err.Error(), "signing has changed meanwhile, so it got no new version") {
+			t.Errorf("a version %s: got %+v, %v", name, i, err)
+		}
+		if len(f.questions) != 1 || len(f.changes()) != sent {
+			t.Errorf("a version %s: asked %+v and sent %v", name, f.questions, f.changes()[sent:])
+		}
+		f.azure.Change(func() { f.vaults[0].Keys[0].Versions = f.vaults[0].Keys[0].Versions[:2] })
 	}
 	f.answer = nil
 	f.azure.Change(func() { f.vaults[0].ReadOnly = true })

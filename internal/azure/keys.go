@@ -105,6 +105,8 @@ func parameters(spec KeySpec, operations []string, tags map[string]*string) azke
 type Renewable struct {
 	Like       KeySpec  // what a new version would be: of this kind and size or curve, without a date
 	Operations []string // what the current version can be used for, as a new one could
+	version    string   // which version that is
+	updated    time.Time
 }
 
 // Renewable says what a new version of a key would be like: of the kind and
@@ -145,12 +147,17 @@ func (c *Client) current(ctx context.Context, vault, name string) (Renewable, ma
 	for _, op := range k.KeyOps {
 		now.Operations = append(now.Operations, string(value(op)))
 	}
+	now.version, now.updated = newItem(Key, (*string)(k.KID), nil).Version, value(a.Updated)
 	unlike := ""
 	switch {
 	case value(got.Managed):
 		return Renewable{}, nil, fmt.Errorf("%s belongs to a certificate, and Azure makes its versions", name)
 	case CheckKey(now.Like) != nil:
 		return Renewable{}, nil, fmt.Errorf("%s is a key of a kind that Strongroom does not make, such as one in an HSM, so it gets no new version here", name)
+	// Azure says which version it is. Without that, nobody could tell later
+	// whether the key is still the one that the user was asked about.
+	case now.version == "":
+		return Renewable{}, nil, &finding{Intercepted, "what came back for " + name + " is not a key as Azure sends it"}
 	case !value(a.Enabled):
 		unlike = "is switched off"
 	case a.NotBefore != nil && a.NotBefore.After(time.Now()):
@@ -173,14 +180,16 @@ func (c *Client) current(ctx context.Context, vault, name string) (Renewable, ma
 // operations and with its tags, as a new version of a secret takes over the
 // tags that nobody has touched. Dates belong to a version, so it has none. It
 // is made as a new key is, under the name that is taken, and the versions
-// before it stay. Nothing is sent unless the key is still like seen, which the
-// user was asked about. Its errors before that are those of Renewable.
+// before it stay. Nothing is sent unless the key is still as in seen, which
+// the user was asked about: the same version is the current one, and Azure
+// says that nothing about it has changed since. Its errors before that are
+// those of Renewable.
 func (c *Client) NewKeyVersion(ctx context.Context, vault, name string, seen Renewable) (Item, error) {
 	now, tags, err := c.current(ctx, vault, name)
 	switch {
 	case err != nil:
 		return Item{}, err
-	case now.Like != seen.Like:
+	case now.Like != seen.Like || now.version != seen.version || !now.updated.Equal(seen.updated) || !slices.Equal(now.Operations, seen.Operations):
 		return Item{}, fmt.Errorf("%s has changed meanwhile, so it got no new version. Look at it once more", name)
 	}
 	return c.makeKey(ctx, vault, name, parameters(now.Like, now.Operations, tags))

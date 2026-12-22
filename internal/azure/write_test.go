@@ -1570,7 +1570,7 @@ func TestAChangeWhoseAnswerNeverEnds(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				v := vault("myvault")
-				v.Secrets, v.Keys = []*fakeazure.Object{secret("a")}, []*fakeazure.Object{key("k")}
+				v.Secrets, v.Keys = []*fakeazure.Object{secret("a")}, []*fakeazure.Object{key("k", &fakeazure.Version{ID: only})}
 				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }, stalls: true}
 				client := New(&fakeCredential{}, egress.New(az))
 				ctx, giveUp := context.WithCancel(t.Context())
