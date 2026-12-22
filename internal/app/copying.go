@@ -31,7 +31,8 @@ type Copied struct {
 	Problem *Problem `json:"problem"`
 }
 
-// Progress is how far a copy, an import or a comparison of secrets has come.
+// Progress is how far a copy, an import, a comparison of secrets or a change
+// to several of them has come.
 type Progress struct {
 	Done int `json:"done"`
 	Of   int `json:"of"` // 0 until the user has said yes, and when it is over
@@ -77,7 +78,7 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 		err = errors.New("a copy in the same vault needs another name")
 	}
 	if err == nil {
-		err = c.begin("copied")
+		err = c.begin("copied", "created")
 	}
 	if err != nil {
 		return nil, s.fail(c, err)
@@ -197,24 +198,25 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 	return done, nil
 }
 
-// begin is for a copy and for an import of secrets. Only one of them runs at a
-// time in a session, so that a stop and the progress are about that one. Whoever
-// signs in again has another session, and what still runs in the old one ends
-// before its next secret. Without an error, end has to follow. doing is what
-// happens to the secrets, for whoever wants to quit meanwhile.
-func (c *connection) begin(doing string) error {
+// begin is for a copy and for an import of secrets, and for a change to
+// several of them. Only one of them runs at a time in a session, so that a stop
+// and the progress are about that one. Whoever signs in again has another
+// session, and what still runs in the old one ends before its next secret.
+// Without an error, end has to follow. doing is what happens to the secrets,
+// and each what one of them is then, for whoever wants to quit meanwhile.
+func (c *connection) begin(doing, each string) error {
 	if !c.creating.TryLock() {
-		return errors.New("Strongroom is already copying or importing secrets")
+		return errors.New("Strongroom is already copying, importing or changing secrets")
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.doing = doing
+	c.doing, c.each = doing, each
 	c.stop = false // that was for the one before, or for none
 	return nil
 }
 
-// end is for the copy or the import that has begun. There is nothing to tell
-// of it any more: the window would take that for the progress of the next one.
+// end is for what has begun with begin. There is nothing to tell of it any
+// more: the window would take that for the progress of the next one.
 func (c *connection) end() {
 	c.mu.Lock()
 	c.far = Progress{}
@@ -222,8 +224,7 @@ func (c *connection) end() {
 	c.creating.Unlock()
 }
 
-// ends notes how far the copy or the import has come, and tells whether it is
-// to end.
+// ends notes how far that has come, and tells whether it is to end.
 func (c *connection) ends(done, of int) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -231,9 +232,9 @@ func (c *connection) ends(done, of int) bool {
 	return c.stop
 }
 
-// StopCreating ends the copy or the import that runs before its next secret.
-// What is on its way to Azure is finished, so that nobody has to wonder what
-// has come of it.
+// StopCreating ends the copy, the import or the change to several secrets that
+// runs, before its next secret. What is on its way to Azure is finished, so
+// that nobody has to wonder what has come of it.
 func (s *Service) StopCreating() {
 	if c, err := s.current(); err == nil {
 		c.mu.Lock()
@@ -242,7 +243,8 @@ func (s *Service) StopCreating() {
 	}
 }
 
-// Creating tells how far the copy or the import has come that runs.
+// Creating tells how far the copy, the import or the change to several
+// secrets has come that runs.
 func (s *Service) Creating() Progress {
 	c, err := s.current()
 	if err != nil {

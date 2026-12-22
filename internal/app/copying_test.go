@@ -591,7 +591,7 @@ func TestCopyThatTheUserStops(t *testing.T) {
 // question is open would not show that, because only one question is open at a
 // time anyway.
 func TestNoSecondCopyOrImportDuringAWrite(t *testing.T) {
-	const already = "already copying or importing"
+	const already = "already copying, importing or changing"
 	// One that is let in gives up at once with this, before it asks the made-up
 	// Azure for anything. That one answers a single request at a time, and is
 	// busy with the write.

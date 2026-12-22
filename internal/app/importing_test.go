@@ -332,7 +332,7 @@ func TestImportThatTheUserStops(t *testing.T) {
 
 	// One at a time, be it a copy or an import: "stop" and "how far" are about
 	// the one that runs.
-	const already = "already copying or importing"
+	const already = "already copying, importing or changing"
 	f = signedIn(t)
 	f.opens(t, file)
 	f.answer = func(Question) bool {

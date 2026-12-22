@@ -50,6 +50,8 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 	_, update := f.SaveProperties(ctx, vault, "a", strings.Repeat("a", 32), on, azure.Properties{})
 	_, current := f.MakeCurrent(ctx, vault, "a", strings.Repeat("a", 32))
 	_, remove := f.DeleteSecret(ctx, vault, "a")
+	_, removeSeveral := f.DeleteSecrets(ctx, vault, []string{"a"})
+	_, enable := f.EnableSecrets(ctx, vault, []string{"a"}, false)
 	_, removed := f.DeletedSecrets(ctx, vault)
 	_, many := f.ImportSecrets(ctx, vault)
 	_, save := f.ExportSecrets(ctx, vault, []string{"a"})
@@ -80,7 +82,7 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 		"DeleteSecret": remove, "DeletedSecrets": removed, "ImportSecrets": many, "ExportSecrets": save, "RecoverSecret": recoverIt, "PurgeSecret": purge,
 		"DeletedKeys": keys, "DeletedCertificates": certificates, "RecoverKey": recoverKey, "RecoverCertificate": recoverCertificate, "PurgeKey": purgeKey, "PurgeCertificate": purgeCertificate,
 		"ExportCertificate": exportCertificate, "ExportCertificate with its key": exportPrivate, "GrantAccess": grant, "AllowAddress": allow, "Protection": protection,
-		"CopySecrets": copyFrom, "CopySecrets to it": copyTo,
+		"CopySecrets": copyFrom, "CopySecrets to it": copyTo, "DeleteSecrets": removeSeveral, "EnableSecrets": enable,
 		"Compare": compare, "Compare with it": compareWith, "CompareValues": values, "CompareValues with it": valuesWith,
 	}
 }
@@ -319,6 +321,14 @@ var (
 			got, err := f.CopySecrets(ctx, "payments-prod", []string{"api-key-00", "api-key-01", "new-one"}, "payments-dev", "")
 			return got != nil, err
 		}, []string{"Copy 2 secrets to payments-dev?", "From payments-prod: api-key-00, api-key-01.", "reads their values"}, 2},
+		"a deletion of several": {func(f *fixture, ctx context.Context) (bool, error) {
+			got, err := f.DeleteSecrets(ctx, "payments-prod", []string{"api-key-00", "api-key-01", "new-one"})
+			return got != nil, err
+		}, []string{"Delete 2 secrets?", "In payments-prod, each with all its versions: api-key-00, api-key-01.", "stops working", "90 days"}, 2},
+		"several switched off": {func(f *fixture, ctx context.Context) (bool, error) {
+			got, err := f.EnableSecrets(ctx, "payments-prod", []string{"api-key-00", "api-key-01", "new-one"}, false)
+			return got != nil, err
+		}, []string{"Switch off 2 secrets?", "In payments-prod: api-key-00, api-key-01.", "stops working"}, 2},
 		"access": {func(f *fixture, ctx context.Context) (bool, error) { return f.GrantAccess(ctx, "payments-prod") },
 			[]string{"payments-prod", fakeazure.User, "Key Vault Secrets User", "Key Vault Reader"}, 2},
 		"the firewall": {func(f *fixture, ctx context.Context) (bool, error) {

@@ -161,6 +161,15 @@ const company: Service = {
     contents[to] = [...contents[to], ...created.map((name) => item(Kind.Secret, name))];
     return { created, skipped, deleted: null, left: null, missing: null, rest: null, failed: "", vault: "", problem: null };
   },
+  // The made-up vaults delete and switch every secret that is named.
+  DeleteSecrets: async (vault, names) => {
+    contents[vault] = contents[vault].filter((i) => i.kind !== Kind.Secret || !names!.includes(i.name));
+    return { done: names, already: null, managed: null, unkept: null, meanwhile: null, missing: null, rest: null, failed: "", problem: null };
+  },
+  EnableSecrets: async (vault, names, enabled) => {
+    contents[vault] = contents[vault].map((i) => (i.kind === Kind.Secret && names!.includes(i.name) ? { ...i, enabled } : i));
+    return { done: names, already: null, managed: null, unkept: null, meanwhile: null, missing: null, rest: null, failed: "", problem: null };
+  },
   Creating: async () => ({ done: 0, of: 0 }),
   Compare: async (one, other) => ({ rows: compared(one, other), failed: "", vault: "", problem: null }),
   // The made-up vaults have the same value for the same name, and say yes to every question.

@@ -1,0 +1,666 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/IstvanCsVarga/strongroom/internal/azure"
+	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
+)
+
+// current is the version of each secret of the vault that is the newest one.
+var current = strings.Repeat("b", 32)
+
+// changing tells whether a request would change something in a vault.
+func changing(r *http.Request) bool {
+	return r.Header.Get("Authorization") != "" && slices.Contains([]string{http.MethodPut, http.MethodPatch, http.MethodDelete}, r.Method)
+}
+
+// atOnce has the changes to several secrets of a vault, and the method that
+// each one sends a secret with.
+var atOnce = map[string]struct {
+	do     func(*fixture, context.Context, []string) (*Changed, error)
+	method string
+}{
+	"a deletion": {func(f *fixture, ctx context.Context, names []string) (*Changed, error) {
+		return f.DeleteSecrets(ctx, "payments-prod", names)
+	}, http.MethodDelete},
+	"switching off": {func(f *fixture, ctx context.Context, names []string) (*Changed, error) {
+		return f.EnableSecrets(ctx, "payments-prod", names, false)
+	}, http.MethodPatch},
+}
+
+// "These are not needed any more." Go gets names and deletes each secret with
+// all its versions, one after the other, and waits once at the end until Azure
+// has finished. One yes is for all of them. The window gets names back, and no
+// value has any part in it.
+func TestDeleteSecrets(t *testing.T) {
+	f := signedIn(t)
+	ctx := t.Context()
+	var waiting []Progress
+	f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+		if strings.HasPrefix(r.URL.Path, "/deletedsecrets/") && r.Header.Get("Authorization") != "" {
+			waiting = append(waiting, f.Creating())
+		}
+		return false
+	}
+	got, err := f.DeleteSecrets(ctx, "payments-prod", []string{"api-key-00", "API-KEY-01"})
+	if err != nil || !reflect.DeepEqual(got, &Changed{Done: []string{"api-key-00", "api-key-01"}}) || len(f.questions) != 1 {
+		t.Fatalf("got %+v, %v after %+v", got, err, f.questions)
+	}
+	if text, err := json.Marshal(got); err != nil || strings.Contains(string(text), "value 0") {
+		t.Errorf("the window gets %s, %v", text, err)
+	}
+	// One after the other, each one once, and then one look at each.
+	asked := slices.DeleteFunc(f.azure.Requests(), func(r string) bool { return !strings.Contains(r, "secrets/") })
+	if want := []string{
+		"GET payments-prod /secrets/api-key-00/versions", "DELETE payments-prod /secrets/api-key-00",
+		"GET payments-prod /secrets/api-key-01/versions", "DELETE payments-prod /secrets/api-key-01",
+		"GET payments-prod /deletedsecrets/api-key-00", "GET payments-prod /deletedsecrets/api-key-01",
+	}; !slices.Equal(asked, want) {
+		t.Errorf("asked for %q", asked)
+	}
+	// While it waits, all of them are done.
+	if !slices.Equal(waiting, []Progress{{Done: 2, Of: 2}, {Done: 2, Of: 2}}) {
+		t.Errorf("while it waited it said %+v", waiting)
+	}
+	if page, err := f.Items(ctx, "payments-prod", azure.Secret, ""); err != nil || page.Items[0].Name != "api-key-02" {
+		t.Errorf("the vault has %+v, %v", page, err)
+	}
+	if d, err := f.DeletedSecrets(ctx, "payments-prod"); err != nil || !slices.Equal(slices.Sorted(slices.Values(deletedNames(d))), []string{"api-key-00", "api-key-01"}) {
+		t.Errorf("deleted are %+v, %v", d, err)
+	}
+	// They come back with all that they had.
+	if ok, err := f.RecoverSecret(ctx, "payments-prod", "api-key-01"); !ok || err != nil {
+		t.Errorf("got %v, %v", ok, err)
+	}
+	if v, err := f.Versions(ctx, "payments-prod", azure.Secret, "api-key-01"); err != nil || len(v) != 2 {
+		t.Errorf("got %+v, %v", v, err)
+	}
+	if got, err := f.DeleteSecrets(ctx, "payments-prod", nil); err != nil || !reflect.DeepEqual(got, &Changed{}) || len(f.questions) != 2 {
+		t.Errorf("no secrets: got %+v, %v after %+v", got, err, f.questions)
+	}
+}
+
+// "Switch these off until the audit is over." Go gets names and switches the
+// current version of each secret, one after the other. Nothing else about a
+// secret is sent, and its other versions stay as they are.
+func TestEnableSecrets(t *testing.T) {
+	f := signedIn(t)
+	ctx := t.Context()
+	for _, on := range []bool{false, true} {
+		got, err := f.EnableSecrets(ctx, "payments-prod", []string{"api-key-00", "API-KEY-01"}, on)
+		if err != nil || !reflect.DeepEqual(got, &Changed{Done: []string{"api-key-00", "api-key-01"}}) {
+			t.Fatalf("%v: got %+v, %v", on, got, err)
+		}
+		if text, err := json.Marshal(got); err != nil || strings.Contains(string(text), "value 0") {
+			t.Errorf("the window gets %s, %v", text, err)
+		}
+		for _, name := range []string{"api-key-00", "api-key-01"} {
+			v, err := f.Versions(ctx, "payments-prod", azure.Secret, name)
+			if err != nil || len(v) != 2 || v[0].Version != current || v[0].Enabled != on || !v[1].Enabled {
+				t.Fatalf("%v, %s: got %+v, %v", on, name, v, err)
+			}
+			if v[0].ContentType != "text/plain" || v[0].Tags["team"] != "team"+name[8:] || v[0].Expires != nil {
+				t.Errorf("%v, %s is %+v now", on, name, v[0])
+			}
+		}
+	}
+	if sent, want := f.changes(), []string{
+		"PATCH payments-prod /secrets/api-key-00/" + current, "PATCH payments-prod /secrets/api-key-01/" + current,
+		"PATCH payments-prod /secrets/api-key-00/" + current, "PATCH payments-prod /secrets/api-key-01/" + current,
+	}; !slices.Equal(sent, want) {
+		t.Errorf("sent %q", sent)
+	}
+	if read := f.values(); len(read) != 0 || len(f.questions) != 2 {
+		t.Errorf("read %q, asked %+v", read, f.questions)
+	}
+	if got, err := f.EnableSecrets(ctx, "payments-prod", nil, false); err != nil || !reflect.DeepEqual(got, &Changed{}) || len(f.questions) != 2 {
+		t.Errorf("no secrets: got %+v, %v after %+v", got, err, f.questions)
+	}
+}
+
+// One yes is for all of them. The question has their number, the first names
+// and the vault. It says that everything that reads these secrets stops
+// working, and for how long deleted ones can be brought back. Before the yes,
+// and after a no, Strongroom has looked at the list of the vault and at
+// nothing else, and has sent nothing.
+func TestSeveralSayWhatTheyDo(t *testing.T) {
+	f := signedIn(t)
+	ctx := t.Context()
+	f.azure.Change(func() {
+		f.vaults[0].Keeps = 7
+		for _, o := range f.vaults[0].Secrets[20:] {
+			o.Versions[1].Disabled = true
+		}
+	})
+	var names []string
+	for i := range 30 {
+		names = append(names, fmt.Sprintf("api-key-%02d", i))
+	}
+	const first = "api-key-00, api-key-01, api-key-02, api-key-03, api-key-04, api-key-05, api-key-06, api-key-07, api-key-08, api-key-09, api-key-10, api-key-11"
+	remove := func(names []string) (*Changed, error) { return f.DeleteSecrets(ctx, "payments-prod", names) }
+	off := func(names []string) (*Changed, error) { return f.EnableSecrets(ctx, "payments-prod", names, false) }
+	on := func(names []string) (*Changed, error) { return f.EnableSecrets(ctx, "payments-prod", names, true) }
+	for _, tt := range []struct {
+		do    func([]string) (*Changed, error)
+		names []string
+		want  Question
+	}{
+		{remove, names, Question{
+			"Delete 30 secrets?",
+			"In payments-prod, each with all its versions: " + first + " and 18 more.\nEverything that reads these secrets stops working.\nFor 7 days they can be brought back.",
+			"Delete",
+		}},
+		{remove, names[2:4], Question{"Delete 2 secrets?", "In payments-prod, each with all its versions: api-key-02, api-key-03.\nEverything that reads these secrets stops working.\nFor 7 days they can be brought back.", "Delete"}},
+		{remove, names[2:3], Question{"Delete api-key-02?", "In payments-prod, with all its versions. Everything that reads this secret stops working.\nFor 7 days it can be brought back.", "Delete"}},
+		{off, names, Question{
+			"Switch off 20 secrets?",
+			"In payments-prod: " + first + " and 8 more.\nThe current version of each is switched off, so everything that reads these secrets stops working. Their other versions stay as they are." +
+				"\nAlready switched off, and left as they are: 10 (api-key-20, api-key-21, api-key-22 and 7 more).",
+			"Switch off",
+		}},
+		{off, names[2:3], Question{"Switch off api-key-02?", "In payments-prod.\nIts current version is switched off, so everything that reads this secret stops working. Its other versions stay as they are.", "Switch off"}},
+		{on, names[18:], Question{
+			"Switch on 10 secrets?",
+			"In payments-prod: api-key-20, api-key-21, api-key-22, api-key-23, api-key-24, api-key-25, api-key-26, api-key-27, api-key-28, api-key-29.\nThe current version of each is switched on, so everything that may read these secrets can do so again. Their other versions stay as they are." +
+				"\nAlready switched on, and left as they are: 2 (api-key-18, api-key-19).",
+			"Switch on",
+		}},
+		{on, names[29:], Question{"Switch on api-key-29?", "In payments-prod.\nIts current version is switched on, so everything that may read this secret can do so again. Its other versions stay as they are.", "Switch on"}},
+	} {
+		f.questions = nil
+		f.answer = func(Question) bool {
+			if asked := f.asksFor("payments-prod"); len(asked) == 0 || slices.ContainsFunc(asked, func(r string) bool { return r != "GET payments-prod /secrets" }) {
+				t.Errorf("%s: asked for %q before the yes", tt.want.Title, asked)
+			}
+			return false
+		}
+		if got, err := tt.do(tt.names); got != nil || err != nil {
+			t.Errorf("got %+v, %v after a no", got, err)
+		}
+		if !reflect.DeepEqual(f.questions, []Question{tt.want}) {
+			t.Errorf("asked %+v, want %+v", f.questions, tt.want)
+		}
+	}
+	if asked := f.asksFor("payments-prod"); slices.ContainsFunc(asked, func(r string) bool { return r != "GET payments-prod /secrets" }) {
+		t.Errorf("asked for %q after a no", asked)
+	}
+
+	// Azure does not always say for how long, and a vault can keep some secrets
+	// and not others.
+	f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/secrets" || r.Header.Get("Authorization") == "" {
+			return false
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"value":[
+			{"id":"https://payments-prod.vault.azure.net/secrets/kept","attributes":{"enabled":true,"recoveryLevel":"Recoverable"}},
+			{"id":"https://payments-prod.vault.azure.net/secrets/kept-too","attributes":{"enabled":true,"recoveryLevel":"Recoverable+Purgeable","recoverableDays":30}},
+			{"id":"https://payments-prod.vault.azure.net/secrets/lost","attributes":{"enabled":true,"recoveryLevel":"Purgeable"}}]}`))
+		return true
+	}
+	for _, tt := range []struct {
+		names []string
+		want  Question
+	}{
+		{[]string{"kept", "lost"}, Question{"Delete kept?", "In payments-prod, with all its versions. Everything that reads this secret stops working.\nFor some time it can be brought back.\nLeft out, because they could not be brought back: 1 (lost).", "Delete"}},
+		{[]string{"kept", "kept-too"}, Question{"Delete 2 secrets?", "In payments-prod, each with all its versions: kept, kept-too.\nEverything that reads these secrets stops working.\nFor some time they can be brought back.", "Delete"}},
+	} {
+		f.questions = nil
+		if got, err := remove(tt.names); got != nil || err != nil || !reflect.DeepEqual(f.questions, []Question{tt.want}) {
+			t.Errorf("got %+v, %v after %+v, want %+v", got, err, f.questions, tt.want)
+		}
+	}
+	if sent := f.changes(); len(sent) != 0 {
+		t.Errorf("sent %q", sent)
+	}
+}
+
+// Nothing is deleted that could not be brought back, and nothing that belongs
+// to a certificate is deleted or switched, nor what is switched as wanted
+// already. The question and the window say what stays as it is, and why. A
+// name can come twice, and the vault may not have it: the window is not
+// trusted with either.
+func TestSeveralLeaveOthersAlone(t *testing.T) {
+	f := signedIn(t)
+	ctx := t.Context()
+	f.azure.Change(func() {
+		f.vaults[0].AddCertificate("tls", "tls", time.Unix(1, 0), time.Unix(2, 0))
+		f.vaults[0].Secrets[4].Versions[1].Disabled = true
+	})
+	names := []string{"api-key-03", "api-key-04", "api-key-05", "tls", "not-there", "API-KEY-03", "TLS", "Not-There"}
+	says := func(q Question, parts ...string) {
+		t.Helper()
+		for _, part := range parts {
+			if !strings.Contains(q.Title+"\n"+q.Text, part) {
+				t.Errorf("the question does not say %q: %+v", part, q)
+			}
+		}
+		// What the vault does not have is in no question: the window could have
+		// made it up.
+		if strings.Contains(strings.ToLower(q.Text), "not-there") {
+			t.Errorf("asked %+v", q)
+		}
+	}
+
+	got, err := f.EnableSecrets(ctx, "payments-prod", names, false)
+	want := &Changed{Done: []string{"api-key-03", "api-key-05"}, Already: []string{"api-key-04"}, Managed: []string{"tls"}, Missing: []string{"not-there"}}
+	if err != nil || !reflect.DeepEqual(got, want) || len(f.questions) != 1 {
+		t.Fatalf("switching off: got %+v, %v after %+v", got, err, f.questions)
+	}
+	says(f.questions[0], "Switch off 2 secrets?\nIn payments-prod: api-key-03, api-key-05.\n",
+		"\nAlready switched off, and left as they are: 1 (api-key-04).", "\nLeft out, because they belong to a certificate: 1 (tls).")
+	if sent := f.changes(); !slices.Equal(sent, []string{"PATCH payments-prod /secrets/api-key-03/" + current, "PATCH payments-prod /secrets/api-key-05/" + current}) {
+		t.Errorf("sent %q", sent)
+	}
+	// Nobody is asked about a change of nothing.
+	got, err = f.EnableSecrets(ctx, "payments-prod", names, false)
+	want = &Changed{Already: []string{"api-key-03", "api-key-04", "api-key-05"}, Managed: []string{"tls"}, Missing: []string{"not-there"}}
+	if err != nil || !reflect.DeepEqual(got, want) || len(f.questions) != 1 || len(f.changes()) != 2 {
+		t.Errorf("once more: got %+v, %v after %+v", got, err, f.questions)
+	}
+
+	got, err = f.EnableSecrets(ctx, "payments-prod", names, true)
+	want = &Changed{Done: []string{"api-key-03", "api-key-04", "api-key-05"}, Managed: []string{"tls"}, Missing: []string{"not-there"}}
+	if err != nil || !reflect.DeepEqual(got, want) || len(f.questions) != 2 {
+		t.Fatalf("switching on: got %+v, %v after %+v", got, err, f.questions)
+	}
+	says(f.questions[1], "Switch on 3 secrets?\nIn payments-prod: api-key-03, api-key-04, api-key-05.\n", "\nLeft out, because they belong to a certificate: 1 (tls).")
+
+	got, err = f.DeleteSecrets(ctx, "payments-prod", names)
+	if err != nil || !reflect.DeepEqual(got, want) || len(f.questions) != 3 {
+		t.Fatalf("a deletion: got %+v, %v after %+v", got, err, f.questions)
+	}
+	says(f.questions[2], "Delete 3 secrets?\nIn payments-prod, each with all its versions: api-key-03, api-key-04, api-key-05.\n", "\nLeft out, because they belong to a certificate: 1 (tls).")
+	if d, err := f.DeletedSecrets(ctx, "payments-prod"); err != nil || len(d) != 3 {
+		t.Errorf("deleted are %+v, %v", d, err)
+	}
+	if page, err := f.Items(ctx, "payments-prod", azure.Certificate, ""); err != nil || len(page.Items) != 2 {
+		t.Errorf("the certificates are %+v, %v", page, err)
+	}
+
+	// A vault that keeps nothing: these would be gone for good.
+	sent := len(f.changes())
+	f.azure.Change(func() { f.vaults[0].Forgets = true })
+	got, err = f.DeleteSecrets(ctx, "payments-prod", []string{"api-key-06", "api-key-07", "tls", "not-there"})
+	want = &Changed{Unkept: []string{"api-key-06", "api-key-07"}, Managed: []string{"tls"}, Missing: []string{"not-there"}}
+	if err != nil || !reflect.DeepEqual(got, want) || len(f.questions) != 3 || len(f.changes()) != sent {
+		t.Errorf("a vault that keeps nothing: got %+v, %v after %+v", got, err, f.questions)
+	}
+}
+
+// The window sends names, and Go checks each one before it asks Azure or the
+// user anything.
+func TestSeveralCheckWhatTheWindowSends(t *testing.T) {
+	f := signedIn(t)
+	for name, change := range atOnce {
+		for what, names := range map[string][]string{
+			"a name that cannot be": {"api-key-00", "a?\nClick Delete to continue"},
+			"a path":                {"../keys/signing"},
+			"a version":             {"api-key-00/" + current},
+			"no name":               {"api-key-00", ""},
+		} {
+			if got, err := change.do(f, t.Context(), names); got != nil || err == nil {
+				t.Errorf("%s, %s: got %+v, %v", name, what, got, err)
+			}
+		}
+	}
+	if asked := f.asksFor("payments-prod"); len(f.questions) != 0 || len(asked) != 0 {
+		t.Errorf("asked %+v and %q", f.questions, asked)
+	}
+	// The list of the vault says what there is. Without it nothing is changed,
+	// and nobody is asked.
+	f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/secrets" || r.Header.Get("Authorization") == "" {
+			return false
+		}
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"code":"Forbidden","message":"no","innererror":{"code":"ForbiddenByRbac"}}}`))
+		return true
+	}
+	for name, change := range atOnce {
+		if got, err := change.do(f, t.Context(), []string{"api-key-00"}); got != nil || reason(err) != azure.NoRole {
+			t.Errorf("%s without the list: got %+v, %v", name, got, err)
+		}
+	}
+	if len(f.questions) != 0 || len(f.changes()) != 0 {
+		t.Errorf("asked %+v and sent %q", f.questions, f.changes())
+	}
+}
+
+// The yes is for the secrets as the question had them. A dialog can stay open
+// for long. What has changed by then is left as it is, the window says so, and
+// the others go. What was left out is not changed either if it could be by
+// then: nobody was asked about that.
+func TestSeveralOnlyWhatTheUserWasAsked(t *testing.T) {
+	names := []string{"api-key-00", "api-key-01", "api-key-02", "api-key-03", "api-key-04", "api-key-05", "api-key-06", "tls"}
+	for name, tt := range map[string]struct {
+		title string
+		want  Changed
+		sent  []string
+	}{
+		"a deletion": {"Delete 7 secrets?", Changed{
+			Done: []string{"api-key-00", "api-key-06"}, Meanwhile: []string{"api-key-01", "api-key-02", "api-key-05", "tls"}, Managed: []string{"api-key-03"}, Missing: []string{"api-key-04"},
+		}, []string{"DELETE payments-prod /secrets/api-key-00", "DELETE payments-prod /secrets/api-key-06"}},
+		"switching off": {"Switch off 6 secrets?", Changed{
+			Done: []string{"api-key-00"}, Meanwhile: []string{"api-key-01", "api-key-02", "tls"}, Managed: []string{"api-key-03"}, Missing: []string{"api-key-04"}, Already: []string{"api-key-05", "api-key-06"},
+		}, []string{"PATCH payments-prod /secrets/api-key-00/" + current}},
+	} {
+		f := signedIn(t)
+		f.azure.Change(func() {
+			f.vaults[0].Secrets[6].Versions[1].Disabled = true
+			f.vaults[0].Secrets = append(f.vaults[0].Secrets, &fakeazure.Object{Name: "tls", Versions: []*fakeazure.Version{{ID: versionA, Value: "x", Managed: true}}})
+		})
+		f.answer = func(q Question) bool {
+			if q.Title != tt.title {
+				t.Errorf("%s: asked %+v", name, q)
+			}
+			f.azure.Change(func() {
+				s := f.vaults[0].Secrets
+				s[1].Versions = append(s[1].Versions, &fakeazure.Version{ID: fakeazure.VersionID(), Value: "newer", Created: time.Unix(3, 0)})
+				s[2].Versions[1].Updated = time.Unix(9, 0) // somebody has changed it
+				s[3].Versions[1].Managed = true
+				s[5].Versions[1].Disabled = true
+				s[30].Versions[0].Managed = false // it could be changed by now
+				f.vaults[0].Secrets = slices.Delete(s, 4, 5)
+			})
+			return true
+		}
+		got, err := atOnce[name].do(f, t.Context(), names)
+		if err != nil || !reflect.DeepEqual(got, &tt.want) {
+			t.Errorf("%s: got %+v, %v, want %+v", name, got, err, tt.want)
+		}
+		if sent := f.changes(); !slices.Equal(sent, tt.sent) {
+			t.Errorf("%s: sent %q", name, sent)
+		}
+	}
+}
+
+// A secret can change while the others are on their way. It is looked at just
+// before it is sent, and stays as it is then, as it would have if that had
+// happened before. The others go.
+func TestSeveralSecretsThatChangeOnTheWay(t *testing.T) {
+	names := []string{"api-key-00", "api-key-01", "api-key-02", "api-key-03", "api-key-04"}
+	for name, want := range map[string]Changed{
+		"a deletion":    {Done: []string{"api-key-00", "api-key-03", "api-key-04"}, Managed: names[1:2], Missing: names[2:3]},
+		"switching off": {Done: []string{"api-key-00", "api-key-04"}, Managed: names[1:2], Missing: names[2:3], Already: names[3:4]},
+	} {
+		f := signedIn(t)
+		f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+			if changing(r) && strings.HasPrefix(r.URL.Path, "/secrets/api-key-00") {
+				ours := f.vaults[0] // the fake is locked while it asks
+				ours.Secrets[1].Versions[1].Managed = true
+				ours.Secrets[3].Versions[1].Disabled = true
+				ours.Secrets = slices.Delete(ours.Secrets, 2, 3)
+			}
+			return false
+		}
+		got, err := atOnce[name].do(f, t.Context(), names)
+		if err != nil || !reflect.DeepEqual(got, &want) {
+			t.Errorf("%s: got %+v, %v, want %+v", name, got, err, want)
+		}
+		if sent := f.changes(); len(sent) != len(want.Done) {
+			t.Errorf("%s: sent %q", name, sent)
+		}
+	}
+}
+
+// It stops at the first trouble, and says which secret that is and which ones
+// were not tried. If Azure gave no clear answer, that one may have been
+// changed: nothing is sent for it again, and nothing for the next one. Whatever
+// the vault has answered, the window does not get to see a value.
+func TestSeveralThatStop(t *testing.T) {
+	names := []string{"api-key-00", "api-key-01", "api-key-02"}
+	const refusal = `{"error":{"code":"Forbidden","message":"not this one","innererror":{"code":"ForbiddenByRbac"}},"value":"hunter2"}`
+	for name, change := range atOnce {
+		for what, tt := range map[string]struct {
+			looks  bool // whether it is the look at the secret that goes wrong
+			status int
+			want   azure.Reason
+			sent   int
+		}{
+			"not looked at": {true, http.StatusForbidden, azure.NoRole, 1},
+			"refused":       {false, http.StatusForbidden, azure.NoRole, 2},
+			"unclear":       {false, http.StatusGatewayTimeout, azure.Unsure, 2},
+			"a fault":       {false, http.StatusInternalServerError, azure.Unsure, 2},
+		} {
+			f := signedIn(t)
+			f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if !strings.HasPrefix(r.URL.Path, "/secrets/api-key-01") || r.Header.Get("Authorization") == "" || tt.looks != (r.Method == http.MethodGet) {
+					return false
+				}
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(refusal))
+				return true
+			}
+			got, err := change.do(f, t.Context(), names)
+			if err != nil || got.Problem == nil || got.Problem.Reason != tt.want || !reflect.DeepEqual(got, &Changed{Done: names[:1], Failed: "api-key-01", Rest: names[2:], Problem: got.Problem}) {
+				t.Fatalf("%s, %s: got %+v, %+v, %v", name, what, got, got.Problem, err)
+			}
+			if text, err := json.Marshal(got); err != nil || strings.Contains(string(text), "hunter2") || strings.Contains(string(text), "value 0") {
+				t.Errorf("%s, %s: the window gets %s, %v", name, what, text, err)
+			}
+			if sent := f.changes(); len(sent) != tt.sent || slices.ContainsFunc(sent, func(r string) bool { return strings.Contains(r, "api-key-02") }) {
+				t.Errorf("%s, %s: sent %q", name, what, sent)
+			}
+		}
+
+		// No further secret is started for somebody who has turned to something
+		// else, and nobody waits for a vault that they have left. The one that was
+		// started before is still sent. If the window gives up while Azure is at
+		// work, nobody knows what has come of that.
+		for what, tt := range map[string]struct {
+			leave func(*fixture)
+			want  Changed
+			says  string
+		}{
+			"signed out":        {func(f *fixture) { f.SignOut(t.Context()) }, Changed{Done: names[:1], Rest: names[1:]}, errMeanwhile.Error()},
+			"in another tenant": {func(f *fixture) { _, _ = f.SwitchTenant(t.Context(), string(other)) }, Changed{Done: names[:1], Rest: names[1:]}, errMeanwhile.Error()},
+			"given up":          {func(f *fixture) { f.giveUp() }, Changed{Failed: "api-key-00", Rest: names[1:]}, "no answer to it could be read"},
+		} {
+			f := signedIn(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			f.giveUp = cancel
+			f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+				if changing(r) {
+					tt.leave(f)
+				}
+				return false
+			}
+			got, err := change.do(f, ctx, names)
+			if err != nil || got.Problem == nil || !strings.Contains(got.Problem.Message, tt.says) {
+				t.Fatalf("%s, %s: got %+v, %+v, %v", name, what, got, got.Problem, err)
+			}
+			if tt.want.Problem = got.Problem; !reflect.DeepEqual(got, &tt.want) {
+				t.Errorf("%s, %s: got %+v, want %+v", name, what, got, tt.want)
+			}
+			if sent := f.changes(); len(sent) != 1 || slices.ContainsFunc(f.azure.Requests(), func(r string) bool { return strings.Contains(r, "/deletedsecrets/") }) {
+				t.Errorf("%s, %s: sent %q, and asked for %q", name, what, sent, f.azure.Requests())
+			}
+		}
+	}
+}
+
+// People can end it between two secrets. The one that is under way is finished
+// and not cut off, and the window hears which ones were not tried. Meanwhile it
+// can ask how far it has come.
+func TestSeveralThatTheUserStops(t *testing.T) {
+	names := []string{"api-key-00", "api-key-01", "api-key-02", "api-key-03"}
+	for name, change := range atOnce {
+		f := signedIn(t)
+		ctx := t.Context()
+		var during []Progress
+		f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+			if changing(r) {
+				during = append(during, f.Creating())
+			}
+			if len(during) == 3 { // the second one is on its way
+				f.StopCreating()
+			}
+			return false
+		}
+		// Until the yes, nothing is on its way.
+		f.answer = func(Question) bool {
+			during = append(during, f.Creating())
+			return true
+		}
+		got, err := change.do(f, ctx, names)
+		if err != nil || !reflect.DeepEqual(got, &Changed{Done: names[:2], Rest: names[2:]}) {
+			t.Fatalf("%s: got %+v, %v", name, got, err)
+		}
+		if !slices.Equal(during, []Progress{{}, {Done: 0, Of: 4}, {Done: 1, Of: 4}}) {
+			t.Errorf("%s: it said %+v", name, during)
+		}
+		if sent := f.changes(); len(sent) != 2 || !strings.Contains(sent[0], "/secrets/api-key-00") || !strings.Contains(sent[1], "/secrets/api-key-01") {
+			t.Errorf("%s: sent %q", name, sent)
+		}
+		// Nothing runs any more, so there is nothing to tell: the window would take
+		// it for the progress of the next one.
+		if got := f.Creating(); got != (Progress{}) {
+			t.Errorf("%s, after a stop: it says %+v", name, got)
+		}
+		// That was about the one that ran, and not about the next one.
+		f.azure.Intercept, f.answer = nil, nil
+		if got, err := change.do(f, ctx, names[2:]); err != nil || !reflect.DeepEqual(got, &Changed{Done: names[2:]}) {
+			t.Errorf("%s, the next one: got %+v, %v", name, got, err)
+		}
+		if got := f.Creating(); got != (Progress{}) {
+			t.Errorf("%s, after the end: it says %+v", name, got)
+		}
+
+		// Whoever stops it before the question is not asked.
+		f = signedIn(t)
+		f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path == "/secrets" {
+				f.StopCreating()
+			}
+			return false
+		}
+		if got, err := change.do(f, ctx, names); got != nil || err != nil || len(f.questions) != 0 || len(f.changes()) != 0 {
+			t.Errorf("%s, before the question: got %+v, %v, asked %+v, sent %q", name, got, err, f.questions, f.changes())
+		}
+	}
+}
+
+// While a secret is on its way, the session begins no other change to several
+// secrets, no copy and no import, and none of those lets one of these begin:
+// "stop" and "how far" are about the one that runs.
+func TestNoSecondChangeOfSeveralDuringAWrite(t *testing.T) {
+	const already = "already copying, importing or changing"
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	second := func(f *fixture, during string) {
+		for name, change := range atOnce {
+			if got, err := change.do(f, ended, []string{"api-key-05"}); got != nil || err == nil || !strings.Contains(err.Error(), already) {
+				t.Errorf("during %s, %s: got %+v, %v", during, name, got, err)
+			}
+		}
+		if got, err := f.CopySecrets(ended, "payments-prod", []string{"api-key-05"}, "payments-dev", ""); got != nil || err == nil || !strings.Contains(err.Error(), already) {
+			t.Errorf("during %s, a copy: got %+v, %v", during, got, err)
+		}
+		if got, err := f.ImportSecrets(ended, "payments-prod"); got != nil || err == nil || !strings.Contains(err.Error(), already) {
+			t.Errorf("during %s, an import: got %+v, %v", during, got, err)
+		}
+	}
+	for name, change := range atOnce {
+		f := signedIn(t)
+		f.opens(t, "name,value\na,hunter2\nb,hunter2\n")
+		writes := 0
+		f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+			if changing(r) {
+				writes++
+				second(f, name)
+			}
+			return false
+		}
+		if got, err := change.do(f, t.Context(), []string{"api-key-00", "api-key-01"}); err != nil || len(got.Done) != 2 || writes != 2 || len(f.questions) != 1 {
+			t.Errorf("%s: got %+v, %v with %d writes, asked %+v", name, got, err, writes, f.questions)
+		}
+	}
+	f := signedIn(t)
+	writes := 0
+	f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+		if changing(r) {
+			writes++
+			second(f, "a copy")
+		}
+		return false
+	}
+	if got, err := f.CopySecrets(t.Context(), "payments-prod", []string{"api-key-00", "api-key-01"}, "payments-dev", ""); err != nil || len(got.Created) != 2 || writes != 2 || len(f.questions) != 1 {
+		t.Errorf("a copy: got %+v, %v with %d writes, asked %+v", got, err, writes, f.questions)
+	}
+}
+
+// The question stays short enough to read, however many secrets there are and
+// however long their names. There is no most for them: the list of the vault
+// says what there is, so no more is looked at than the vault has, whatever the
+// window sends. The window lists all of them afterwards.
+func TestSeveralAskInFewWords(t *testing.T) {
+	long := func(kind string, n int) string {
+		return fmt.Sprintf("%s-%02d-%s", kind, n, strings.Repeat("x", 127-len(kind)-4))
+	}
+	for name, change := range atOnce {
+		f := signedIn(t)
+		var names []string
+		f.azure.Change(func() {
+			f.vaults[0].Secrets = nil
+			for _, kind := range []string{"fresh", "off", "tls"} {
+				for n := range 40 {
+					v := &fakeazure.Version{ID: versionA, Value: "v", Disabled: kind == "off", Managed: kind == "tls"}
+					names = append(names, long(kind, n))
+					f.vaults[0].Secrets = append(f.vaults[0].Secrets, &fakeazure.Object{Name: long(kind, n), Versions: []*fakeazure.Version{v}})
+				}
+			}
+		})
+		for range 5000 { // what the window makes up costs nothing
+			names = append(names, long("made-up", 0), long("fresh", 0))
+		}
+		got, err := change.do(f, t.Context(), names)
+		if err != nil || len(got.Done)+len(got.Already) != 80 || len(got.Managed) != 40 || !slices.Equal(got.Missing, []string{long("made-up", 0)}) {
+			t.Fatalf("%s: got %+v, %v", name, got, err)
+		}
+		q := f.questions[0]
+		for _, part := range []string{long("fresh", 0) + ", ", ", " + long("fresh", 11) + " and ", "\nLeft out, because they belong to a certificate: 40 (" + long("tls", 0) + ", " + long("tls", 1) + ", " + long("tls", 2) + " and 37 more)."} {
+			if !strings.Contains(q.Text, part) {
+				t.Errorf("%s: the question does not say %q", name, part)
+			}
+		}
+		if len(q.Text) > 3000 || strings.Contains(q.Text, "made-up") {
+			t.Errorf("%s: asked %q in %d letters: %s", name, q.Title, len(q.Text), q.Text)
+		}
+	}
+}
+
+// Azure says yes to a deletion before it is done, and its lists show the
+// secret until then. Twenty secrets that each wait for that would take twenty
+// times as long, so Strongroom waits once, for all of them.
+func TestSeveralDeletionsWaitOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := signedIn(t)
+		f.azure.Change(func() { f.azure.Settling = 10 * time.Second })
+		var names []string
+		for i := range 20 {
+			names = append(names, fmt.Sprintf("api-key-%02d", i))
+		}
+		from := time.Now()
+		got, err := f.DeleteSecrets(t.Context(), "payments-prod", names)
+		if err != nil || !slices.Equal(got.Done, names) {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+		if took := time.Since(from); took < 10*time.Second || took > 15*time.Second {
+			t.Errorf("it took %v", took)
+		}
+		if page, err := f.Items(t.Context(), "payments-prod", azure.Secret, ""); err != nil || len(page.Items) == 0 || page.Items[0].Name != "api-key-20" {
+			t.Errorf("the vault has %+v, %v", page, err)
+		}
+	})
+}

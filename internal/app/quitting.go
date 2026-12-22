@@ -3,9 +3,10 @@ package app
 import "fmt"
 
 // MayQuit tells whether Strongroom may quit now, or close its window, which
-// comes to the same. While a copy or an import creates secrets it may not:
-// that would cut off the secret that is on its way, and what there is to say
-// about the others would be gone. So the user is asked then, and a yes quits.
+// comes to the same. While a copy or an import creates secrets it may not, nor
+// while several are deleted or switched on or off: that would cut off the
+// secret that is on its way, and what there is to say about the others would
+// be gone. So the user is asked then, and a yes quits.
 // MayQuit does not wait for the answer: the system wants to know at once, on
 // the thread that has to show the question.
 //
@@ -51,31 +52,32 @@ func (s *Service) stays() {
 }
 
 // underWay tells whether secrets are on their way to Azure, and what to ask
-// whoever wants to quit then. Nothing is on its way before the yes to a copy or
-// an import, nor after its end.
+// whoever wants to quit then. Nothing is on its way before the yes to a copy,
+// an import or a change to several secrets, nor after its end.
 func (s *Service) underWay() (q Question, sent bool) {
 	var far Progress
-	var doing string
+	var doing, each string
 	if c, err := s.current(); err == nil {
 		c.mu.Lock()
-		far, doing = c.far, c.doing
+		far, doing, each = c.far, c.doing, c.each
 		c.mu.Unlock()
 	}
 	switch {
 	case far.Of != 0:
 		return Question{
 			"Quit while secrets are " + doing + "?",
-			fmt.Sprintf("%d of %d so far. If Strongroom quits now, the secret that is on its way may be created or not, and the list of what was %s is lost.\nStop ends it after that secret, and keeps the list.", far.Done, far.Of, doing),
+			fmt.Sprintf("%d of %d so far. If Strongroom quits now, the secret that is on its way may be %s or not, and the list of what was %s is lost.\nStop ends it after that secret, and keeps the list.", far.Done, far.Of, each, doing),
 			"Quit",
 		}, true
-	// Whoever has signed out or signed in again has left a copy or an import
-	// behind. It ends before its next secret, but the one that it has sent is
-	// still on its way. How far a copy has come and the way to stop it are for
-	// the session of the moment, so this question has neither.
+	// Whoever has signed out or signed in again has left a copy, an import or a
+	// change to several secrets behind. It ends before its next secret, but the
+	// one that it has sent is still on its way. How far it has come, what it was
+	// and the way to stop it are for the session of the moment, so this question
+	// has none of them.
 	case s.sending.Load() > 0:
 		return Question{
 			"Quit while a secret is on its way?",
-			"A copy or an import from before you signed out or signed in to something else has one more secret on its way. If Strongroom quits now, that secret may be created or not.",
+			"A copy, an import or a change of several secrets from before you signed out or signed in to something else has one more secret on its way. If Strongroom quits now, nobody knows what has come of that secret.",
 			"Quit",
 		}, true
 	}

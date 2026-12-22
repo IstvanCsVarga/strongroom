@@ -35,8 +35,9 @@ type connection struct {
 	password azure.Value                    // of the certificate that was exported last
 	look     Look                           // into all vaults: the last one, or the one that runs
 	found    []Found                        // what that has found
-	far      Progress                       // of a copy or an import of secrets: how far that has come
-	doing    string                         // what happens to those secrets, in a word: copied or imported
+	far      Progress                       // of a copy, an import or a change to several secrets: how far that has come
+	doing    string                         // what happens to those secrets, in a word: copied, imported, deleted or switched off
+	each     string                         // and what one of them is then: created, deleted or switched off
 	stop     bool                           // the user wants that to end
 	read     Progress                       // of a comparison of values: how far that has come
 }

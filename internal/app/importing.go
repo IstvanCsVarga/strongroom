@@ -51,7 +51,7 @@ func (s *Service) ImportSecrets(ctx context.Context, vault string) (*Imported, e
 	if err != nil || s.o.OpenPath == nil {
 		return nil, err
 	}
-	if err := c.begin("imported"); err != nil {
+	if err := c.begin("imported", "created"); err != nil {
 		return nil, s.fail(c, err)
 	}
 	defer c.end()
