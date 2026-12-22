@@ -1953,7 +1953,10 @@ test("without a clear answer about a role for the values, nothing says that one 
   await user.click(await offer());
   go.ActivateRole.mockRejectedValueOnce(trouble(Reason.Unsure, { message: "the change was sent, but the answer to it did not end in time" }));
   await user.click(send());
-  expect((await box().findByRole("alert")).textContent).toMatch(/^It is not clear whether that workedThe role may be active\./);
+  // The vault is open, so there is nothing to see of it: the value is what to try.
+  expect((await box().findByRole("alert")).textContent).toBe(
+    "It is not clear whether that workedThe role may be active. Cancel, then try the value again in a few minutes.Detailsthe change was sent, but the answer to it did not end in time",
+  );
   const reads = go.Items.mock.calls.length;
   go.EligibleRoles.mockResolvedValue({ roles: [{ ...narrow, handle: "Aa11Bb" }], problem: null });
   await user.click(box().getByRole("button", { name: "Cancel" }));

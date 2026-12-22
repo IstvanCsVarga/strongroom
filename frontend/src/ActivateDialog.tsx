@@ -57,12 +57,16 @@ const unknown = (p: Problem) => p.reason === Reason.UnknownRole;
 /** slow is what it means that Azure's management is busy, which answers a request and a look for the roles. The vault is not. */
 const slow = { title: "Azure asks you to slow down", text: "Azure is getting too many requests. Wait a few seconds, then try again." };
 
-/** says is what a problem means for a request. Azure's management answers it, not the vault, so nothing is said that only a vault could say. */
-const says = (p: Problem) =>
+/**
+ * says is what a problem means for a request. Azure's management answers it, not the vault, so nothing is said that
+ * only a vault could say. Where the request is for the values, the vault is open, and only a value that is asked for
+ * again shows whether the role is active.
+ */
+const says = (p: Problem, values: boolean) =>
   ({
     [Reason.Unsure]: {
       title: "It is not clear whether that worked",
-      text: `${p.intercepted ? "Something on your network answered instead of Azure. " : ""}The role may be active. Cancel to see whether the vault opens, which can take Azure some minutes.`,
+      text: `${p.intercepted ? "Something on your network answered instead of Azure. " : ""}The role may be active. ${values ? "Cancel, then try the value again in a few minutes." : "Cancel to see whether the vault opens, which can take Azure some minutes."}`,
     },
     [Reason.NotAllowed]: { title: "Azure does not let you activate this role", text: "Ask whoever gave it to you." },
     [Reason.NotFound]: { title: "It is not there any more", text: "Somebody may have taken the role away, or removed what it is for. Cancel, then try the vault again." },
@@ -239,7 +243,7 @@ export function ActivateDialog({ vault, found, secrets, values, unasked, hold, a
         {/* The dialog can be longer than the window, and its buttons stay in view over what comes here. */}
         {trouble && (
           <div ref={reveal}>
-            <Trouble problem={trouble} says={says(trouble)} />
+            <Trouble problem={trouble} says={says(trouble, values)} />
           </div>
         )}
         {found.problem && (
