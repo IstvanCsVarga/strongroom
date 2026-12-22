@@ -90,6 +90,17 @@ const slowly = () => {
   return () => act(async () => waiting.splice(0).forEach((arrive) => arrive()));
 };
 
+/** revealed lists what a dialog brings into view from now on, by its text. */
+const revealed = () => {
+  const shown: string[] = [];
+  const none = Element.prototype.scrollIntoView;
+  onTestFinished(() => void (Element.prototype.scrollIntoView = none));
+  Element.prototype.scrollIntoView = function () {
+    if (this.closest("dialog")) shown.push(this.textContent);
+  };
+  return shown;
+};
+
 /** escape is what the key does to a dialog. It tells whether the dialog has let it. */
 const escape = () => {
   const dialog = screen.getByRole<HTMLDialogElement>("dialog");
@@ -537,12 +548,7 @@ test("after no clear answer, asking for another key leaves the first one in doub
 // In a small window the dialog scrolls, and what it says is above its buttons. The alert about the list says why
 // "Create" does nothing, and has the only way to read the list again.
 test("after no clear answer, what the dialog says about the list comes into view as its first alert does", async () => {
-  const shown: string[] = [];
-  const none = Element.prototype.scrollIntoView;
-  onTestFinished(() => void (Element.prototype.scrollIntoView = none));
-  Element.prototype.scrollIntoView = function () {
-    if (this.closest("dialog")) shown.push(this.textContent);
-  };
+  const shown = revealed();
   const user = await open("payments-prod");
   await begin(user);
   const real = go.Items.getMockImplementation()!;
@@ -554,6 +560,47 @@ test("after no clear answer, what the dialog says about the list comes into view
   await user.click(create());
   await box().findByRole("button", { name: "Try again" });
   expect(shown).toEqual([expect.stringMatching(/^It is not clear whether that worked/), expect.stringMatching(/^No answer from payments-prod/)]);
+});
+
+// What the list of keys has said before is about an earlier reading. The one that tells is on its way.
+test("after no clear answer, the dialog does not say what an earlier reading of the keys has said", async () => {
+  let fails = true;
+  const real = go.Items.getMockImplementation()!;
+  go.Items.mockImplementation(async (...args) => {
+    if (fails && args[1] === Kind.Key) throw trouble(Reason.Throttled);
+    return real(...args);
+  });
+  const user = await open("payments-prod");
+  await screen.findByText(/^Keys are missing\./);
+  await begin(user);
+  fails = false;
+  const shown = revealed();
+  const arrive = slowly();
+  unsure(true);
+  await user.click(create());
+  await box().findByRole("alert");
+  await later(100);
+  expect(shown).toEqual([expect.stringMatching(/^It is not clear whether that worked/)]);
+  expect(box().getAllByRole("alert")).toHaveLength(1);
+  await arrive();
+  await closed();
+  expect(screen.getByRole("region", { name: "tls-signing" })).toBeTruthy();
+});
+
+// Azure takes a name in any capitals. Under a name that a key has already, it makes a version of that key.
+test("after no clear answer, a key that the vault lists in other capitals than it was asked for is the key that was made", async () => {
+  const user = await open("payments-prod");
+  await begin(user, "TLS-Signing");
+  go.CreateKey.mockImplementationOnce(async (vault) => {
+    contents[vault] = [...contents[vault], item(Kind.Key, "tls-signing")];
+    throw trouble(Reason.Unsure);
+  });
+  await user.click(create());
+  await closed();
+  expect(said("The key tls-signing was created.")).toBeTruthy();
+  expect(screen.queryByText(/lists no key called/)).toBeNull();
+  expect(screen.getByRole("region", { name: "tls-signing" })).toBeTruthy();
+  expect(go.CreateKey).toHaveBeenCalledOnce();
 });
 
 // Signing in again takes away what the dialog has said, and has the vault read once more.
@@ -1434,14 +1481,16 @@ test("while a deletion or a new version is on its way, the buttons and the entri
   go.NewKeyVersion.mockResolvedValueOnce(null);
   expect(await both("wrapping", "New version")).toEqual([[false, ""], [false, ""]]);
   expect(go.NewKeyVersion).toHaveBeenCalledOnce();
-  await gone(false);
+  // A deletion that went wrong is not on its way any more. Its answer comes while another key is open, so it stays with its own.
+  await user.click(await row("wrapping"));
+  await gone(trouble(Reason.Throttled));
   go.DeleteKey.mockResolvedValueOnce(false);
   expect(await both("wrapping", "Delete key")).toEqual([[false, ""], [false, ""]]);
   // The other way round. A secret gets its versions from a dialog of the page, which waits for nothing.
   go.NewKeyVersion.mockClear();
   go.DeleteKey.mockClear();
-  let made!: (key: null) => void;
-  go.NewKeyVersion.mockImplementationOnce(() => new Promise((resolve) => (made = resolve)) as never);
+  let refuse!: (problem: Error) => void;
+  go.NewKeyVersion.mockImplementationOnce(() => new Promise((_, reject) => (refuse = reject)) as never);
   await user.click(await row("signing"));
   await user.click(details("signing").getByRole("button", { name: "New version" }));
   expect(state(details("signing").getByRole("button", { name: "Asking Azure…" }))).toEqual([true, ""]);
@@ -1451,7 +1500,8 @@ test("while a deletion or a new version is on its way, the buttons and the entri
   go.DeleteKey.mockResolvedValueOnce(false);
   expect(await both("wrapping", "Delete key")).toEqual([[false, ""], [false, ""]]);
   expect(go.DeleteKey).toHaveBeenCalledOnce();
-  await act(async () => made(null));
+  await user.click(await row("wrapping"));
+  await act(async () => refuse(trouble(Reason.Throttled)));
   go.NewKeyVersion.mockResolvedValueOnce(null);
   expect(await both("wrapping", "New version")).toEqual([[false, ""], [false, ""]]);
 });
