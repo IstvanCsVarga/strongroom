@@ -174,11 +174,16 @@ func (c *Client) change(ctx context.Context, method, path, version string, body 
 
 // manage calls Azure's management API and reads the answer into to.
 func (c *Client) manage(ctx context.Context, method, path, version string, body, to any) error {
+	return c.ask(ctx, method, path, "api-version="+version, body, to)
+}
+
+// ask is manage for a question that has more to it than a version.
+func (c *Client) ask(ctx context.Context, method, path, query string, body, to any) error {
 	client, err := arm.NewClient("strongroom", "v0.0.0", c.cred, c.armOptions())
 	if err != nil {
 		return err
 	}
-	r, err := runtime.NewRequest(ctx, method, client.Endpoint()+path+"?api-version="+version)
+	r, err := runtime.NewRequest(ctx, method, client.Endpoint()+path+"?"+query)
 	if err != nil {
 		return err
 	}

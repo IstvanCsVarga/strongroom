@@ -19,6 +19,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/IstvanCsVarga/strongroom/internal/auth"
 	"github.com/IstvanCsVarga/strongroom/internal/egress"
 	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
 )
@@ -1112,6 +1113,108 @@ func TestAChangeThatWasNotSent(t *testing.T) {
 	}
 }
 
+// moreProof is how Azure names what the next token has to say, in a 401.
+const moreProof = `Bearer realm="", authorization_uri="https://login.microsoftonline.com/common/oauth2/authorize", error="insufficient_claims", claims="eyJhY2Nlc3NfdG9rZW4iOnsiYWNycyI6eyJlc3NlbnRpYWwiOnRydWUsInZhbHVlIjoiYzEifX19"`
+
+// Azure can refuse a change for its token, with a 401 in the form of its
+// errors, and name what the next token has to say. That try has changed
+// nothing, and the SDK asks the session for such a token. If the session needs
+// the user for it, they hear that Azure wants a new sign-in, as for anything
+// that is read, and not that the change may have been made.
+//
+// A 401 in another form is not Azure's word, so nobody knows then. Neither does
+// anybody know after an earlier try that got no clear answer, or if the try
+// with the new token gets none.
+func TestAChangeThatAzureWantsANewSignInFor(t *testing.T) {
+	const version = "11111111111111111111111111111111"
+	const azures = `{"error":{"code":"InvalidAuthenticationToken","message":"The token does not say enough."}}`
+	no := func(body string) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) {
+			w.Header().Set("WWW-Authenticate", moreProof)
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(body))
+		}
+	}
+	busy := func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":{"code":"ServiceUnavailable","message":"not now"}}`))
+	}
+	for name, change := range map[string]struct {
+		do    func(*Client, Vault) error
+		again bool // whether the SDK sends it again if Azure is busy
+	}{
+		"UpdateSecret": {func(c *Client, _ Vault) error {
+			_, err := c.UpdateSecret(t.Context(), "myvault", "a", version, Properties{Enabled: true}, Properties{})
+			return err
+		}, false},
+		"GrantReading": {func(c *Client, v Vault) error { return c.GrantReading(t.Context(), v, user) }, true},
+		"Activate":     {func(c *Client, v Vault) error { return activate(t.Context(), c, v) }, false},
+	} {
+		for how, tt := range map[string]struct {
+			tries []func(http.ResponseWriter) // what each try gets, and every later one what the last one got
+			has   bool                        // whether the session has the token that Azure asks for
+			sent  int                         // how often the change leaves
+			want  Reason                      // or none, if the user hears that Azure wants a new sign-in
+		}{
+			"in the form of Azure's errors":         {tries: []func(http.ResponseWriter){no(azures)}, sent: 1},
+			"in another form":                       {tries: []func(http.ResponseWriter){no(`{"code":"InvalidAuthenticationToken","message":"hunter2"}`)}, sent: 1, want: Unsure},
+			"without a word":                        {tries: []func(http.ResponseWriter){no("")}, sent: 1, want: Unsure},
+			"after a try without a clear answer":    {tries: []func(http.ResponseWriter){busy, no(azures)}, sent: 2, want: Unsure},
+			"and the next try has no clear answer":  {tries: []func(http.ResponseWriter){no(azures), busy}, has: true, sent: 2, want: Unsure},
+			"and the next try is refused like that": {tries: []func(http.ResponseWriter){no(azures)}, has: true, sent: 2, want: Other},
+		} {
+			if !change.again && how == "after a try without a clear answer" {
+				continue // its first try is its last
+			}
+			t.Run(name+", "+how, func(t *testing.T) {
+				v := vault("myvault")
+				v.RBAC = new(true)
+				v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x"})}
+				v.Eligible = []*fakeazure.Eligible{eligible(fakeazure.SecretsUser, inGroup)}
+				az := fakeazure.New(v)
+				client, cred := connect(az)
+				client.options.Retry.RetryDelay = time.Millisecond
+				vaults, err := client.Vaults(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				need := &auth.SignInRequiredError{Err: errors.New("Azure asks for more proof that it is you")}
+				sent := 0
+				az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+					if !writes(r) {
+						return false
+					}
+					if !tt.has {
+						cred.mu.Lock()
+						cred.err = need
+						cred.mu.Unlock()
+					}
+					tt.tries[min(sent, len(tt.tries)-1)](w)
+					sent++
+					return true
+				}
+				err = change.do(client, vaults[0])
+				p := Explain(err)
+				switch {
+				case p == nil || strings.Contains(err.Error(), "hunter2"):
+					t.Errorf("got %v", err)
+				case tt.want == "" && (!errors.Is(err, need) || p.Reason == Unsure):
+					t.Errorf("got %+v, want that Azure asks for a new sign-in", p)
+				case tt.want != "" && (p.Reason != tt.want || errors.Is(err, need)):
+					t.Errorf("got %+v, want %q", p, tt.want)
+				}
+				// The SDK goes on with a role while Azure is busy, and with nothing else.
+				if sent != tt.sent && !(change.again && sent > tt.sent) {
+					t.Errorf("sent %d times", sent)
+				}
+				if asked := cred.asked[len(cred.asked)-1]; asked.Claims == "" {
+					t.Errorf("the session was last asked for %+v, and not for what Azure wants", asked)
+				}
+			})
+		}
+	}
+}
+
 // A change can get through although its answer does not. Nobody should believe
 // then that nothing has changed. And the SDK would send it again: that could save
 // a secret twice, or undo what others have changed while it waited.
@@ -1161,6 +1264,7 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 		"purge a certificate": {func(c *Client, _ Vault) error { return purge(t, c, Certificate, "old-cert") }, true, false},
 		"GrantReading":        {func(c *Client, v Vault) error { return c.GrantReading(t.Context(), v, user) }, true, true},
 		"AllowAddress":        {func(c *Client, v Vault) error { return c.AllowAddress(t.Context(), v, fakeazure.Address) }, true, false},
+		"Activate":            {func(c *Client, v Vault) error { return activate(t.Context(), c, v) }, false, false},
 	} {
 		for how, tt := range map[string]struct {
 			status  int
@@ -1210,6 +1314,7 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 				v.DeletedKeys = []*fakeazure.Deleted{{Object: secret("old-key", &fakeazure.Version{Key: fakeazure.NewKey()}), At: t0}}
 				v.AddCertificate("old-cert", "old.example", t0, t0.Add(time.Hour))
 				v.DeleteCertificate("old-cert", t0)
+				v.Eligible = []*fakeazure.Eligible{eligible(fakeazure.SecretsUser, inGroup)}
 				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
 				var way http.RoundTripper = az
 				if tt.cut {
