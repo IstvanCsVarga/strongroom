@@ -12,7 +12,10 @@ type Props = {
   vault: string;
   /** found is what Go has read for the refusal that the vault shows, and reads again when asked. Go activates nothing else for it. */
   found: Loaded<Eligibility>;
-  /** active gets what Go says once a role is active: the vault can take some minutes to open then. It gets nothing if the role only may be active. */
+  /**
+   * active gets what Go says once a role is active: the vault can take some minutes to open then. It gets nothing if
+   * the role only may be active. Either way the vault is read again, and the dialog goes with the refusal that it was for.
+   */
   active: (says?: string) => void;
   close: () => void;
 };
@@ -88,7 +91,6 @@ export function ActivateDialog({ vault, found, active, close }: Props) {
         if (!got) return; // the user has said no
         if (got.outcome !== Outcome.Active && got.refusal !== Refusal.AlreadyActive) return setSaid(got);
         active(got.message);
-        close();
       },
       (e) => {
         setBusy(false);
