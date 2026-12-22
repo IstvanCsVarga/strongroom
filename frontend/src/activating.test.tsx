@@ -1375,6 +1375,21 @@ test("after an answer that was not clear, the vault is asked when the dialog clo
   expect(go.Items.mock.calls.length).toBeGreaterThan(tries); // only the vault knows
 });
 
+// What comes of a later request says nothing about the one before it: that role may be active all the same.
+test("after an answer that was not clear, the vault is asked when the dialog closes, also if Azure has refused a request since", async () => {
+  const user = await asked();
+  go.ActivateRole.mockRejectedValueOnce(trouble(Reason.Unsure));
+  await user.click(send());
+  expect((await box().findByRole("alert")).textContent).toMatch(/The role may be active/);
+  go.ActivateRole.mockRejectedValueOnce(trouble(Reason.NotAllowed));
+  await user.click(send());
+  await waitFor(() => expect(box().getByRole("alert").textContent).toMatch(/^Azure does not let you activate this role/));
+  const reads = go.Items.mock.calls.length;
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(go.Items.mock.calls.length).toBeGreaterThan(reads);
+});
+
 test("an unclear answer that something on the network gave says so, and Escape asks the vault as well", async () => {
   const user = await asked();
   const tries = go.Items.mock.calls.length;
