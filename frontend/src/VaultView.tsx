@@ -2,7 +2,7 @@ import type { CancellablePromise } from "@wailsio/runtime";
 import { useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { ActivateDialog } from "./ActivateDialog";
 import type { Target } from "./address";
-import { Kind, problem as explain, Reason, service, tried, until, type Eligibility, type Item, type Problem, type Saved, type Vault } from "./api";
+import { Kind, Level, problem as explain, Reason, service, tried, until, type Eligibility, type Item, type Problem, type Saved, type Vault, type Want } from "./api";
 import { ChangeDialog, complete, told, type Changing, type Report } from "./ChangeDialog";
 import { AppContext, noFiles } from "./context";
 import { ColumnsDialog } from "./ColumnsDialog";
@@ -19,6 +19,7 @@ import { id, kinds, named, plural, sorted, together, unanswered, useItems, type 
 import { KeyDialog, outcome, type Came } from "./KeyDialog";
 import type { At } from "./Menu";
 import { NewMenu } from "./NewMenu";
+import { PolicyDialog } from "./PolicyDialog";
 import { ProtectionDialog } from "./ProtectionDialog";
 import { SecretDialog, type Writing } from "./SecretDialog";
 import { Selection } from "./Selection";
@@ -247,14 +248,30 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
       });
     },
   });
+  // Where access policies keep the user out, they can tick what their own is to allow. That starts with reading
+  // what the vault refuses in view. Go decides whether the vault is one that a policy helps with: this only offers.
+  const [granting, grant] = useState<Want[] | null>(null); // what the dialog for an access policy begins with
   // Only a vault that Azure lists can be changed.
   const fix = !vault
     ? undefined
     : refused && refused.reason === Reason.NoRole
       ? allow("Give yourself access", Reason.NoRole, service.GrantAccess)
-      : refused && refused.reason === Reason.Firewall && refused.public
-        ? allow("Let this address through", Reason.Firewall, service.AllowAddress)
-        : undefined;
+      : refused && refused.reason === Reason.NoPolicy
+        ? { label: "Give yourself an access policy…", run: () => grant(wanted.map((kind) => ({ kind, level: Level.Read }))) }
+        : refused && refused.reason === Reason.Firewall && refused.public
+          ? allow("Let this address through", Reason.Firewall, service.AllowAddress)
+          : undefined;
+  // A policy that has changed takes Azure a moment as well, and Go has said so in its own words. The wait is for
+  // the kinds that the vault keeps back for lack of a policy and that the user has ticked reading for: the policy
+  // opens nothing else. Where there is none of them, no list can tell whether the vault goes by the policy yet,
+  // so the vault only says Go's words.
+  const granted = (says: string, wants: Want[]) => {
+    grant(null);
+    const opens = kinds.filter((k) => lists[k].problem?.reason === Reason.NoPolicy && wants.some((w) => w.kind === k && w.level === Level.Read));
+    if (!opens.length) return setNews({ text: says });
+    waitFor({ reason: Reason.NoPolicy, until: Date.now() + patience, says }, opens);
+    refresh();
+  };
   // Where a company gives its roles for a time, the user may have one to activate. Go is asked once each time that
   // the vault is read and refuses what is in view for lack of a role. What it has found counts for that read only,
   // and for all of it: whoever turns to a kind that is open and back does not have Go asked again.
@@ -787,6 +804,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
       {comparing && <CompareDialog vault={name} vaults={vaults} changed={copied} close={() => compare(false)} />}
       {/* Nor this one, which waits for what Azure makes of a request. */}
       {activating && <ActivateDialog vault={name} found={roles} secrets={wanted.includes(Kind.Secret)} unasked={unasked} hold={(on) => activate(on ? "sent" : "choosing")} active={activated} close={() => activate("")} />}
+      {/* Nor this one, which waits for Go's question and for what Azure makes of the change. */}
+      {granting && <PolicyDialog vault={name} ticked={granting} changed={granted} refresh={refresh} close={() => grant(null)} />}
     </>
   );
 }
