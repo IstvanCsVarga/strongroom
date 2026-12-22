@@ -248,7 +248,28 @@ func (s *Service) Start(ctx context.Context) State {
 	case store.SignedOut:
 		return s.state(nil)
 	case string(auth.MethodBrowser):
-		session, err = s.o.Auth.Resume(ctx, app(saved), saved.Account, tenant)
+		as, refused := s.app(saved)
+		if s.o.Store.Rules().App {
+			// The organization's app signs in to its own tenant and to no other,
+			// wherever the user was before.
+			tenant = as.Tenant
+		}
+		if refused == nil && s.asAnother(saved, as) {
+			refused = errors.New("your organization has set the app that Strongroom signs in as, so sign in again")
+		}
+		if refused != nil {
+			// What is stored is for an app that the organization does not want
+			// here. Its tokens go first. If they cannot be deleted, what the
+			// settings say of that sign-in stays, so that the next start tries
+			// again.
+			if err := s.o.Auth.SignOut(ctx); err != nil {
+				refused = fmt.Errorf("%w. The sign-in from before could not be removed: %w", refused, err)
+			} else if err := s.forget(); err != nil {
+				refused = err
+			}
+			return s.state(s.explain(nil, refused, ""))
+		}
+		session, err = s.o.Auth.Resume(ctx, as, saved.Account, tenant)
 	default:
 		session, err = s.o.Auth.FromCLI(ctx, tenant)
 		if err != nil && saved.SignIn == "" {
@@ -265,8 +286,19 @@ func (s *Service) Start(ctx context.Context) State {
 // SignIn opens the browser and waits for the user. To solve a problem, pass its
 // SignIn. To start afresh, in the account's own tenant, pass nothing.
 func (s *Service) SignIn(ctx context.Context, problem string) (State, error) {
-	wish := s.wish()
 	saved := s.o.Store.Get()
+	as, err := s.app(saved)
+	if err == nil && s.asAnother(saved, as) {
+		// The start could not delete what is stored for the other app. Nobody
+		// signs in as the organization's while that is there.
+		if err = s.o.Auth.SignOut(ctx); err != nil {
+			err = fmt.Errorf("your organization has set the app that Strongroom signs in as, and the sign-in from before could not be removed: %w", err)
+		}
+	}
+	if err != nil {
+		return State{}, s.fail(nil, err)
+	}
+	wish := s.wish()
 	var last struct {
 		Username string `json:"username"`
 	}
@@ -282,7 +314,7 @@ func (s *Service) SignIn(ctx context.Context, problem string) (State, error) {
 		return State{}, s.fail(nil, errors.New("you have signed in again since, or changed the tenant"))
 	}
 
-	session, account, err := s.o.Auth.SignIn(ctx, app(saved), want.request, hint)
+	session, account, err := s.o.Auth.SignIn(ctx, as, want.request, hint)
 	if err != nil {
 		return s.refuse(wish, s.explain(nil, err, ""))
 	}
@@ -303,21 +335,48 @@ func (s *Service) SignIn(ctx context.Context, problem string) (State, error) {
 	return s.state(s.explain(c, err, "")), nil
 }
 
-// app is what to sign in as.
-func app(v store.Settings) auth.App {
-	a, _ := auth.ParseApp(v.AppID, v.AppTenant) // or the Azure CLI
-	return a
+// app is what the browser signs in as: the app in the settings, or the Azure
+// CLI if they have none that can be used. Where the organization's rules name
+// the app, it is that one or none: the Azure CLI's would be more than they
+// allow.
+func (s *Service) app(v store.Settings) (auth.App, error) {
+	a, err := auth.ParseApp(v.AppID, v.AppTenant)
+	if s.o.Store.Rules().App && (err != nil || a.ID == "") {
+		return auth.App{}, errors.New("your organization's rules name an app that Strongroom cannot use, so only the session of the Azure CLI works here")
+	}
+	return a, nil
+}
+
+// asAnother tells whether a sign-in is stored that was made as another app
+// than the one that the organization's rules name.
+func (s *Service) asAnother(saved store.Settings, as auth.App) bool {
+	return s.o.Store.Rules().App && len(saved.Account) > 0 && !signedInAs(saved.Account, as)
+}
+
+// signedInAs tells whether a saved sign-in was made as an app, in the tenant
+// where that is registered: the same ID in another tenant is another app.
+// Microsoft's library notes both with the account.
+func signedInAs(account json.RawMessage, as auth.App) bool {
+	var saved struct {
+		ClientID string `json:"clientId"`
+		TenantID string `json:"tenantId"`
+	}
+	_ = json.Unmarshal(account, &saved)
+	return strings.EqualFold(saved.ClientID, as.ID) && strings.EqualFold(saved.TenantID, string(as.Tenant))
 }
 
 // SetApp changes what the browser sign-in introduces itself as, while nobody is
 // signed in. It tells whether it did, because a made-up app could be there to
 // get at somebody's vaults, so the user has to agree.
 func (s *Service) SetApp(ctx context.Context, id, tenant string) (bool, error) {
+	if s.o.Store.Rules().App {
+		return false, s.fail(nil, errors.New("your organization has set the app that Strongroom signs in as"))
+	}
 	to, err := auth.ParseApp(id, tenant)
 	if err != nil {
 		return false, s.fail(nil, err)
 	}
-	if to == app(s.o.Store.Get()) {
+	if now, _ := s.app(s.o.Store.Get()); to == now {
 		return true, nil
 	}
 	wish := s.wish()
@@ -370,14 +429,19 @@ func (s *Service) UseCLI(ctx context.Context) (State, error) {
 // SignOut forgets the session and deletes its tokens. The Azure CLI's own
 // session is left alone.
 func (s *Service) SignOut(ctx context.Context) State {
+	err := s.forget()
+	return s.state(s.explain(nil, errors.Join(s.o.Auth.SignOut(ctx), err), ""))
+}
+
+// forget drops the session, and what the settings say of the sign-in.
+func (s *Service) forget() error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.wishes++
 	s.change(nil)
-	err := s.o.Store.Update(func(v *store.Settings) {
+	return s.o.Store.Update(func(v *store.Settings) {
 		v.SignIn, v.TenantID, v.Account = store.SignedOut, "", nil
 	})
-	s.mu.Unlock()
-	return s.state(s.explain(nil, errors.Join(s.o.Auth.SignOut(ctx), err), ""))
 }
 
 // Tenants lists the tenants the user can switch to.
@@ -424,12 +488,27 @@ type Settings struct {
 	Notice           string   `json:"notice"`
 	// Folded are the subscriptions whose vaults the list leaves out, by tenant.
 	Folded map[string][]string `json:"folded"`
+	Rules  Rules               `json:"rules"`
+}
+
+// Rules are the settings that the organization holds on this computer, for the
+// window to say so. The settings above are already what counts under them, and
+// nothing that the window sends changes a rule.
+type Rules struct {
+	App              bool   `json:"app"`              // it has set the app to sign in as
+	Updates          string `json:"updates"`          // "off" or "tell" is the most that it allows, and nothing that it has no say
+	ClipboardSeconds int    `json:"clipboardSeconds"` // the longest that it lets a copied secret stay, or 0
+	NoFiles          bool   `json:"noFiles"`          // it allows no files with secrets
+	Unclear          string `json:"unclear"`          // a sentence about what Strongroom did not understand of them
 }
 
 func (s *Service) Settings() Settings {
-	v := s.o.Store.Get()
-	app := app(v)
-	return Settings{v.Theme, v.ClipboardSeconds, v.Pins, v.Columns, app.ID, string(app.Tenant), v.Updates, s.canInstall(), s.o.FromStore, s.o.Version, s.o.Demo, s.o.Notice, v.Folded}
+	v, rules := s.o.Store.Get(), s.o.Store.Rules()
+	app, _ := s.app(v) // or none
+	return Settings{
+		v.Theme, v.ClipboardSeconds, v.Pins, v.Columns, app.ID, string(app.Tenant), v.Updates, s.canInstall(), s.o.FromStore, s.o.Version, s.o.Demo, s.o.Notice, v.Folded,
+		Rules{rules.App, rules.Updates, rules.ClipboardSeconds, rules.NoFiles, rules.Unclear},
+	}
 }
 
 func (s *Service) SetTheme(theme string) error {
@@ -443,10 +522,18 @@ func (s *Service) SetTheme(theme string) error {
 	return nil
 }
 
-// SetClipboardSeconds sets how long a copied secret stays. 0 means forever.
+// SetClipboardSeconds sets how long a copied secret stays. 0 means forever,
+// which is longer than every time that an organization's rule allows.
 func (s *Service) SetClipboardSeconds(seconds int) error {
 	if seconds < 0 || seconds > store.MaxClipboardSeconds {
 		return s.fail(nil, fmt.Errorf("choose between 0 and %d seconds", store.MaxClipboardSeconds))
+	}
+	if most := s.o.Store.Rules().ClipboardSeconds; most > 0 && (seconds == 0 || seconds > most) {
+		long := fmt.Sprintf("%d seconds", most)
+		if most == 1 {
+			long = "1 second"
+		}
+		return s.fail(nil, fmt.Errorf("your organization lets a copied secret stay for %s at most", long))
 	}
 	return s.fail(nil, s.o.Store.Update(func(v *store.Settings) { v.ClipboardSeconds = seconds }))
 }

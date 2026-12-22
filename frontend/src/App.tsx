@@ -83,7 +83,8 @@ export default function App() {
 
   const tenants = useLoad(session?.signedIn ? session.account : "", service.Tenants, { again: `${session?.connection}` });
 
-  const update = useUpdate(settings?.fromStore ? "" : settings?.updates);
+  // Go asks nobody where the organization has switched updates off, so there is nothing to ask Go for.
+  const update = useUpdate(settings?.fromStore || settings?.rules.updates === "off" ? "" : settings?.updates);
 
   if (!settings || !session) return trouble ? <Trouble problem={trouble.problem} /> : <Starting />;
 

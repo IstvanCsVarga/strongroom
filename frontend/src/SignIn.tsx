@@ -12,7 +12,9 @@ import { Trouble } from "./Trouble";
 export function Welcome({ notices }: { notices: ReactNode }) {
   const app = useContext(AppContext);
   const [choosing, setChoosing] = useState(false);
-  const { appId } = app.settings;
+  const { appId, rules } = app.settings;
+  // The organization's rules name an app that cannot be used, so Go refuses the browser. The page puts first what works.
+  const shut = rules.app && !appId;
   return (
     <main className="welcome">
       <div className="notices">{notices}</div>
@@ -20,17 +22,32 @@ export function Welcome({ notices }: { notices: ReactNode }) {
         <Icon.Mark />
         <h1>Strongroom</h1>
         <p>Find, read and copy what your Azure key vaults hold.</p>
-        <button className="primary" autoFocus onClick={() => app.signIn()}>
+        <button
+          className={shut ? undefined : "primary"}
+          autoFocus={!shut}
+          aria-disabled={shut || undefined}
+          title={shut ? "Your organization's rules name an app that Strongroom cannot use." : undefined}
+          onClick={() => shut || app.signIn()}
+        >
           Sign in with your browser
         </button>
-        <button onClick={app.takeCLI}>{app.askingCLI ? "Asking the Azure CLI…" : "Use the Azure CLI"}</button>
+        <button className={shut ? "primary" : undefined} autoFocus={shut} onClick={app.takeCLI}>
+          {app.askingCLI ? "Asking the Azure CLI…" : "Use the Azure CLI"}
+        </button>
         <button className="quiet" onClick={() => setChoosing(true)}>
           Use an app of your company
         </button>
         <small>
-          The browser opens Microsoft's own sign-in page{appId && <>, for your company's app {appId}</>}. If you have run “az login” on this computer, the Azure CLI's session works as well. Strongroom talks to
-          Azure, and asks GitHub whether there is a newer version.
+          {shut ? (
+            // Go refuses the browser then, in these words.
+            "Your organization's rules name an app that Strongroom cannot use, so only the session of the Azure CLI works here. For that, run “az login” on this computer first."
+          ) : (
+            <>The browser opens Microsoft's own sign-in page{appId && <>, for your company's app <span className="whole">{appId}</span></>}. If you have run “az login” on this computer, the Azure CLI's session works as well.</>
+          )}{" "}
+          Strongroom talks to Azure{rules.updates !== "off" && ", and asks GitHub whether there is a newer version"}.
         </small>
+        {/* Whoever cannot sign in for a rule never sees the settings, which say this as well. */}
+        {rules.unclear && <small>{rules.unclear}</small>}
       </section>
       {choosing && <CompanyApp close={() => setChoosing(false)} />}
     </main>
@@ -66,26 +83,30 @@ function CompanyApp({ close }: { close: () => void }) {
     e.preventDefault();
     set(id.trim(), tenant.trim());
   };
-  const field = { ...typed, required: true, pattern: guid, title: "32 letters and digits with hyphens, as Azure shows them" };
+  const held = app.settings.rules.app; // by the organization, so Go would refuse every change
+  const field = { ...typed, required: true, pattern: guid, title: "32 letters and digits with hyphens, as Azure shows them", disabled: held };
+  const hint = held ? "Set by your organization" : undefined;
   return (
     <Dialog title="An app of your company" close={close}>
       <p>Strongroom usually signs in as the Azure CLI. If your company does not allow that, it can register an app for Strongroom. Whoever did that has these two IDs for you.</p>
       <form onSubmit={save}>
-        <Field label="Application (client) ID">{(at) => <input {...at} {...field} value={id} onChange={(e) => setId(e.target.value)} />}</Field>
-        <Field label="Directory (tenant) ID">{(at) => <input {...at} {...field} value={tenant} onChange={(e) => setTenant(e.target.value)} />}</Field>
+        <Field label="Application (client) ID" hint={hint}>{(at) => <input {...at} {...field} value={id} onChange={(e) => setId(e.target.value)} />}</Field>
+        <Field label="Directory (tenant) ID" hint={hint}>{(at) => <input {...at} {...field} value={tenant} onChange={(e) => setTenant(e.target.value)} />}</Field>
         {trouble && <Trouble problem={trouble} />}
         <div className="buttons">
-          {app.settings.appId && (
+          {app.settings.appId && !held && (
             <button type="button" onClick={() => set("", "")}>
               Stop using it
             </button>
           )}
           <button type="button" onClick={close}>
-            Cancel
+            {held ? "Close" : "Cancel"}
           </button>
-          <button className="primary" aria-disabled={busy}>
-            Save
-          </button>
+          {!held && (
+            <button className="primary" aria-disabled={busy}>
+              Save
+            </button>
+          )}
         </div>
       </form>
     </Dialog>

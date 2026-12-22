@@ -55,3 +55,6 @@ export type App = {
 };
 
 export const AppContext = createContext<App>(null!);
+
+/** noFiles is what a button for a file with secrets says where the organization forbids such files, and nothing elsewhere. Go refuses them there. */
+export const noFiles = (app: App) => (app.settings.rules.noFiles ? "Your organization does not allow files with secrets." : "");

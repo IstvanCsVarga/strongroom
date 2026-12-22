@@ -4,7 +4,7 @@ import { Reason, type Problem } from "./api";
 import { ada, fabrikam, go, next, trouble } from "./test/go";
 import { later, open, start } from "./test/setup";
 
-const settings = { theme: "system", clipboardSeconds: 30, pins: [], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {} };
+const settings = { theme: "system", clipboardSeconds: 30, pins: [], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {}, rules: { app: false, updates: "", clipboardSeconds: 0, noFiles: false, unclear: "" } };
 const theme = () => document.documentElement.dataset.theme;
 
 test("the theme follows the system or the setting", async () => {

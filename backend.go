@@ -10,6 +10,7 @@ import (
 	"github.com/IstvanCsVarga/strongroom/internal/app"
 	"github.com/IstvanCsVarga/strongroom/internal/auth"
 	"github.com/IstvanCsVarga/strongroom/internal/egress"
+	"github.com/IstvanCsVarga/strongroom/internal/policy"
 	"github.com/IstvanCsVarga/strongroom/internal/store"
 	"github.com/IstvanCsVarga/strongroom/internal/update"
 )
@@ -27,7 +28,9 @@ func backend() (app.Options, error) {
 	if err != nil {
 		return app.Options{}, err
 	}
-	settings, err := store.Open(filepath.Join(dir, "Strongroom", "settings.json"))
+	// The rules of an organization are read here, once. They count until
+	// Strongroom quits, and nothing that it does later changes them.
+	settings, err := store.OpenUnder(filepath.Join(dir, "Strongroom", "settings.json"), policy.Read())
 	notice := ""
 	if err != nil {
 		notice = err.Error()
