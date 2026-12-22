@@ -33,8 +33,12 @@ const noRoles: Eligibility = { roles: [], problem: null };
 const pause = 10_000; // between two looks at whether a vault lets the user in by now
 const patience = 600_000; // which is what Azure says that new roles can take
 
-/** Wait is for a change that Azure takes a while to act on: what the vault refuses for until then, until when the window looks, and Go's words about the change if it has any. */
-type Wait = { reason: Reason; until: number; says?: string };
+/**
+ * Wait is for a change that Azure takes a while to act on: what the vault refuses for until then, until when the
+ * window looks, and Go's words about the change if it has any. A quiet one is for what the vault listed when the
+ * change was made: nobody hears that it has opened, unless the vault has kept it back since.
+ */
+type Wait = { reason: Reason; until: number; says?: string; quiet?: boolean };
 /** promised is what the window says of a change while all in view waits for it. */
 const promised = (wait: Wait) =>
   wait.says ?? (wait.reason === Reason.Firewall ? "The firewall has its new rule. It can take a few minutes until it works." : "You have the roles now. It can take up to ten minutes until they work.");
@@ -172,9 +176,11 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   // What has opened is said of the kinds that were looked at for it. Another change, for other kinds, does not
   // make it a word about those.
   const [opened, setOpened] = useState<Kind[] | null>(null);
+  const withheld = useRef<Partial<Record<Kind, Wait>>>({}); // the wait of each kind during which the vault has kept that kind back
   useEffect(() => {
     if (reading) return;
-    const open = awaited.filter((k) => !lists[k].problem);
+    for (const k of kinds) if (lists[k].problem) withheld.current[k] = waits[k];
+    const open = awaited.filter((k) => !lists[k].problem && !(waits[k]!.quiet && withheld.current[k] !== waits[k]));
     setOpened((old) => (waiting || !open.length ? null : old?.join() === open.join() ? old : open));
     if (!waiting) return;
     const timer = setTimeout(() => check(awaited), pause);
@@ -342,9 +348,16 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   // that role opens. Without Go's words, only the vault knows whether a role is active.
   const activated = (says?: string, opens: Kind[] = [], values = false) => {
     activate("");
-    // Where the dialog was for the values, the vault lists its secrets already. What it does not keep back is not
-    // waited for, and nobody hears that it has opened.
-    if (says) waitFor({ reason: Reason.NoRole, until: Date.now() + patience, says }, reader ? opens.filter((k) => lists[k].problem) : opens);
+    if (says) {
+      const wait = { reason: Reason.NoRole, until: Date.now() + patience, says };
+      // All that the role opens is waited for, also what the vault did not keep back when the request was sent.
+      // Where the dialog was for the values, that is the secrets: the vault listed them, as far as anybody knew,
+      // and it can refuse them by now, because a role that the user had before may have ended. Nobody hears
+      // that such a kind has opened, unless the vault keeps it back first.
+      const listed = opens.filter((k) => !lists[k].problem);
+      waitFor(wait, opens.filter((k) => !listed.includes(k)));
+      waitFor({ ...wait, quiet: true }, listed);
+    }
     // What Azure has refused before a role that reads values was active says nothing about now.
     if (says && values) {
       setDue(Date.now() + patience);

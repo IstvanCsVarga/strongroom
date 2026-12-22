@@ -871,6 +871,22 @@ test("when a second role is active, nobody hears that its kinds are open before 
   expect(heard.at(-1)).toMatch(/keys are open now/i);
 });
 
+// The role opens all of the vault, and the vault listed its secrets before.
+test("of what the vault listed when a role became active, nobody hears that it has opened", async () => {
+  const user = await partly();
+  await user.click(await screen.findByRole("button", { name: "Details" })); // of the keys
+  await user.click(await offer());
+  go.ActivateRole.mockResolvedValueOnce(became(Outcome.Active, active));
+  await user.click(send());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await later(1000);
+  keeps({});
+  await later(10_100);
+  await view(user, "All");
+  expect(rows()).toHaveLength(5);
+  expect(panel().getByRole("status").textContent).toBe("Keys and certificates are open now");
+});
+
 // Each kind waits for what was done for it. What is done for other kinds later is not about it.
 test("a second role that is active does not end the wait for the first one", async () => {
   const crypto = role("Key Vault Crypto User", { handle: "Kk55Ll", reads: [Kind.Key] });
@@ -1996,8 +2012,9 @@ test("a role that shows names and was activated for the vault leaves the values 
   await user.click(send());
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Aa11Bb", 60, ""]);
-  // What was said of the first role stays as it was said, and is not said again.
-  expect(panel().getByRole("status").textContent).toBe(`payments-prod is open now${active}${then}`);
+  // The secrets wait for the second role now. The vault listed them when that one became active, so nothing says
+  // that they have opened. What the first role has opened besides them is open as it was.
+  expect(panel().getByRole("status").textContent).toBe(`Keys and certificates are open now${active}${then}`);
   expect(go.Reveal).toHaveBeenCalledOnce();
 });
 
@@ -2023,6 +2040,32 @@ test("a role for the values that opens more of the vault has the rest waited for
   watch.disconnect();
   expect(heard.at(-1)).toBe(`Keys and certificates are open now${active}${then}`);
   expect(heard.filter((said) => /secrets are open now|payments-prod is open now/i.test(said))).toEqual([]);
+  expect(go.Reveal).toHaveBeenCalledOnce();
+});
+
+// The lists on screen can be from a role that has ended since. Azure refuses them as well then, until the new
+// role works.
+test("a role for the values that is active after an older role has ended has the vault wait for what it opens, which comes by itself", async () => {
+  const user = await closed([narrow, wide]);
+  await user.click(await offer());
+  go.Items.mockRejectedValue(trouble(Reason.NoRole));
+  go.ActivateRole.mockResolvedValueOnce(became(Outcome.Active, active));
+  go.EligibleRoles.mockResolvedValue({ roles: [wide], problem: null });
+  await user.click(send());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await later(1000);
+  // The role opens the secrets. The vault waits for them, and says of the rest alone that the user has no access.
+  expect(panel().getByRole("status").textContent).toBe(
+    `${active}${then}${active} Secrets are still missing. They come by themselves, as soon as Azure lets you see them.Keys and certificates are missing. You don't have access to this.Details`,
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Activate a role…" })).toBeNull();
+  expect(go.EligibleRoles).toHaveBeenCalledOnce();
+  keeps({ [Kind.Key]: Reason.NoRole, [Kind.Certificate]: Reason.NoRole });
+  await later(10_100);
+  expect(rows()).toHaveLength(3);
+  // The vault has kept the secrets back meanwhile, so it says that they are open.
+  expect(panel().getByRole("status").textContent).toBe(`Secrets are open now${active}${then}Keys and certificates are missing. You don't have access to this.Details`);
   expect(go.Reveal).toHaveBeenCalledOnce();
 });
 
