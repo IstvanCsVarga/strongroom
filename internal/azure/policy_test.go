@@ -81,12 +81,14 @@ func allowed(p *fakeazure.Policy) map[string]string {
 // Strongroom writes Azure's permissions itself, and this is every one that it
 // has. Nothing that cannot be undone is among them, and nothing that reaches
 // further than what is in the vault: no purging, no backup or restore, nothing
-// that a key does, no issuers or contacts, no storage accounts.
+// that a key does, no issuers or contacts, no storage accounts. Nor is there
+// one that Strongroom has no use for itself: it changes no key and no
+// certificate that is there, and imports no key.
 func TestWhatATickAllows(t *testing.T) {
 	table := map[Want]string{
 		{Secret, Read}: "secrets: get list", {Secret, Write}: "secrets: set", {Secret, Delete}: "secrets: delete recover",
-		{Key, Read}: "keys: get list", {Key, Write}: "keys: create update import", {Key, Delete}: "keys: delete recover",
-		{Certificate, Read}: "certificates: get list", {Certificate, Write}: "certificates: create update import", {Certificate, Delete}: "certificates: delete recover",
+		{Key, Read}: "keys: get list", {Key, Write}: "keys: create", {Key, Delete}: "keys: delete recover",
+		{Certificate, Read}: "certificates: get list", {Certificate, Write}: "certificates: create import", {Certificate, Delete}: "certificates: delete recover",
 	}
 	n := 0
 	for kind, levels := range ticks {

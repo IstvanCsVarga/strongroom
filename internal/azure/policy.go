@@ -18,7 +18,7 @@ type Level string
 
 const (
 	Read   Level = "read"   // see what is there, and read it
-	Write  Level = "write"  // make it and change it
+	Write  Level = "write"  // make it, and add a version to it
 	Delete Level = "delete" // delete it, and bring it back
 )
 
@@ -32,11 +32,12 @@ type Want struct {
 // Azure's words. Nobody can ask it for another one: not for purging, which
 // cannot be undone, nor for backup and restore, for what a key does, such as
 // signing, for the issuers and contacts of certificates, or for anything about
-// storage accounts.
+// storage accounts. A tick is for what Strongroom does itself and no more, so
+// there is no "update" for keys and certificates, and no "import" for keys.
 var ticks = map[Kind]map[Level][]string{
 	Secret:      {Read: {"get", "list"}, Write: {"set"}, Delete: {"delete", "recover"}},
-	Key:         {Read: {"get", "list"}, Write: {"create", "update", "import"}, Delete: {"delete", "recover"}},
-	Certificate: {Read: {"get", "list"}, Write: {"create", "update", "import"}, Delete: {"delete", "recover"}},
+	Key:         {Read: {"get", "list"}, Write: {"create"}, Delete: {"delete", "recover"}},
+	Certificate: {Read: {"get", "list"}, Write: {"create", "import"}, Delete: {"delete", "recover"}},
 }
 
 var (
