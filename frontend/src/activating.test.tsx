@@ -10,8 +10,8 @@ const narrow = role("Key Vault Secrets User", { handle: "Zk3vQ7", place: Place.I
 const wide = role("Key Vault Administrator", { handle: "p9XuB2", place: Place.InSubscription, where: "the whole subscription Production", until: days(90) });
 
 // What Go says of an activation. The window has no words of its own for these.
-const active = "The role is active. Azure can take some minutes until the vault opens.";
-const already = "Azure says that this role is active already. It can take some minutes until the vault opens.";
+const active = "The role is active. Azure can take some minutes until it works.";
+const already = "Azure says that this role is active already. It can take some minutes until it works.";
 const waits = "Azure has the request, but somebody has to approve it before the role is active. Ask whoever approves this role, then try the vault again.";
 const started = "Azure has the request, but has not said yet that the role is active. Try the vault again in a few minutes.";
 const tooLong = "Azure does not give this role for so long. Choose a shorter time.";

@@ -196,7 +196,7 @@ func TestActivateRoleAsksTheTruth(t *testing.T) {
 			}
 		})
 		got, err := f.ActivateRole(t.Context(), "payments-prod", f.offered(t, "payments-prod")[0].Handle, tt.minutes, tt.why)
-		const active = "The role is active. Azure can take some minutes until the vault opens."
+		const active = "The role is active. Azure can take some minutes until it works."
 		if err != nil || got == nil || *got != (Activation{Outcome: azure.Active, Message: active}) {
 			t.Fatalf("%s: got %+v, %v", tt.scope, got, err)
 		}
@@ -412,6 +412,8 @@ func TestActivateRoleQuotesWhatOthersWrite(t *testing.T) {
 }
 
 // What Azure made of the request is told in words that say what to do next.
+// The role of this test reads secrets only, so none of them says that the
+// vault opens.
 func TestActivateRoleSaysWhatHappened(t *testing.T) {
 	for name, tt := range map[string]struct {
 		set  func(*fakeazure.Eligible)
@@ -435,7 +437,7 @@ func TestActivateRoleSaysWhatHappened(t *testing.T) {
 		"somebody said no": {func(e *fakeazure.Eligible) { e.Status = "Denied" }, "x",
 			Activation{azure.Refused, azure.Denied, "Azure says that the request was denied. Ask whoever approves this role."}},
 		"it is on already": {func(e *fakeazure.Eligible) { e.Since, e.For = time.Now(), time.Hour }, "x",
-			Activation{azure.Refused, azure.AlreadyActive, "Azure says that this role is active already. It can take some minutes until the vault opens."}},
+			Activation{azure.Refused, azure.AlreadyActive, "Azure says that this role is active already. It can take some minutes until it works."}},
 		"not eligible any more": {func(e *fakeazure.Eligible) { e.Until = time.Now() }, "x",
 			Activation{azure.Refused, azure.NotEligible, "Azure says that you are not eligible for this role any more. Ask whoever gave it to you."}},
 	} {
@@ -451,6 +453,9 @@ func TestActivateRoleSaysWhatHappened(t *testing.T) {
 			}
 			if sent := f.activations(); len(sent) != 1 || len(f.questions) != 1 {
 				t.Errorf("sent %v after asking %+v", sent, f.questions)
+			}
+			if strings.Contains(got.Message, "vault opens") {
+				t.Errorf("it says %q for a role that opens the secrets only", got.Message)
 			}
 			text, _ := json.Marshal(got)
 			for _, secret := range []string{fakeazure.ObjectID, "/subscriptions/", e.ID, "RoleAssignment", "Rule", "claims"} {

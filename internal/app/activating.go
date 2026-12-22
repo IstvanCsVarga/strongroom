@@ -171,11 +171,12 @@ func span(minutes int) string {
 }
 
 // said puts what has become of a request in words that say what to do next.
-// None of them are Azure's.
+// None of them are Azure's, and none says that the vault opens: a role can be
+// for a part of what is in it.
 func said(a azure.Activation) string {
 	switch a.Outcome {
 	case azure.Active:
-		return "The role is active. Azure can take some minutes until the vault opens."
+		return "The role is active. Azure can take some minutes until it works."
 	case azure.Waiting:
 		return "Azure has the request, but somebody has to approve it before the role is active. Ask whoever approves this role, then try the vault again."
 	case azure.Started:
@@ -193,7 +194,7 @@ func said(a azure.Activation) string {
 	case azure.Denied:
 		return "Azure says that the request was denied. Ask whoever approves this role."
 	case azure.AlreadyActive:
-		return "Azure says that this role is active already. It can take some minutes until the vault opens."
+		return "Azure says that this role is active already. It can take some minutes until it works."
 	case azure.NotEligible:
 		return "Azure says that you are not eligible for this role any more. Ask whoever gave it to you."
 	}
