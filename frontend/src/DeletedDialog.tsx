@@ -27,6 +27,8 @@ type Row = { kind: Listed; name: string; deleted: string };
 const called = ({ kind, name }: Pick<Row, "kind" | "name">, the = "the") => (kind === Kind.Secret ? name : `${the} ${kind} ${name}`);
 /** same tells a row by the time when it was deleted as well: another one can get its name, and be deleted later. */
 const same = (a: Row, b: Row) => a.kind === b.kind && a.name === b.name && a.deleted === b.deleted;
+/** unsure says whether a change has no clear answer. It may have been made then, so nobody is told that it went wrong. */
+const unsure = (e: unknown) => problem(e).reason === Reason.Unsure;
 
 /**
  * DeletedDialog lists what is deleted and Azure still keeps, brings it back and
@@ -93,7 +95,7 @@ export function DeletedDialog({ vault, shown, back, tell, close }: Props) {
         setTrouble({ problem: problem(e), change: "recover", kind: row.kind });
         if (now.current.shown) return;
         now.current.back();
-        now.current.tell(`Bringing ${called(row)} back went wrong. The deleted items say why.`, true);
+        now.current.tell(unsure(e) ? `It is not clear whether ${called(row)} is back. The deleted items say more.` : `Bringing ${called(row)} back went wrong. The deleted items say why.`, true);
       },
     );
   };
@@ -114,7 +116,7 @@ export function DeletedDialog({ vault, shown, back, tell, close }: Props) {
         setTrouble({ problem: problem(e), change: "purge", kind: row.kind });
         // It may be purged all the same, or it is not what the list shows any more.
         read[row.kind].reload();
-        if (!now.current.shown) now.current.tell(`The purge of ${called(row)} went wrong. The deleted items say why.`, true);
+        if (!now.current.shown) now.current.tell(unsure(e) ? `It is not clear whether ${called(row)} was purged. The deleted items say more.` : `The purge of ${called(row)} went wrong. The deleted items say why.`, true);
       },
     );
   };
