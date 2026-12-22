@@ -34,7 +34,7 @@ Get the file for your computer from the [releases page](https://github.com/Istva
 | Computer | File |
 |---|---|
 | macOS 13 or newer, Apple silicon or Intel | `Strongroom-*.dmg` |
-| Windows 10 or 11, x64 or ARM | `Strongroom-*-setup.exe` |
+| Windows 10 or 11, x64 or ARM | `Strongroom-*-setup.exe`, or from the [Microsoft Store](https://apps.microsoft.com/detail/9MWN6S0T16NX) |
 | Ubuntu 24.04, Debian 13, or newer | `strongroom_*_amd64.deb`, on ARM `strongroom_*_arm64.deb` |
 | Fedora | `strongroom_*_amd64.rpm`, on ARM `strongroom_*_arm64.rpm` |
 
@@ -60,7 +60,9 @@ If you download a new version yourself, macOS wants this again. After every upda
 
 ### Windows
 
-Run the installer. It needs no administrator, and installs Strongroom only for you. If your PC does not have WebView2 yet, it gets that from Microsoft. It is not signed yet, so Windows may say that it protected your PC. Then choose **More info** and **Run anyway**.
+The easiest way is the [Microsoft Store](https://apps.microsoft.com/detail/9MWN6S0T16NX), where Strongroom is called "Strongroom for Azure Key Vault". Microsoft has tried and signed that copy, so Windows does not warn about it, and the Store installs its new versions.
+
+Or run the installer from the releases page. It needs no administrator, and installs Strongroom only for you. If your PC does not have WebView2 yet, it gets that from Microsoft. It is not signed yet, so Windows may say that it protected your PC. Then choose **More info** and **Run anyway**.
 
 ### Linux
 
