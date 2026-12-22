@@ -606,6 +606,48 @@ func TestCreateKeyOnlyWhereTheNameIsFree(t *testing.T) {
 	}
 }
 
+// Azure answers with a list, which is empty where the name has no key, and
+// every entry of it says which key it is about. An answer without a list, or
+// with an entry that nobody can read, does not say that the name is free: it
+// is not Azure's, or not all of it. A new key would become a version of the
+// key that has the name.
+func TestCreateKeyNeedsAListToKnowThatTheNameIsFree(t *testing.T) {
+	for _, body := range []string{``, `{}`, `null`, `[]`, `{"value":null}`, `{"value":{}}`, `{"value":[null]}`, `{"value":[{}]}`, `{"value":[{"attributes":{"enabled":true}}]}`, `{"value":[{"kid":"k"}]}`, `{"nextLink":null}`} {
+		v := stocked()
+		az := fakeazure.New(v)
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" || r.URL.Path != "/keys/k/versions" {
+				return false
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+			return true
+		}
+		client, _ := connect(az)
+		_, err := client.CreateKey(t.Context(), "myvault", KeySpec{Name: "k", Kind: "EC", Curve: "P-256"})
+		if p := Explain(err); p == nil || p.Reason == Exists || p.Reason == Unsure {
+			t.Errorf("%s: got %+v", body, p)
+		}
+		if c := changes(az); len(c) != 0 || len(v.Keys[0].Versions) != 1 {
+			t.Errorf("%s: sent %v", body, c)
+		}
+	}
+
+	// An empty list is Azure's word that the name is free.
+	az := fakeazure.New(stocked())
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Authorization") == "" || r.URL.Path != "/keys/new/versions" {
+			return false
+		}
+		_, _ = w.Write([]byte(`{"value":[],"nextLink":null}`))
+		return true
+	}
+	client, _ := connect(az)
+	if _, err := client.CreateKey(t.Context(), "myvault", KeySpec{Name: "new", Kind: "EC", Curve: "P-256"}); err != nil || len(changes(az)) != 1 {
+		t.Errorf("an empty list: got %v, sent %v", err, changes(az))
+	}
+}
+
 // Azure keeps the name of a deleted key, and of the key of a deleted
 // certificate, for as long as they can come back.
 func TestCreateKeyWithADeletedName(t *testing.T) {

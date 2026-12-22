@@ -55,15 +55,25 @@ func CheckKey(spec KeySpec) error {
 }
 
 // CreateKey makes a new key. If the name is taken, it changes nothing: Key
-// Vault itself would add a version to the key that is there.
+// Vault itself would add a version to the key that is there. Azure's answer
+// about the versions of the name is a list, an empty one where the name is
+// free, and each entry says which key it is about. The SDK also takes an
+// answer without a list, and an entry that says nothing. Neither tells that
+// the name is free, so nothing is sent then.
 func (c *Client) CreateKey(ctx context.Context, vault string, spec KeySpec) (Item, error) {
 	if err := CheckKey(spec); err != nil {
 		return Item{}, err
 	}
-	versions, err := c.versions(vault, Key, spec.Name)
+	v, err := c.open(vault)
 	if err != nil {
 		return Item{}, err
 	}
+	unread := false
+	versions := list("/keys/"+spec.Name+"/versions", v.keys.NewListKeyPropertiesVersionsPager(spec.Name, nil), func(p azkeys.ListKeyPropertiesVersionsResponse) []Item {
+		items := convert(p.Value, keyItem)
+		unread = p.Value == nil || len(items) != len(p.Value)
+		return items
+	})
 	reading, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
 	for versions.More() {
@@ -73,6 +83,9 @@ func (c *Client) CreateKey(ctx context.Context, vault string, spec KeySpec) (Ite
 		}
 		if err != nil {
 			return Item{}, late(reading, err)
+		}
+		if unread {
+			return Item{}, &finding{Intercepted, "what came back for the versions of " + spec.Name + " is not a list as Azure sends it, so the key was not made"}
 		}
 		if len(page) > 0 && page[0].Managed {
 			return Item{}, &finding{Exists, fmt.Sprintf("%s already has a key named %s, which belongs to a certificate", vault, spec.Name)}
