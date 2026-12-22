@@ -490,18 +490,19 @@ func TestAccessPoliciesThatAzureDoesNotTake(t *testing.T) {
 func TestAnAccessPolicyNeedsAYesAboutItsVault(t *testing.T) {
 	const in = "/subscriptions/00000000-0000-0000-0000-00000000000a/resourceGroups/"
 	const own = in + "RG-Shared/providers/Microsoft.KeyVault/vaults/oldvault"
+	const other = "the answer was a yes about something else than oldvault"
 	for name, tt := range map[string]struct {
-		id    string
-		clear bool
+		id   string
+		says string // nothing if the yes is clear
 	}{
-		"its access policies":                {own + "/accessPolicies/", true},
-		"the same in other letters":          {strings.ToUpper(own + "/accessPolicies/"), true},
-		"the vault itself":                   {own, true},
-		"another vault":                      {in + "RG-Shared/providers/Microsoft.KeyVault/vaults/other/accessPolicies/", false},
-		"a vault whose name begins the same": {own + "2/accessPolicies/", false},
-		"a vault of that name elsewhere":     {in + "rg-other/providers/Microsoft.KeyVault/vaults/oldvault/accessPolicies/", false},
-		"something that is no vault":         {in + "RG-Shared", false},
-		"nothing":                            {"", false},
+		"its access policies":                {own + "/accessPolicies/", ""},
+		"the same in other letters":          {strings.ToUpper(own + "/accessPolicies/"), ""},
+		"the vault itself":                   {own, ""},
+		"another vault":                      {in + "RG-Shared/providers/Microsoft.KeyVault/vaults/other/accessPolicies/", other},
+		"a vault whose name begins the same": {own + "2/accessPolicies/", other},
+		"a vault of that name elsewhere":     {in + "rg-other/providers/Microsoft.KeyVault/vaults/oldvault/accessPolicies/", other},
+		"something that is no vault":         {in + "RG-Shared", other},
+		"nothing":                            {"", "the answer was a yes that does not say to what"},
 	} {
 		v := withPolicies()
 		client, az, known := listed(t, v)
@@ -515,9 +516,9 @@ func TestAnAccessPolicyNeedsAYesAboutItsVault(t *testing.T) {
 		}
 		err := allowMore(t.Context(), client, known, Want{Secret, Read})
 		switch p := Explain(err); {
-		case tt.clear && err != nil:
+		case tt.says == "" && err != nil:
 			t.Errorf("%s: got %v", name, err)
-		case !tt.clear && (p == nil || p.Reason != Unsure || p.Intercepted || !strings.Contains(p.Message, "the answer was a yes")):
+		case tt.says != "" && (p == nil || p.Reason != Unsure || p.Intercepted || p.Message != tt.says):
 			t.Errorf("%s: got %+v", name, p)
 		}
 		if c := changes(az); len(c) != 1 {
