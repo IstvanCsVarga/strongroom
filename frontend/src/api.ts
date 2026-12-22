@@ -31,9 +31,9 @@ export function problem(e: unknown): Problem {
 }
 
 /**
- * tried is problem for a change that was sent to Go. What Go refuses comes with its reason, and has not begun or has
- * got a clear no. Anything else, such as a crash in Go, is no answer of Go's: nobody knows how far the change has
- * come by then, so it is no clear answer.
+ * tried is problem for a change that was sent to Go. What Go says about one comes with its reason, also that there
+ * was no clear answer. Anything else, such as a crash in Go, is no answer of Go's: nobody knows how far the change
+ * has come by then, so that is no clear answer either.
  */
 export function tried(e: unknown): Problem {
   const why = problem(e);
