@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/IstvanCsVarga/strongroom/internal/azure"
 )
@@ -122,6 +123,12 @@ func (s *Service) NewKeyVersion(ctx context.Context, vault, name string) (*azure
 		Text: "In " + vault + ", as " + sized(like.Like) + ", like the current version. Whatever uses this key without naming a version takes the new one. " +
 			stay + "\nIt gets the tags of the current version, and it does not expire.",
 		Action: "Create",
+	}
+	// Somebody may count on the date of the current version.
+	if like.Expires != nil && like.Expires.After(time.Now()) {
+		q.Text += "\nThe current version expires on " + like.Expires.Local().Format(moment) + ", the new one gets no date, so a rule that renews the key before that date no longer does."
+	} else if like.Expires != nil {
+		q.Text += "\nThe current version expired on " + like.Expires.Local().Format(moment) + ", and the new one gets no date."
 	}
 	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {
 		return nil, s.fail(c, err)

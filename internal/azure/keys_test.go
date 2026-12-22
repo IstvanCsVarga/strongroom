@@ -737,7 +737,7 @@ func TestNewKeyVersion(t *testing.T) {
 		})
 		asked := asking(az)
 		seen, err := client.Renewable(t.Context(), "myvault", "a")
-		if err != nil || seen.Like != tt.spec || !slices.Equal(seen.Operations, tt.ops) || len(changes(az)) != 1 {
+		if err != nil || seen.Like != tt.spec || !slices.Equal(seen.Operations, tt.ops) || seen.Expires == nil || !seen.Expires.Equal(later) || len(changes(az)) != 1 {
 			t.Fatalf("%s: got %+v, %v, and sent %v", tt.kind, seen, err, changes(az))
 		}
 		added, err := client.NewKeyVersion(t.Context(), "myvault", "a", seen)

@@ -186,6 +186,31 @@ func TestNewKeyVersionOfAnRSAKey(t *testing.T) {
 	}
 }
 
+// A date belongs to a version, and the new one gets none. Somebody may count
+// on the date of the current version, such as a rule that makes a new version
+// some days before it. The question says so, with the date.
+func TestNewKeyVersionOfAKeyWithADate(t *testing.T) {
+	const vault = "payments-prod"
+	f := signedIn(t)
+	f.answer = func(Question) bool { return false }
+	for _, tt := range []struct {
+		expires time.Time
+		says    string
+	}{
+		{time.Now().AddDate(0, 1, 0), "\nIt gets the tags of the current version, and it does not expire.\nThe current version expires on %s, the new one gets no date, so a rule that renews the key before that date no longer does."},
+		{time.Now().AddDate(0, -1, 0), "\nIt gets the tags of the current version, and it does not expire.\nThe current version expired on %s, and the new one gets no date."},
+	} {
+		f.questions = nil
+		f.azure.Change(func() { f.vaults[0].Keys[0].Versions[0].Expires = tt.expires })
+		if i, err := f.NewKeyVersion(t.Context(), vault, "signing"); i != nil || err != nil {
+			t.Fatalf("got %+v, %v", i, err)
+		}
+		if want := fmt.Sprintf(tt.says, tt.expires.Local().Format(moment)); len(f.questions) != 1 || !strings.HasSuffix(f.questions[0].Text, want) {
+			t.Errorf("asked %+v, want %q", f.questions, want)
+		}
+	}
+}
+
 // The window says what a new key should be like, and Go checks all of it
 // before it asks anybody: the name, the kind, the size or the curve, and the
 // date. The question says where the key is made and what it is. A name that

@@ -127,9 +127,10 @@ func parameters(spec KeySpec, operations []string, tags map[string]*string) azke
 // Renewable is the current version of a key as somebody has looked at it, for
 // a new version like it.
 type Renewable struct {
-	Like       KeySpec  // what a new version would be: of this kind and size or curve, without a date
-	Operations []string // what the current version can be used for, as a new one could
-	version    string   // which version that is
+	Like       KeySpec    // what a new version would be: of this kind and size or curve, without a date
+	Operations []string   // what the current version can be used for, as a new one could
+	Expires    *time.Time // when the current version expires, if it does. A new one has no date
+	version    string     // which version that is
 	updated    time.Time
 }
 
@@ -171,7 +172,7 @@ func (c *Client) current(ctx context.Context, vault, name string) (Renewable, ma
 	for _, op := range k.KeyOps {
 		now.Operations = append(now.Operations, string(value(op)))
 	}
-	now.version, now.updated = newItem(Key, (*string)(k.KID), nil).Version, value(a.Updated)
+	now.Expires, now.version, now.updated = utc(a.Expires), newItem(Key, (*string)(k.KID), nil).Version, value(a.Updated)
 	unlike := ""
 	switch {
 	case value(got.Managed):
