@@ -1557,20 +1557,22 @@ func TestAChangeWhoseAnswerNeverEnds(t *testing.T) {
 	}{
 		"CreateSecret": {func(ctx context.Context, c *Client) error {
 			return item(c.CreateSecret(ctx, "myvault", "b", "hunter2", Properties{Enabled: true}))
-		}, 2},
+		}, 3},
 		"CopySecret": {func(ctx context.Context, c *Client) error {
 			return item(c.CopySecret(ctx, "myvault", "a", "myvault", "b"))
-		}, 2},
-		"DeleteListed":  {func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", inList("a")) }, 0},
-		"Enable":        {func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", inList("a"), false) }, 1},
-		"CreateKey":     {keyChanges["CreateKey"].do, 1},
-		"NewKeyVersion": {keyChanges["NewKeyVersion"].do, 1},
+		}, 3},
+		"DeleteListed":      {func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", inList("a")) }, 1},
+		"Enable":            {func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", inList("a"), false) }, 2},
+		"CreateKey":         {keyChanges["CreateKey"].do, 2},
+		"NewKeyVersion":     {keyChanges["NewKeyVersion"].do, 2},
+		"DeleteKey":         {keyChanges["DeleteKey"].do, 2},
+		"DeleteCertificate": {keyChanges["DeleteCertificate"].do, 1}, // its secret goes with it
 	} {
 		change := tt.change
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				v := vault("myvault")
-				v.Secrets, v.Keys = []*fakeazure.Object{secret("a")}, []*fakeazure.Object{key("k", &fakeazure.Version{ID: only})}
+				v := stocked() // a certificate, which has a secret
+				v.Secrets = append(v.Secrets, secret("a"))
 				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }, stalls: true}
 				client := New(&fakeCredential{}, egress.New(az))
 				ctx, giveUp := context.WithCancel(t.Context())

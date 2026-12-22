@@ -281,7 +281,9 @@ func (c *Client) DeleteCertificate(ctx context.Context, vault, name string, seen
 // delete sends the deletion of a key or of a certificate, once, and waits until
 // Azure has finished it, as Settled does for secrets: until the thing is among
 // the deleted ones, or the look at them gets an answer that will stay the same.
-// The look before it has an end: after that nothing is sent.
+// The look before it has an end: after that nothing is sent. So has the
+// deletion, as the making of a key has: its answer can begin and never end,
+// and then nobody knows whether Azure has made it.
 func (c *Client) delete(ctx context.Context, vault string, kind Kind, name string, seen Removable) error {
 	look := c.DeletableKey
 	if kind == Certificate {
@@ -298,7 +300,8 @@ func (c *Client) delete(ctx context.Context, vault string, kind Kind, name strin
 	if err != nil {
 		return err
 	}
-	change := once(ctx)
+	change, cancel := context.WithTimeout(once(ctx), patience)
+	defer cancel()
 	var id string
 	if kind == Certificate {
 		was, e := v.certificates.DeleteCertificate(change, name, nil)
@@ -313,8 +316,8 @@ func (c *Client) delete(ctx context.Context, vault string, kind Kind, name strin
 	if err := named(id); err != nil {
 		return err
 	}
-	waiting, cancel := context.WithTimeout(ctx, patience)
-	defer cancel()
+	waiting, stop := context.WithTimeout(ctx, patience)
+	defer stop()
 	settle(waiting, func() bool {
 		if kind == Certificate {
 			_, err = v.certificates.GetDeletedCertificate(waiting, name, nil)
