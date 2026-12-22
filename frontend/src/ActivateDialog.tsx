@@ -256,15 +256,14 @@ export function ActivateDialog({ vault, found, secrets, unasked, hold, active, c
             <p key={unasked ?? "none"} ref={reveal}>
               {unasked ?? `There is no role to activate for ${vault} any more.`}
             </p>
-          ) : moved ? (
-            <p key="moved" ref={reveal}>
-              The role that was chosen is not offered any more. Check which one is chosen, then activate it.
+          ) : again && role ? (
+            <p key="looked" ref={reveal}>
+              Strongroom has looked for the roles again, because it did not know this one any more. Check which one is chosen, then activate it.
             </p>
           ) : (
-            again &&
-            role && (
-              <p key="looked" ref={reveal}>
-                Strongroom has looked for the roles again, because it did not know this one any more. Check which one is chosen, then activate it.
+            moved && (
+              <p key="moved" ref={reveal}>
+                The role that was chosen is not offered any more. Check which one is chosen, then activate it.
               </p>
             )
           )}
