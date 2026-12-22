@@ -78,6 +78,9 @@ run(async () => {
   while (document.activeElement !== field && ++stops < 100);
   await report(`tab goes round: ${stops > 0 && document.activeElement === field}`);
   await key("mod+w");
-  await report(`left open: ${document.querySelectorAll("[role=tab]").length}`);
+  // The key comes from outside the page, which takes a moment over it.
+  const tabs = () => document.querySelectorAll("[role=tab]").length;
+  for (const end = Date.now() + 5_000; tabs() && Date.now() < end; ) await wait(50);
+  await report(`left open: ${tabs()}`);
   await report("inspector");
 });
