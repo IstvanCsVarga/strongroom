@@ -1,0 +1,162 @@
+package app
+
+import (
+	"encoding/json"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/IstvanCsVarga/strongroom/internal/azure"
+	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
+)
+
+const robot = "cccccccc-0000-0000-0000-000000000003"
+
+// refusing makes payments-dev, which uses access policies, a vault that only
+// lets in who its policies name. It has these to start with.
+func (f *fixture) refusing(policies ...*fakeazure.Policy) *fakeazure.Vault {
+	dev := f.vaults[1]
+	f.azure.Change(func() {
+		dev.Refuse, dev.Policies = fakeazure.NoPolicy, policies
+		dev.Secrets = []*fakeazure.Object{{Name: "a", Versions: []*fakeazure.Version{{ID: versionA, Value: "x"}}}}
+	})
+	return dev
+}
+
+func ticks(wants ...azure.Want) []azure.Want { return wants }
+
+// The question says all that the policy will allow, kind by kind, and for
+// whom. Somebody who has a policy also reads what of it is new. Words that
+// Azure has for what Strongroom has no tick for come in quotes.
+func TestAllowMeSaysWhatThePolicyAllows(t *testing.T) {
+	f := signedIn(t)
+	others := []*fakeazure.Policy{{ObjectID: robot, Permissions: map[string][]string{"secrets": {"all"}}}}
+	dev := f.refusing(others...)
+	if _, err := f.Items(t.Context(), "payments-dev", azure.Secret, ""); reason(err) != azure.NoPolicy {
+		t.Fatalf("got %v", err)
+	}
+
+	got, err := f.AllowMe(t.Context(), "payments-dev", ticks(azure.Want{Kind: azure.Key, Level: azure.Read}, azure.Want{Kind: azure.Secret, Level: azure.Write}, azure.Want{Kind: azure.Secret, Level: azure.Read}))
+	want := &PolicyChange{Changed: true, Message: "Your access policy on payments-dev is changed. The vault can take a few seconds until it goes by that."}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	first := Question{
+		Title:  "Give yourself an access policy on payments-dev?",
+		Text:   "ada@contoso.com gets an access policy on this vault. It allows:\nSecrets: read, write.\nKeys: read.\nWhoever manages the vault can see the policy, and can change or remove it.",
+		Action: "Add policy",
+	}
+	if len(f.questions) != 1 || f.questions[0] != first {
+		t.Errorf("asked %+v", f.questions)
+	}
+	if _, err := f.Items(t.Context(), "payments-dev", azure.Secret, ""); err != nil {
+		t.Errorf("the vault still says %v", err)
+	}
+
+	// Somebody else has given the user more meanwhile.
+	f.azure.Change(func() {
+		mine := dev.Policies[1].Permissions
+		mine["secrets"], mine["storage"] = append(mine["secrets"], "Purge", "backup"), []string{"get"}
+	})
+	got, err = f.AllowMe(t.Context(), "payments-dev", ticks(azure.Want{Kind: azure.Certificate, Level: azure.Read}, azure.Want{Kind: azure.Secret, Level: azure.Delete}, azure.Want{Kind: azure.Secret, Level: azure.Read}))
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	second := Question{
+		Title: "Add to your access policy on payments-dev?",
+		Text: "ada@contoso.com has an access policy on this vault. After the change it allows:\n" +
+			"Secrets: read, write, delete, and what Azure calls \"Purge\", \"backup\".\nKeys: read.\nCertificates: read.\nStorage accounts: what Azure calls \"get\".\n" +
+			"New in it:\nSecrets: delete.\nCertificates: read.\n" +
+			"Whoever manages the vault can see the policy, and can change or remove it.",
+		Action: "Change policy",
+	}
+	if len(f.questions) != 2 || f.questions[1] != second {
+		t.Errorf("asked %+v", f.questions[1:])
+	}
+	// The others are as they were, and only the user's entry was sent, twice.
+	if len(dev.Policies) != 2 || !reflect.DeepEqual(dev.Policies[0], others[0]) || len(f.changes()) != 1 || !strings.HasSuffix(f.changes()[0], "/vaults/payments-dev/accessPolicies/add") {
+		now, _ := json.Marshal(dev.Policies)
+		t.Errorf("now %s after %v", now, f.changes())
+	}
+
+	// Who has it all is asked nothing, and Azure neither.
+	sent := len(f.azure.Requests())
+	got, err = f.AllowMe(t.Context(), "payments-dev", ticks(azure.Want{Kind: azure.Secret, Level: azure.Read}, azure.Want{Kind: azure.Key, Level: azure.Read}))
+	already := &PolicyChange{Message: "Your access policy on payments-dev allows all of that already. Nothing was changed."}
+	if err != nil || !reflect.DeepEqual(got, already) || len(f.questions) != 2 {
+		t.Errorf("got %+v, %v after asking %+v", got, err, f.questions[2:])
+	}
+	if now := f.azure.Requests()[sent:]; slices.ContainsFunc(now, func(r string) bool { return !strings.HasPrefix(r, "GET ") }) {
+		t.Errorf("sent %v", now)
+	}
+}
+
+// The window sends ticks, and Go looks itself whether the vault is one that a
+// policy helps with. So the window cannot have Azure's words sent, nor a policy
+// written where roles decide.
+func TestAllowMeChecksWhatTheWindowSends(t *testing.T) {
+	f := signedIn(t)
+	dev := f.refusing()
+	for name, wants := range map[string][]azure.Want{
+		"nothing":             nil,
+		"an empty list":       {},
+		"Azure's own word":    {{Kind: azure.Secret, Level: "purge"}},
+		"everything":          {{Kind: azure.Secret, Level: "all"}},
+		"a kind of its own":   {{Kind: "storage", Level: azure.Read}},
+		"one that is no tick": {{Kind: azure.Secret, Level: azure.Read}, {Kind: azure.Key, Level: "sign"}},
+	} {
+		got, err := f.AllowMe(t.Context(), "payments-dev", wants)
+		if got != nil || reason(err) != azure.Other {
+			t.Errorf("%s: got %+v, %v", name, got, err)
+		}
+	}
+	if len(f.questions) != 0 || len(f.changes()) != 0 || len(dev.Policies) != 0 {
+		t.Errorf("asked %+v, sent %v", f.questions, f.changes())
+	}
+	// payments-prod uses roles.
+	got, err := f.AllowMe(t.Context(), "payments-prod", ticks(azure.Want{Kind: azure.Secret, Level: azure.Read}))
+	if p := problem(t, err); got != nil || p.Reason != azure.NoRole || !strings.Contains(p.Message, `"Give yourself access"`) {
+		t.Errorf("got %+v, %+v", got, p)
+	}
+	if len(f.questions) != 0 || len(f.changes()) != 0 || len(f.vaults[0].Policies) != 0 {
+		t.Errorf("asked %+v, sent %v", f.questions, f.changes())
+	}
+}
+
+// Azure's no comes through as what the user can do about it, and an answer
+// that is not Azure's as a change that may have been made.
+func TestAllowMeTellsWhatAzureSays(t *testing.T) {
+	want := ticks(azure.Want{Kind: azure.Secret, Level: azure.Read})
+	f := signedIn(t)
+	dev := f.refusing()
+	f.azure.Change(func() { dev.Manages = []string{fakeazure.PlainReader} })
+	got, err := f.AllowMe(t.Context(), "payments-dev", want)
+	if p := problem(t, err); got != nil || p.Reason != azure.NotAllowed || !strings.Contains(p.Message, "'Microsoft.KeyVault/vaults/accessPolicies/write'") {
+		t.Errorf("got %+v, %+v", got, p)
+	}
+	if len(f.questions) != 1 || len(f.changes()) != 1 || len(dev.Policies) != 0 {
+		t.Errorf("asked %+v, sent %v", f.questions, f.changes())
+	}
+
+	f = signedIn(t)
+	dev = f.refusing()
+	f.azure.Change(func() {
+		f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method != http.MethodPut {
+				return false
+			}
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<html>hunter2</html>"))
+			return true
+		}
+	})
+	got, err = f.AllowMe(t.Context(), "payments-dev", want)
+	if p := problem(t, err); got != nil || p.Reason != azure.Unsure || !p.Intercepted || strings.Contains(p.Message, "hunter2") {
+		t.Errorf("got %+v, %+v", got, p)
+	}
+	if len(f.changes()) != 1 {
+		t.Errorf("sent %v", f.changes())
+	}
+}
