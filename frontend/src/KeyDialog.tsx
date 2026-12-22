@@ -147,7 +147,8 @@ export function KeyDialog({ vault, doubts, unread, came, doubt, made, refresh, c
           </div>
         )}
         <div className="buttons">
-          <p role="status">{busy ? "Asking Azure…" : said}</p>
+          {/* Where "Create" does nothing, something says why. An alert that has said so can be gone by then: signing in again takes it away, and another dialog has never had it. */}
+          <p role="status">{busy ? "Asking Azure…" : !held ? said : unread ? "The vault could not be read, so nobody knows whether it has this key." : "Reading the vault again, to see whether it has this key…"}</p>
           <button type="button" onClick={cancel}>
             Cancel
           </button>

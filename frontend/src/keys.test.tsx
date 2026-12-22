@@ -454,6 +454,7 @@ test("after no clear answer, the key is not asked for from another dialog either
     expect([line.className, !!line.closest("[role=status]")]).toEqual(["partly", true]);
     await begin(user, called);
     expect(create().getAttribute("aria-disabled")).toBe("true");
+    expect(box().getByRole("status").textContent).toBe("Reading the vault again, to see whether it has this key…"); // this dialog has no alert that says so
     await user.click(create());
     await user.click(box().getByRole("button", { name: "Cancel" }));
     await closed();
@@ -557,6 +558,37 @@ test("after no clear answer and a new sign-in, the dialog still says what has co
   await waitFor(() => expect(create().getAttribute("aria-disabled")).toBe("false"));
   expect(box().queryByRole("alert")).toBeNull();
   expect(box().getByRole("status").textContent).toBe("The vault was read again, and it lists no key called tls-signing.");
+});
+
+// The alert that said so can be gone: signing in again takes it away, and another dialog has never had it.
+test("while a key is in doubt, the dialog says why Create does nothing for its name", async () => {
+  const user = await open("payments-prod");
+  await begin(user);
+  const real = go.Items.getMockImplementation()!;
+  go.Items.mockImplementation(async (...args) => {
+    if (args[1] === Kind.Key) throw trouble(Reason.OtherUser);
+    return real(...args);
+  });
+  unsure(true);
+  await user.click(create());
+  const line = () => box().getByRole("status").textContent;
+  const off = () => create().getAttribute("aria-disabled") === "true";
+  const change = await box().findByRole("button", { name: "Continue with that account" });
+  expect([off(), line()]).toEqual([true, "The vault could not be read, so nobody knows whether it has this key."]);
+  go.Items.mockImplementation(real);
+  const arrive = slowly();
+  await user.click(change);
+  await waitFor(() => expect(box().queryByRole("alert")).toBeNull());
+  expect([off(), line()]).toEqual([true, "Reading the vault again, to see whether it has this key…"]);
+  // It is about the key of that name, and about no other.
+  await user.type(name(), "-2");
+  expect([off(), line()]).toEqual([false, ""]);
+  await user.type(name(), "{Backspace}{Backspace}");
+  expect([off(), line()]).toEqual([true, "Reading the vault again, to see whether it has this key…"]);
+  await arrive();
+  await closed();
+  expect(screen.getByRole("region", { name: "tls-signing" })).toBeTruthy();
+  expect(go.CreateKey).toHaveBeenCalledOnce();
 });
 
 test("after no clear answer to two keys, the dialog and the vault say what has come of each", async () => {
