@@ -35,8 +35,8 @@ const span = (minutes: number) => (minutes < 60 ? `${minutes} minutes` : minutes
 /** opens is what of a vault a role lets somebody see. */
 const opens = (r: EligibleRole) => r.reads ?? [];
 
-/** unknown tells Go's no to a role that it has not read for this vault, or not in this session. Go has no reason of its own for that, so its sentence has to tell. */
-const unknown = (p: Problem) => p.message.includes("has not found this role");
+/** unknown tells Go's no to a role that it has not read for this vault, or not in this session. Reading the roles again helps then, and for nothing else. */
+const unknown = (p: Problem) => p.reason === Reason.UnknownRole;
 
 /** says is what a problem means for a request. Azure's management answers it, not the vault, so nothing is said that only a vault could say. */
 const says = (p: Problem) =>

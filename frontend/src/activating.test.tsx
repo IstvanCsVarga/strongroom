@@ -865,7 +865,6 @@ test("an unclear answer that something on the network gave says so, and Escape a
   expect(go.Items.mock.calls.length).toBeGreaterThan(tries);
 });
 
-const unknown = "Strongroom has not found this role for payments-prod. Look for the roles again";
 const lookedAgain = "Strongroom has looked for the roles again, because it did not know this one any more. Check which one is chosen, then activate it.";
 
 /** forgotten has Go not know the role that the user asks for, and holds back what it finds when it looks again. */
@@ -874,7 +873,7 @@ async function forgotten() {
   await user.click(pick("Key Vault Administrator"));
   await user.selectOptions(time(), "2 hours");
   await user.type(reason(), "on call");
-  go.ActivateRole.mockRejectedValueOnce(trouble(Reason.Other, { message: unknown }));
+  go.ActivateRole.mockRejectedValueOnce(trouble(Reason.UnknownRole)); // Go's reason tells, whatever its sentence is
   let answer!: (found: Eligibility) => void;
   let fail!: (e: Error) => void;
   go.EligibleRoles.mockImplementationOnce(() => new Promise((resolve, reject) => ([answer, fail] = [resolve, reject])));
@@ -909,6 +908,16 @@ test("a role that Go does not know any more has the roles read again, and the di
   await user.click(await offer());
   await user.click(send());
   expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Aa11Bb", 60, ""]);
+});
+
+// Only Go's own reason has the roles read again: what a sentence says can be anybody's words.
+test("a no that only reads like Go's no to a role that it does not know is explained, and the roles are not read again", async () => {
+  const user = await asked();
+  go.ActivateRole.mockRejectedValueOnce(trouble(Reason.Other, { message: "Strongroom has not found this role for payments-prod. Look for the roles again" }));
+  await user.click(send());
+  expect((await box().findByRole("alert")).textContent).toBe("That did not workStrongroom has not found this role for payments-prod. Look for the roles again");
+  expect(said()).toBe("");
+  expect(go.EligibleRoles).toHaveBeenCalledOnce();
 });
 
 test("if the role is not among those that Go finds then, another one is chosen, and the dialog says to check", async () => {
