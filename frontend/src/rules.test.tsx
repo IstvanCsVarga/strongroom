@@ -129,6 +129,21 @@ test("the app that the organization has set cannot be changed", async () => {
   expect(go.SetApp).not.toHaveBeenCalled();
 });
 
+test("an app of the organization's that cannot be used leaves nothing to type either", async () => {
+  go.Start.mockResolvedValue(nobody);
+  go.Settings.mockResolvedValue({ ...settings, rules: { ...none, app: true } });
+  const user = start();
+  await user.click(await screen.findByRole("button", { name: "Use an app of your company" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "An app of your company" }));
+  for (const name of ["Application (client) ID", "Directory (tenant) ID"]) {
+    const field = dialog.getByRole<HTMLInputElement>("textbox", { name });
+    expect([field.disabled, field.value]).toEqual([true, ""]);
+    expect(document.getElementById(field.getAttribute("aria-describedby")!)!.textContent).toBe("Set by your organization");
+  }
+  expect(dialog.queryByRole("button", { name: "Save" })).toBeNull();
+  expect(dialog.getByRole("button", { name: "Close" })).toBeTruthy();
+});
+
 const forbidden = "Your organization does not allow files with secrets.";
 /** state is whether a button would do something, and what it says if not. */
 const state = (button: HTMLElement) => [button.getAttribute("aria-disabled"), button.title];

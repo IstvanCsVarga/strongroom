@@ -474,6 +474,14 @@ func TestNoFilesWithSecretsUnderARule(t *testing.T) {
 		}
 	}
 
+	// That comes before everything else, also before Strongroom looks whether
+	// the window may ask for the vault. For one that it has not seen, it asks
+	// Azure for the list.
+	asked = nil
+	if got, err := f.ExportSecrets(t.Context(), "payments-new", []string{"api-key-03"}); got != nil || err == nil || problem(t, err).Message != "your organization does not allow files with secrets" || len(asked) > 0 {
+		t.Errorf("a vault that Strongroom has not seen: got %+v, %v, and asked Azure for %q", got, err, asked)
+	}
+
 	// Secrets still come in from a file.
 	f.opens(t, "name,value\nfrom-a-file,one\n")
 	if got, err := f.ImportSecrets(t.Context(), "payments-prod"); err != nil || got.Problem != nil || len(got.Created) != 1 {

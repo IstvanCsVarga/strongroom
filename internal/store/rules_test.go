@@ -54,6 +54,8 @@ func TestRulesOnlyTakeAway(t *testing.T) {
 		{20, 60, 20}, {60, 60, 60}, {61, 60, 60}, {3600, 60, 60},
 		{0, 60, 60},                     // never is longer than every time
 		{30, 7200, 30}, {0, 7200, 7200}, // a rule can allow more than the settings offer
+		// One second is a rule as well.
+		{30, 1, 1}, {0, 1, 1}, {1, 1, 1},
 	} {
 		got := under(t, fmt.Sprintf(`{"clipboardSeconds":%d}`, tt.own), policy.Rules{ClipboardSeconds: tt.most}).Get().ClipboardSeconds
 		if got != tt.want || tt.most > 0 && (got == 0 || got > tt.most) || tt.own > 0 && got > tt.own {

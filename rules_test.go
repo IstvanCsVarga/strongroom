@@ -1,10 +1,13 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/IstvanCsVarga/strongroom/internal/policy"
 )
 
 // Strongroom keeps to the rules of the computer that it runs on. No test
@@ -38,6 +41,24 @@ func TestWhereTheRulesComeFrom(t *testing.T) {
 			if !strings.Contains(string(src), "\n"+line+"\n") {
 				t.Errorf("%s does not have the line %q", file, line)
 			}
+		}
+	}
+}
+
+// For a time of the rules that it did not understand, Go takes the shortest
+// that the settings offer. The page has that number, and so does the page for
+// administrators. Nothing else holds the three together.
+func TestTheStrictestTimeIsTheShortestOffered(t *testing.T) {
+	for file, line := range map[string]string{
+		"frontend/src/SettingsDialog.tsx": fmt.Sprintf("\nconst times = [%d, ", policy.Shortest),
+		"docs/ADMINISTRATORS.md":          fmt.Sprintf("\n| `ClipboardSeconds` | %d seconds, the shortest time that the settings offer |", policy.Shortest),
+	} {
+		src, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(src), line) {
+			t.Errorf("%s does not have %q", file, line)
 		}
 	}
 }
