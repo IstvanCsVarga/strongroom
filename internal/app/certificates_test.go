@@ -731,3 +731,33 @@ func TestAnImportWithoutAnAnswer(t *testing.T) {
 		t.Errorf("the window gets %s, %v", text, err)
 	}
 }
+
+// Azure's no to an import can repeat the password that it was sent with the
+// file. The window gets Strongroom's words in its place. It is Azure's no all
+// the same: the file stays, and nothing is sent again.
+func TestAzuresNoToAnImportDoesNotRepeatThePassword(t *testing.T) {
+	f := signedIn(t)
+	key, cert := signedFile(t, nil)
+	f.picks(t, "site.pfx", asPFX(t, key, cert, "hunter2"))
+	if _, err := f.ChooseCertificateFile(t.Context(), "payments-prod"); err != nil {
+		t.Fatal(err)
+	}
+	f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/import") || r.Header.Get("Authorization") == "" {
+			return false
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":"BadParameter","message":"Property pwd has the invalid value hunter2"}}`))
+		return true
+	}
+	got, err := f.ImportCertificate(t.Context(), "payments-prod", "imported", "hunter2")
+	if got != nil || reason(err) != azure.Other || strings.Contains(err.Error(), "hunter2") || !strings.Contains(err.Error(), "Azure refused the file") || f.kept() == nil {
+		t.Errorf("got %+v, %v, and the file is %v", got, err, f.kept())
+	}
+	if text, err := json.Marshal(err); err != nil || strings.Contains(string(text), "hunter2") {
+		t.Errorf("the window gets %s, %v", text, err)
+	}
+	if sent := f.changes(); len(sent) != 1 {
+		t.Errorf("sent %v", sent)
+	}
+}

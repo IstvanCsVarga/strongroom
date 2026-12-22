@@ -335,6 +335,30 @@ func told(c *x509.Certificate) (subject string, unread int, ok bool) {
 	return parts.String(), unread, true
 }
 
+// withoutPassword is the error of an import, unless it says the password of
+// the file. Azure gets the password, and what it answers can repeat what it
+// was sent: its no to a secret names the property that it does not like. Such
+// an answer is not passed on, neither in Azure's words nor as the error of
+// the SDK, which holds all of the answer. What is left of it is what it was:
+// Azure's no, or an answer that leaves open whether the change was made.
+func withoutPassword(err error, password Value) error {
+	secret := password.Reveal()
+	p := Explain(err)
+	// The error of the SDK has the answer as it came, and the message has what
+	// JSON makes of it.
+	if secret == "" || !strings.Contains(err.Error(), secret) && !strings.Contains(p.Message, secret) {
+		return err
+	}
+	if p.Reason != Unsure {
+		return &finding{Other, "Azure refused the file. Its words are not shown here, because they repeat the password of the file"}
+	}
+	kept := &finding{Unsure, "the change was sent, and the answer to it is not shown here, because it repeats the password of the file"}
+	if p.Intercepted {
+		return errors.Join(kept, errNotAzure)
+	}
+	return kept
+}
+
 // namesOf lists what a certificate is for, as CertificateDetails does.
 func namesOf(c *x509.Certificate) []string {
 	names := append([]string{}, c.DNSNames...)
@@ -384,7 +408,7 @@ func (c *Client) ImportCertificate(ctx context.Context, vault, name string, file
 	defer cancel()
 	got, err := v.certificates.ImportCertificate(change, name, p, nil)
 	if err != nil {
-		return Item{}, unsure(change, err)
+		return Item{}, withoutPassword(unsure(change, err), file.password)
 	}
 	if err := about(vault, Certificate, name, string(value(got.ID))); err != nil {
 		return Item{}, err

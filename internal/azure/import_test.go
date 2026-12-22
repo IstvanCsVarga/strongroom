@@ -756,17 +756,31 @@ func TestAYesToAnImportSaysWhichCertificate(t *testing.T) {
 }
 
 // Azure gets the password of a file, and its answer could repeat it, as it
-// repeats a secret. No error does.
+// repeats a secret and as its no can quote what it was sent. No error does:
+// neither what the window gets, nor what somebody could print of it. An
+// answer that repeats the password is told in Strongroom's words, as the no
+// or the unclear answer that it was.
 func TestImportErrorsDoNotQuoteThePassword(t *testing.T) {
+	quoted := chosen
+	quoted.password = newValue(`hunter"2`)
 	for name, answer := range map[string]struct {
 		status int
 		body   string
+		file   Importable
+		want   Reason
 	}{
-		"a yes that nobody expects":        {http.StatusCreated, `{"pwd":"hunter2","value":"hunter2"}`},
-		"a yes that is not one":            {http.StatusOK, `{"pwd":"hunter2","value":"hunter2"}`},
-		"a yes that nobody can read":       {http.StatusOK, `hunter2`},
-		"a no in a form that is not Azure": {http.StatusBadRequest, `{"code":"BadParameter","message":"hunter2 does not open it"}`},
-		"a fault":                          {http.StatusInternalServerError, `hunter2`},
+		"a yes that nobody expects":        {http.StatusCreated, `{"pwd":"hunter2","value":"hunter2"}`, chosen, Unsure},
+		"a yes that is not one":            {http.StatusOK, `{"pwd":"hunter2","value":"hunter2"}`, chosen, Unsure},
+		"a yes that nobody can read":       {http.StatusOK, `hunter2`, chosen, Unsure},
+		"a no in a form that is not Azure": {http.StatusBadRequest, `{"code":"BadParameter","message":"hunter2 does not open it"}`, chosen, Unsure},
+		"a fault":                          {http.StatusInternalServerError, `hunter2`, chosen, Unsure},
+		"Azure's no":                       {http.StatusBadRequest, `{"error":{"code":"BadParameter","message":"Property pwd has the invalid value hunter2"}}`, chosen, Other},
+		"Azure's no with more to it":       {http.StatusBadRequest, `{"error":{"code":"BadParameter","message":"The file cannot be read.","details":[{"message":"pwd was hunter2"}]}}`, chosen, Other},
+		"Azure's no with it somewhere":     {http.StatusBadRequest, `{"error":{"code":"BadParameter","message":"The file cannot be read.","innererror":{"code":"hunter2"}}}`, chosen, Other},
+		"Azure's no in the way of JSON":    {http.StatusBadRequest, `{"error":{"code":"BadParameter","message":"Property pwd has the invalid value hunter\u00222"}}`, quoted, Other},
+		"Azure's no without the right":     {http.StatusForbidden, `{"error":{"code":"Forbidden","message":"hunter2 may not import","innererror":{"code":"ForbiddenByRbac"}}}`, chosen, Other},
+		"a fault in Azure's words":         {http.StatusInternalServerError, `{"error":{"code":"InternalServerError","message":"hunter2 could not be used"}}`, chosen, Unsure},
+		"a busy Azure in its words":        {http.StatusTooManyRequests, `{"error":{"code":"Throttled","message":"Too many requests with hunter2"}}`, chosen, Other},
 	} {
 		az := fakeazure.New(vault("myvault"))
 		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
@@ -779,9 +793,33 @@ func TestImportErrorsDoNotQuoteThePassword(t *testing.T) {
 		}
 		client, _ := connect(az)
 		client.options.Retry.MaxRetries = -1
-		if _, err := client.ImportCertificate(t.Context(), "myvault", "new", chosen); err == nil || strings.Contains(err.Error(), "hunter2") || Explain(err).Reason != Unsure {
+		_, err := client.ImportCertificate(t.Context(), "myvault", "new", answer.file)
+		if p := Explain(err); p == nil || p.Reason != answer.want || strings.Contains(err.Error(), "hunter") || strings.Contains(p.Message, "hunter") {
 			t.Errorf("%s: got %v", name, err)
 		}
+		if strings.HasPrefix(name, "Azure's no") && !strings.Contains(err.Error(), "Azure refused the file. Its words are not shown here, because they repeat the password of the file") {
+			t.Errorf("%s: got %v", name, err)
+		}
+		if len(changes(az)) != 1 {
+			t.Errorf("%s: sent %v", name, changes(az))
+		}
+	}
+	// A password can be a word that Strongroom has for an answer. Then that is
+	// not shown either, and what else is known of the answer stays: here, that
+	// it may not be Azure's.
+	short := chosen
+	short.password = newValue("Request")
+	az := fakeazure.New(vault("myvault"))
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if writes(r) {
+			w.WriteHeader(http.StatusBadRequest)
+		}
+		return writes(r)
+	}
+	client, _ := connect(az)
+	_, err := client.ImportCertificate(t.Context(), "myvault", "new", short)
+	if p := Explain(err); p == nil || p.Reason != Unsure || !p.Intercepted || strings.Contains(err.Error(), "Request") || !strings.Contains(p.Message, "is not shown here, because it repeats the password of the file") {
+		t.Errorf("got %+v", p)
 	}
 }
 
