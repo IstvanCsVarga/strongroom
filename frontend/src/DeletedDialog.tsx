@@ -50,11 +50,12 @@ export function DeletedDialog({ vault, shown, back, tell, close }: Props) {
   const [coming, setComing] = useState<Row | null>(null); // the one that is on its way
   const [going, setGoing] = useState<Row | null>(null); // the one that is being purged
   const [purged, setPurged] = useState<Row[]>([]);
+  const [returned, setReturned] = useState(""); // what has come back while this was open again, in the words for it
   const [trouble, setTrouble] = useState<{ problem: Problem; change: "recover" | "purge"; kind: Listed; name: string } | null>(null);
   const tried = useRef(false); // whether a bring-back has failed here, which may have got through all the same
   // An answer can come long after its question, to a vault that shows something else by then.
-  const now = useRef({ shown, back, tell, close });
-  now.current = { shown, back, tell, close };
+  const now = useRef({ shown, back, tell, close, times });
+  now.current = { shown, back, tell, close, times };
   const busy = !!coming || !!going;
   // While this is not on screen, the vault says for it that something is on its way. Once it is, it says everything itself.
   useEffect(() => {
@@ -81,6 +82,7 @@ export function DeletedDialog({ vault, shown, back, tell, close }: Props) {
   const leave = () => {
     setTrouble(null);
     setPurged([]);
+    setReturned("");
     tried.current = false;
     setTimes((n) => n + 1);
     now.current.close();
@@ -94,9 +96,15 @@ export function DeletedDialog({ vault, shown, back, tell, close }: Props) {
       (yes) => {
         setComing(null);
         if (!yes) return outside(""); // it is not on its way any more, and there is nothing to tell
+        const said = `${called(row, "The")} is back${row.kind === Kind.Certificate ? ", with its key and its secret" : ""}.`;
         now.current.back(row.kind, row.name);
-        outside(`${called(row, "The")} is back${row.kind === Kind.Certificate ? ", with its key and its secret" : ""}.`);
-        if (now.current.shown) leave();
+        outside(said);
+        if (!now.current.shown) return;
+        // It closes by itself for whoever has waited in front of it since they asked. Whoever has closed it and
+        // opened it again meanwhile is reading the list: for them it stays, says so, and reads what Azure keeps now.
+        if (now.current.times === times) return leave();
+        setReturned(said);
+        read[row.kind].reload();
       },
       (e) => {
         setComing(null);
@@ -118,6 +126,7 @@ export function DeletedDialog({ vault, shown, back, tell, close }: Props) {
         setGoing(null);
         if (!yes) return outside(""); // it is not on its way any more, and there is nothing to tell
         setPurged((old) => [...old, row]);
+        setReturned(""); // this is what has come last
         outside(`${called(row, "The")} was purged. Its name is free again.`);
       },
       (e) => {
@@ -197,7 +206,7 @@ export function DeletedDialog({ vault, shown, back, tell, close }: Props) {
             ? `Bringing ${called(coming)} back after your yes…`
             : going
               ? `Purging ${called(going)} after your yes…`
-              : !trouble && purged.length > 0 && `${called(purged.at(-1)!, "The")} was purged. Its name is free again.`}
+              : !trouble && (returned || (purged.length > 0 && `${called(purged.at(-1)!, "The")} was purged. Its name is free again.`))}
         </p>
         <button ref={closer} onClick={cancel}>
           Close

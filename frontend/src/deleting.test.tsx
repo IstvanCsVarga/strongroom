@@ -195,6 +195,47 @@ test("a bring-back that is on its way goes on when the deleted items are closed,
   }
 });
 
+// They close by themselves for whoever has waited in front of them. Whoever has closed them and opened them again
+// meanwhile is reading the list, and has asked for nothing since.
+test.each([
+  ["a secret", "Bring old-login back", go.RecoverSecret, go.DeletedSecrets, "old-login is back."],
+  ["a key", "Bring the key old-signing back", go.RecoverKey, go.DeletedKeys, "The key old-signing is back."],
+  ["a certificate", "Bring the certificate old-site back", go.RecoverCertificate, go.DeletedCertificates, "The certificate old-site is back, with its key and its secret."],
+] as const)("a bring-back of %s that ends after the deleted items were closed and opened again leaves them open, and they say that it is back", async (kind, name, call, list, says) => {
+  const user = await open("payments-prod", "db-password");
+  everything();
+  await bin(user);
+  let answer!: () => void;
+  const real = call.getMockImplementation()!;
+  call.mockImplementationOnce((...args) => new Promise((resolve) => (answer = () => resolve(real(...args)))) as never);
+  await user.click(await box().findByRole("button", { name }));
+  await leave(user);
+  await closed();
+  await bin(user);
+  await box().findByText("old-site");
+  expect(box().getAllByRole("listitem")).toHaveLength(4);
+  const lists = list.mock.calls.length;
+  list.mockResolvedValue((await list.getMockImplementation()!("payments-prod"))!.filter((d) => !name.includes(d.name))); // Azure does not keep it any more
+  await act(async () => answer());
+  expect(screen.getByRole("dialog", { name: "Deleted items in payments-prod" })).toBeTruthy();
+  expect(box().getByRole("status").textContent).toBe(says);
+  // Its kind is read again, and the list is what Azure keeps now.
+  await waitFor(() => expect(box().getAllByRole("listitem")).toHaveLength(3));
+  expect(list.mock.calls.length).toBe(lists + 1);
+  expect(box().queryByRole("button", { name })).toBeNull();
+  // What is purged next is what the dialog says then. One of the three goes on to that.
+  if (kind === "a secret") {
+    await user.click(box().getByRole("button", { name: "Purge older-login" }));
+    await waitFor(() => expect(box().getByRole("status").textContent).toBe("older-login was purged. Its name is free again."));
+  }
+  // The vault behind it was read again, and the next time begins without any of this.
+  await leave(user);
+  await closed();
+  await waitFor(() => expect(rows()).toContain(name.split(" ").at(-2)));
+  await user.click(screen.getByTitle("Deleted items"));
+  expect(box().getByRole("status").textContent).toBe("");
+});
+
 // What is done afterwards says nothing about the bring-back before it, which may have got through.
 test("closing looks at the vault after a bring-back that may have worked, whatever came after it", async () => {
   const user = await open("payments-prod");
