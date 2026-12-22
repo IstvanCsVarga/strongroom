@@ -8,7 +8,7 @@ import { ColumnsDialog } from "./ColumnsDialog";
 import { CompareDialog } from "./CompareDialog";
 import { CopyDialog, type Copying } from "./CopyDialog";
 import { DeletedDialog } from "./DeletedDialog";
-import { Details, type Removal, type Restoring } from "./Details";
+import { Details, type Removal, type Renewing, type Restoring } from "./Details";
 import { moment } from "./format";
 import { enter, shortcut, useKeys, useSearch, useWhen } from "./hooks";
 import * as Icon from "./icons";
@@ -81,6 +81,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const [saved, setSaved] = useState<Item>();
   const [removal, setRemoval] = useState<Removal | null>(null);
   const [restoring, setRestoring] = useState<Restoring | null>(null);
+  const [renewing, setRenewing] = useState<Renewing | null>(null);
   const [news, setNews] = useState<{ text: string; bin?: boolean } | null>(null); // what has come of something that the user wanted
   // What the deleted items say while they are not on screen: what is on its way there, or what has come of it. That can
   // be minutes after it was asked for. It is not news: nothing else takes it away, and it takes nothing else away.
@@ -124,6 +125,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     setMore(all);
     setRemoval((old) => (old?.problem ? null : old));
     setRestoring((old) => (old?.problem ? null : old));
+    setRenewing((old) => (old?.problem ? null : old));
     setNews(null);
   };
   // Whoever turns to another version has left the one of an address, and the details that are drawn anew later
@@ -317,6 +319,27 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
       setRestoring({ name: secret, version, problem });
       // It may have worked all the same, or the secret is not what the window shows any more.
       if ([Reason.Unsure, Reason.NotFound, Reason.Disabled, Reason.Other].includes(problem.reason)) refresh();
+      return false;
+    }
+  };
+  // Go asks the user, and says what the new version is like: as the current one. The page only names the key.
+  const renew = async (key: string) => {
+    if (renewing && !renewing.problem) return false;
+    setRenewing({ name: key });
+    try {
+      const made = await service.NewKeyVersion(name, key);
+      setRenewing(null);
+      if (!made) return false;
+      changed(made);
+      // As turned does, if the details are still those of this key: the user may have followed another address meanwhile.
+      seek((old) => (old?.kind === Kind.Key && old.name.toLowerCase() === key.toLowerCase() ? { ...old, version: "" } : old));
+      setNews({ text: `The key ${key} has a new version.` });
+      return true;
+    } catch (e) {
+      const problem = explain(e);
+      setRenewing({ name: key, problem });
+      // It may have worked all the same, or the key is not what the window shows any more.
+      if ([Reason.Unsure, Reason.NotFound, Reason.Other].includes(problem.reason)) refresh();
       return false;
     }
   };
@@ -544,7 +567,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
                   )
                 )}
               </Table>
-              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} turned={turned} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
+              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} turned={turned} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} renew={() => renew(item.name)} renewing={item.kind === Kind.Key && renewing?.name === item.name ? renewing : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
             </div>
             {/* Below the list and across it, so that the rows stay where they are. What is selected is certain, also in a list that is not
                 complete. It is in one element with the list, so the keyboard goes on in the list when the bar goes away with it. */}

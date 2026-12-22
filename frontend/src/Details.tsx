@@ -27,6 +27,9 @@ type Props = {
   /** restore has an older version become the current one, and tells whether it is. */
   restore: (version: Item) => Promise<boolean>;
   restoring?: Restoring; // if it is about this item
+  /** renew has a key get a new version like its current one, and tells whether it has. */
+  renew: () => Promise<boolean>;
+  renewing?: Renewing; // if it is about this item
   menu?: { at: At; close: () => void }; // if the menu of this item was asked for, and where
   close: () => void;
 };
@@ -37,8 +40,11 @@ export type Removal = { name: string; problem?: Problem };
 /** Restoring is an older version that is to become the current one, or what went wrong with that. */
 export type Restoring = { name: string; version: string; problem?: Problem };
 
+/** Renewing is a key that is to get a new version, or what went wrong with that. */
+export type Renewing = { name: string; problem?: Problem };
+
 /** Details is the panel about one item. Its value is hidden, and gone with it. */
-export function Details({ vault, item, version: wanted = "", turned, again, made, write, copy, remove, removal, restore, restoring, menu, close }: Props) {
+export function Details({ vault, item, version: wanted = "", turned, again, made, write, copy, remove, removal, restore, restoring, renew, renewing, menu, close }: Props) {
   const app = useContext(AppContext);
   const versions = useLoad("versions", () => service.Versions(vault, item.kind, item.name), { again, wait: pause });
   const [chosen, choose] = useState<Item | null>(null); // a version, or null for the current one
@@ -73,6 +79,12 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
   const copyAddress = () => app.copyAddress({ ...place, version });
   const edit = () => shown.version && write({ item: shown, edit: true, older });
   const newVersion = () => write({ item: current });
+  // Azure makes the versions of a certificate's key. Any other key gets one like its current version: Go says what
+  // that is like when it asks, so there is nothing to choose here.
+  const ownKey = item.kind === Kind.Key && !item.managed;
+  const making = renewing && !renewing.problem;
+  // An older version that is open makes way for the new one, unless the user has turned to another one meanwhile.
+  const renewKey = () => void renew().then((done) => done && choose((now) => (now?.version === version ? null : now)));
   const deleting = removal && !removal.problem;
   // A right click on the item offers what this panel does: the same functions, in
   // the same states. What is about the value comes from where the value is, once
@@ -98,6 +110,7 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
               { label: "Copy to a vault…", run: copy },
             ]
           : [],
+        ownKey ? [{ label: making ? "Asking Azure…" : "New version", off: making, run: renewKey }] : [],
         [{ label: "Open in the Azure portal", run: openPortal }],
         own ? [{ label: deleting ? "Asking Azure…" : "Delete secret", danger: true, off: deleting, run: remove }] : [],
       ]}
@@ -197,10 +210,15 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
       )}
       {item.kind === Kind.Key && <KeyPart vault={vault} name={item.name} version={version} again={again} />}
       {item.kind === Kind.Certificate && <CertificatePart vault={vault} name={item.name} version={version} again={again} />}
-      {(own || all.length > 0) && (
+      {(own || ownKey || all.length > 0) && (
         <>
           <div className="titled">
             <h3 id="versions">Versions</h3>
+            {ownKey && (
+              <button aria-disabled={making} onClick={renewKey}>
+                {making ? "Asking Azure…" : "New version"}
+              </button>
+            )}
             {own && (
               <div className="buttons">
                 {older && (
@@ -213,6 +231,7 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
             )}
           </div>
           {restoring?.problem && restoring.version === version && <Trouble problem={restoring.problem} vault={vault} change="restore" />}
+          {renewing?.problem && <Trouble problem={renewing.problem} vault={vault} change="renew" kind={Kind.Key} />}
           {all.length > 0 && (
             <div className="versions" role="group" aria-labelledby="versions">
               {all.map((v, i) => {

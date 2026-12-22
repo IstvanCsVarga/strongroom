@@ -1,8 +1,8 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { Kind, Reason } from "./api";
-import { cancelled, contents, go, item, trouble } from "./test/go";
-import { open, start } from "./test/setup";
+import { cancelled, contents, days, go, item, trouble } from "./test/go";
+import { later, open, start } from "./test/setup";
 
 type User = ReturnType<typeof start>;
 
@@ -18,6 +18,29 @@ const radio = (label: string) => box().getByRole<HTMLInputElement>("radio", { na
 const chosen = (group: string) => within(box().getByRole("radiogroup", { name: group })).getAllByRole<HTMLInputElement>("radio").map((r) => `${r.labels![0].textContent}${r.checked ? " (chosen)" : ""}`);
 const create = () => box().getByRole("button", { name: "Create" });
 const reads = () => go.Items.mock.calls.filter(([, kind]) => kind === Kind.Key).length;
+
+const details = (of: string) => within(screen.getByRole("region", { name: of }));
+const versions = () => within(screen.getByRole("group", { name: "Versions" })).getAllByRole("button");
+const rightClick = (user: User, target: Element) => user.pointer({ keys: "[MouseRight]", target });
+const row = (called: string) => screen.findByRole("row", { name: new RegExp(`^${called}\\b`) });
+const said = (text: string) => screen.queryByText(text)?.closest("[role=status]");
+const newest = "3".repeat(32);
+
+/** waits has Go wait with its answer about a new version until what it returns is called. The made-up vault has that version then. */
+const waits = () => {
+  let answer!: () => void;
+  const real = go.NewKeyVersion.getMockImplementation()!;
+  go.NewKeyVersion.mockImplementationOnce(async (...args) => {
+    await new Promise<void>((resolve) => (answer = resolve));
+    const made = await real(...args);
+    go.Versions.mockImplementation(async (vault, kind, called) => {
+      const now = contents[vault].find((i) => i.kind === kind && i.name === called)!;
+      return [{ ...now, version: newest }, { ...now, version: "2".repeat(32), created: days(-300) }, { ...now, version: "1".repeat(32), created: days(-400) }];
+    });
+    return made;
+  });
+  return () => act(async () => answer());
+};
 
 /** begin opens the dialog for a new key, and types a name for it. */
 const begin = async (user: User, called = "tls-signing") => {
@@ -350,4 +373,199 @@ test("after no clear answer, what the user has typed since stays, and the key th
   expect(name().value).toBe("tls-signing-2");
   expect(box().queryByRole("alert")).toBeNull(); // that is settled
   expect(create().getAttribute("aria-disabled")).toBe("false");
+});
+
+// Go asks, in a dialog of the system. It says there what the new version is like, so the page has nothing to ask.
+test("a key gets a new version from its details, and the vault says so", async () => {
+  const user = await open("payments-prod", "signing");
+  await waitFor(() => expect(versions()).toHaveLength(2));
+  const answer = waits();
+  await user.click(details("signing").getByRole("button", { name: "New version" }));
+  expect(go.NewKeyVersion).toHaveBeenCalledExactlyOnceWith("payments-prod", "signing");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  const asking = details("signing").getByRole("button", { name: "Asking Azure…" });
+  expect(asking.getAttribute("aria-disabled")).toBe("true");
+  expect(asking.closest("div")!.querySelector("h3")!.textContent).toBe("Versions");
+  await user.click(asking);
+  expect(go.NewKeyVersion).toHaveBeenCalledOnce(); // once is enough
+  expect(go.Versions).toHaveBeenCalledOnce();
+  await answer();
+  await waitFor(() => expect(versions().map((v) => v.title)).toEqual([newest, "2".repeat(32), "1".repeat(32)]));
+  expect(versions().map((v) => v.getAttribute("aria-pressed"))).toEqual(["true", "false", "false"]);
+  expect(versions()[0].textContent).toContain("Current");
+  expect(said("The key signing has a new version.")).toBeTruthy();
+  expect(details("signing").getByRole("button", { name: "New version" }).getAttribute("aria-disabled")).not.toBe("true");
+  expect(details("signing").queryByRole("alert")).toBeNull();
+});
+
+test("a key gets a new version from its menu as with its button, and once is enough", async () => {
+  const user = await open("payments-prod");
+  const key = await row("signing");
+  const answer = waits();
+  await rightClick(user, key);
+  await user.click(entry("New version"));
+  expect(menu()).toBeNull();
+  expect(go.NewKeyVersion).toHaveBeenCalledExactlyOnceWith("payments-prod", "signing");
+  // Until Go has an answer, the entry is as the button is.
+  await rightClick(user, key);
+  expect(entry("Asking Azure…").textContent).toBe(details("signing").getByRole("button", { name: "Asking Azure…" }).textContent);
+  expect(entry("Asking Azure…").getAttribute("aria-disabled")).toBe("true");
+  await user.click(entry("Asking Azure…"));
+  expect(go.NewKeyVersion).toHaveBeenCalledOnce();
+  await answer();
+  expect(entry("New version").getAttribute("aria-disabled")).not.toBe("true");
+  expect(said("The key signing has a new version.")).toBeTruthy();
+});
+
+test("after a no, a key is as it was", async () => {
+  go.NewKeyVersion.mockResolvedValue(null);
+  const user = await open("payments-prod", "signing");
+  await waitFor(() => expect(versions()).toHaveLength(2));
+  const read = reads();
+  await user.click(details("signing").getByRole("button", { name: "New version" }));
+  await waitFor(() => expect(go.NewKeyVersion).toHaveBeenCalledOnce());
+  expect(details("signing").getByRole("button", { name: "New version" })).toBeTruthy();
+  expect(screen.queryByText(/has a new version/)).toBeNull();
+  expect(details("signing").queryByRole("alert")).toBeNull();
+  expect([reads(), go.Versions.mock.calls.length]).toEqual([read, 1]);
+});
+
+test("a key that got no new version says why, by its versions", async () => {
+  const user = await open("payments-prod", "signing");
+  await waitFor(() => expect(versions()).toHaveLength(2));
+  for (const [problem, what, looks] of [
+    [trouble(Reason.NoRole), /^You may not change keys here.*Key Vault Crypto Officer/, false],
+    [trouble(Reason.NoPolicy), /the permissions Get and Create for keys/, false],
+    // Go says no before it asks, in its own words, and the key may not be what the window shows.
+    [trouble(Reason.Other, { message: "the current version of signing is switched off, and Strongroom cannot make a version like that" }), /^That did not work\s*The current version of signing is switched off, and Strongroom cannot make a version like that$/, true],
+    [trouble(Reason.NotFound), /^It is not there any more/, true],
+    // Nobody knows how far it got, so the window looks, and sends nothing again.
+    [trouble(Reason.Unsure), /^It is not clear whether that worked\s*The key may have a new version by now\. Look at its versions before you try again\./, true],
+  ] as const) {
+    const read = reads();
+    go.NewKeyVersion.mockClear().mockRejectedValueOnce(problem);
+    await user.click(details("signing").getByRole("button", { name: "New version" }));
+    const alert = await details("signing").findByRole("alert");
+    expect(alert.textContent).toMatch(what);
+    // Where a secret says why an older version could not become the current one.
+    expect(alert.previousElementSibling!.querySelector("h3")!.textContent).toBe("Versions");
+    await later(100);
+    expect(reads() - read, `${what}`).toBe(looks ? 1 : 0);
+    expect(go.NewKeyVersion).toHaveBeenCalledOnce();
+  }
+  expect(screen.queryByText(/has a new version/)).toBeNull();
+  // It is about this key, and about now.
+  await user.click(await row("db-password"));
+  await user.click(await row("signing"));
+  expect(details("signing").queryByRole("alert")).toBeNull();
+});
+
+// The answer can come minutes after the yes.
+test("whoever has turned to something else while a key gets its new version stays there", async () => {
+  contents["payments-prod"].push(item(Kind.Key, "wrapping"));
+  const user = await open("payments-prod", "signing");
+  await waitFor(() => expect(versions()).toHaveLength(2));
+  // An older version is open, and makes way for the new one. Unless somebody has turned to another one meanwhile.
+  for (const [turn, pressed] of [
+    [async () => {}, ["true", "false", "false"]],
+    [() => user.click(versions()[2]), ["false", "false", "true"]],
+  ] as const) {
+    await user.click(versions()[1]);
+    const answer = waits();
+    await user.click(details("signing").getByRole("button", { name: "New version" }));
+    await turn();
+    await answer();
+    await waitFor(() => expect(versions()[0].title).toBe(newest));
+    expect(versions().map((v) => v.getAttribute("aria-pressed"))).toEqual(pressed);
+  }
+  // Another item stays open and selected, with the version that it shows. One change of this kind is on its way at a time.
+  const answer = waits();
+  await user.click(details("signing").getByRole("button", { name: "New version" }));
+  await user.click(await row("wrapping"));
+  await user.click(details("wrapping").getByRole("button", { name: "New version" }));
+  expect(go.NewKeyVersion).toHaveBeenCalledTimes(3);
+  await user.click(await row("db-password"));
+  await waitFor(() => expect(versions()).toHaveLength(3));
+  await user.click(versions()[1]);
+  await answer();
+  expect(said("The key signing has a new version.")).toBeTruthy();
+  expect(screen.getByRole("region", { name: "db-password" })).toBeTruthy();
+  expect(screen.getByRole("row", { selected: true }).textContent).toContain("db-password");
+  await later(300);
+  expect(versions().map((v) => v.getAttribute("aria-pressed"))).toEqual(["false", "true", "false"]);
+});
+
+// The details are drawn anew when their vault comes back from behind another one, and they begin with the version of
+// an address if that is how the user came. A key that has got a new version since has shown that one.
+test("after a new version, a key is not led back to the version of its address, and nothing else loses its own", async () => {
+  const user = start();
+  const older = "1".repeat(32);
+  const pressed = () => versions().map((v) => v.getAttribute("aria-pressed"));
+  const paste = async (path: string) => {
+    const search = await screen.findByRole("searchbox", { name: "Find a vault" });
+    await user.clear(search);
+    await user.click(search);
+    await user.paste(`https://payments-prod.vault.azure.net/${path}`);
+    await user.keyboard("{Enter}");
+  };
+  const awayAndBack = async () => {
+    await user.click(screen.getByRole("button", { name: "web-prod" }));
+    await user.click(screen.getByRole("tab", { name: "payments-prod" }));
+    await screen.findByRole("group", { name: "Versions" });
+    await later(200); // by now the version of an address would be found
+  };
+  await paste(`keys/signing/${older}`);
+  await waitFor(() => expect(pressed()).toEqual(["false", "true"]));
+  const answer = waits();
+  await user.click(details("signing").getByRole("button", { name: "New version" }));
+  await answer();
+  await waitFor(() => expect(pressed()).toEqual(["true", "false", "false"]));
+  await awayAndBack();
+  expect(pressed()).toEqual(["true", "false", "false"]);
+  // Whoever has followed another address meanwhile stays with its version.
+  const next = waits();
+  await user.click(details("signing").getByRole("button", { name: "New version" }));
+  await paste(`secrets/api-token/${older}`);
+  await waitFor(() => expect(pressed()).toEqual(["false", "false", "true"]));
+  await next();
+  expect(said("The key signing has a new version.")).toBeTruthy();
+  await awayAndBack();
+  expect(pressed()).toEqual(["false", "false", "true"]);
+});
+
+// A secret can have the name of a key, and its details have a place for trouble with a version as well.
+test("what went wrong with a key's new version is not said of the secret that has its name", async () => {
+  contents["payments-prod"].push(item(Kind.Secret, "signing"));
+  const user = await open("payments-prod");
+  const only = (kind: string) => user.click(screen.getByRole("button", { name: new RegExp(`^${kind}`) }));
+  await only("Keys");
+  await user.click(await row("signing"));
+  let answer!: (e: Error) => void;
+  go.NewKeyVersion.mockImplementationOnce(() => new Promise((_, reject) => (answer = reject)) as never);
+  await user.click(details("signing").getByRole("button", { name: "New version" }));
+  await only("Secrets");
+  await user.click(await row("signing"));
+  await details("signing").findByRole("button", { name: "Copy value" });
+  await act(async () => answer(trouble(Reason.NoRole)));
+  await later(100);
+  expect(details("signing").queryByRole("alert")).toBeNull();
+});
+
+// Azure makes the versions of a certificate's key, and Go refuses before it asks.
+test("the key of a certificate, a certificate and a secret are offered no new version of this kind", async () => {
+  contents["payments-prod"] = [item(Kind.Key, "left-behind", { managed: true }), item(Kind.Certificate, "pay"), item(Kind.Secret, "db-password")];
+  const user = await open("payments-prod");
+  for (const called of ["left-behind", "pay"]) {
+    await user.click(await row(called));
+    await waitFor(() => expect(versions()).toHaveLength(2));
+    expect(details(called).queryByRole("button", { name: "New version" }), called).toBeNull();
+    await rightClick(user, await row(called));
+    expect(within(menu()!).queryByRole("menuitem", { name: "New version" }), called).toBeNull();
+    await user.keyboard("{Escape}");
+  }
+  // A secret has a dialog of the page for it.
+  await user.click(await row("db-password"));
+  await user.click(await details("db-password").findByRole("button", { name: "New version" }));
+  expect(screen.getByRole("dialog", { name: "New version of db-password" })).toBeTruthy();
+  expect(go.NewKeyVersion).not.toHaveBeenCalled();
 });
