@@ -1073,7 +1073,9 @@ test("if Go cannot look for the roles then, the dialog says why and tries again"
   expect(said()).toBe("");
   expect(send().getAttribute("aria-disabled")).toBe("true");
   await user.click(within(alert).getByRole("button", { name: "Try again" }));
+  expect(document.activeElement).toBe(send()); // the button that had the keyboard goes away with what it was about
   await waitFor(() => expect(said()).toBe(lookedAgain));
+  expect(document.activeElement).toBe(send());
   expect(go.EligibleRoles).toHaveBeenCalledTimes(3);
   expect(box().queryByRole("alert")).toBeNull();
   expect([chosen(), time().value, reason().value]).toEqual([["Key Vault Administrator"], "120", "on call"]);

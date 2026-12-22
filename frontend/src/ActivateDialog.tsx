@@ -208,7 +208,13 @@ export function ActivateDialog({ vault, found, hold, active, close }: Props) {
         )}
         {found.problem && (
           <div ref={reveal}>
-            <Trouble problem={found.problem} retry={found.reload} />
+            <Trouble
+              problem={found.problem}
+              retry={() => {
+                submit.current!.focus(); // this button goes away with what it is about, and would take the keyboard along
+                found.reload();
+              }}
+            />
           </div>
         )}
         <div role="status" className="outcome">
