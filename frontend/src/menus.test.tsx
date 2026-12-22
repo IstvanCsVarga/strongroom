@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import type { UserEvent } from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
 import { Kind, Reason } from "./api";
-import { contents, go, item, trouble } from "./test/go";
+import { contents, days, go, item, trouble } from "./test/go";
 import { later, open, start } from "./test/setup";
 
 const settings = { theme: "system", clipboardSeconds: 30, pins: [] as string[], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {} };
@@ -516,6 +516,33 @@ test("a right click on a secret selects it, and offers what its details do", asy
   await user.click(entry("Edit"));
   expect(menu()).toBeNull();
   expect(screen.getByRole("dialog", { name: "Edit db-password" })).toBeTruthy();
+});
+
+// The value starts afresh when another version has become the current one. A menu that
+// did so as well would have the keyboard on its first entry, and Enter would copy the secret.
+test("a menu that is open stays the same one when the versions know of a newer one", async () => {
+  const real = go.Versions.getMockImplementation()!;
+  let arrive!: () => void;
+  go.Versions.mockImplementationOnce(async (...args) => {
+    await new Promise<void>((resolve) => (arrive = resolve));
+    const [current, before] = (await real(...args))!;
+    return [{ ...current, created: days(-1), updated: days(-1) }, before];
+  });
+  const user = await open("payments-prod");
+  await rightClick(user, await row("db-password"));
+  await waitFor(() => expect(go.Versions).toHaveBeenCalled());
+  await user.keyboard("{End}");
+  const last = entry("Delete secret");
+  expect(focused()).toBe(last);
+  await act(async () => arrive());
+  await screen.findByRole("group", { name: "Versions" });
+  expect(entries()).toEqual(["Copy valueCtrl+Shift+C", "Show value", "Copy name", "Copy address", "New version", "Edit", "Copy to a vault…", "Open in the Azure portal", "Delete secret"]);
+  expect(focused()).toBe(last);
+  // What is about the value is about the one that shows now.
+  await user.click(entry("Show value"));
+  expect(await screen.findByText("value of db-password")).toBeTruthy();
+  await rightClick(user, await row("db-password"));
+  expect(entries().slice(0, 2)).toEqual(["Copy valueCtrl+Shift+C", "Hide value"]);
 });
 
 test("the entries of a secret's menu do what the buttons of its details do", async () => {
