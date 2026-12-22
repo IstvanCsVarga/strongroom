@@ -123,7 +123,9 @@ var (
 // is no empty one. At the end of the list, where Azure names no next page, the
 // number of rows decides: Azure says with each page how many rows there are
 // in all, and the list is a part if fewer have come in all its pages, counted
-// as Azure sent them. Azure also says of a page whether it was cut short, and
+// as Azure sent them. A vault that comes twice has come once, and the list has
+// it once: Azure's rows are told apart by their ID, and the second row is not
+// the vault that is missing. Azure also says of a page whether it was cut short, and
 // by Microsoft's text on paging it can say so of one that has all there is. So
 // that word decides only where the number is missing: the list is whole then
 // if the word is "false", and an answer with neither is not Azure's.
@@ -140,6 +142,7 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 		return nil, err
 	}
 	vaults, sent := []Vault{}, int64(0) // sent counts the rows as they came
+	came := map[string]bool{}           // the IDs of those rows
 	options := &armresourcegraph.QueryRequestOptions{ResultFormat: new(armresourcegraph.ResultFormatObjectArray)}
 	for pages := 1; ; pages++ {
 		page, err := func() (armresourcegraph.ClientResourcesResponse, error) {
@@ -171,8 +174,14 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 		if err := json.Unmarshal(raw, &rows); err != nil {
 			return nil, fmt.Errorf("could not read the list of vaults: %w", err)
 		}
-		sent += int64(len(rows))
 		for _, v := range rows {
+			if id := strings.ToLower(v.ID); id != "" { // Azure does not go by the case of an ID
+				if came[id] {
+					continue
+				}
+				came[id] = true
+			}
+			sent++
 			if _, err := vaultURL(v.Name); err != nil {
 				continue
 			}
