@@ -68,6 +68,12 @@ type Azure struct {
 	KeepDates bool
 	// Intercept, if set, may answer a request itself by returning true.
 	Intercept func(w http.ResponseWriter, r *http.Request) bool
+	// Roles is what Azure says about each role, by ID. It starts with some of
+	// the built-in ones.
+	Roles map[string]*Role
+	// RolePage is how many roles an answer holds that lists what the user has or
+	// may switch on. All of them if it is zero.
+	RolePage int
 }
 
 type Vault struct {
@@ -85,6 +91,7 @@ type Vault struct {
 	PublicAccess   string         // publicNetworkAccess, which old vaults do not have
 	Network        map[string]any // networkAcls in the management API
 	Roles          []string       // what the user has been given, by ID
+	Eligible       []*Eligible    // what the user may switch on for a time, here or above
 	Secrets        []*Object
 	Keys           []*Object
 	Certificates   []*Object
@@ -132,7 +139,7 @@ type Version struct {
 }
 
 func New(vaults ...*Vault) *Azure {
-	a := &Azure{vaults: vaults, GraphPage: 1000, arm: http.NewServeMux(), data: http.NewServeMux()}
+	a := &Azure{vaults: vaults, GraphPage: 1000, arm: http.NewServeMux(), data: http.NewServeMux(), Roles: builtInRoles()}
 	a.arm.HandleFunc("POST /providers/Microsoft.ResourceGraph/resources", a.graph)
 	a.arm.HandleFunc("GET /tenants", func(w http.ResponseWriter, _ *http.Request) {
 		reply(w, http.StatusOK, map[string]any{"value": a.Tenants})
@@ -141,6 +148,13 @@ func New(vaults ...*Vault) *Azure {
 	a.arm.HandleFunc("GET "+vault, a.manage("2026-02-01", "Microsoft.KeyVault/vaults/read", a.readVault))
 	a.arm.HandleFunc("PATCH "+vault, a.manage("2026-02-01", "Microsoft.KeyVault/vaults/write", a.changeVault))
 	a.arm.HandleFunc("PUT "+vault+"/providers/Microsoft.Authorization/roleAssignments/{id}", a.manage("2022-04-01", "Microsoft.Authorization/roleAssignments/write", a.assignRole))
+	a.arm.HandleFunc("GET "+vault+"/providers/Microsoft.Authorization/roleEligibilityScheduleInstances", a.manage(pimVersion, "Microsoft.Authorization/roleEligibilityScheduleInstances/read", a.eligible))
+	a.arm.HandleFunc("GET "+vault+"/providers/Microsoft.Authorization/roleAssignmentScheduleInstances", a.manage(pimVersion, "Microsoft.Authorization/roleAssignmentScheduleInstances/read", a.assigned))
+	// A role can be for a vault and for everything that Azure has above it.
+	for _, scope := range []string{vault, "/subscriptions/{sub}/resourceGroups/{group}", "/subscriptions/{sub}", "/providers/Microsoft.Management/managementGroups/{above}", ""} {
+		a.arm.HandleFunc("GET "+scope+"/providers/Microsoft.Authorization/roleDefinitions/{id}", asked("2022-04-01", a.roleDefinition))
+		a.arm.HandleFunc("PUT "+scope+"/providers/Microsoft.Authorization/roleAssignmentScheduleRequests/{id}", asked(pimVersion, a.activate))
+	}
 	a.data.HandleFunc("PUT /secrets/{name}", a.setSecret)
 	a.data.HandleFunc("PATCH /secrets/{name}/{version}", a.updateSecret)
 	a.data.HandleFunc("DELETE /secrets/{name}", a.deleteSecret)
@@ -236,7 +250,7 @@ func (a *Azure) authorize(w http.ResponseWriter, r *http.Request, v *Vault) {
 	at := v.Name + ";location=" + v.Location
 	kind, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	refuse := v.Refuse
-	if time.Since(v.changed) >= a.Propagation && (refuse == NoRole && v.hasReadRoles() || refuse == Firewall && v.lets(Address)) {
+	if time.Since(v.changed) >= a.Propagation && (refuse == NoRole && (v.hasReadRoles() || a.reads(v)) || refuse == Firewall && v.lets(Address)) {
 		refuse = ""
 	}
 	if refuse == "" && v.ReadOnly && r.Method != http.MethodGet {

@@ -1,0 +1,335 @@
+package fakeazure
+
+import (
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// More of Azure's built-in roles. Only the first one lets somebody read what
+// is in a vault.
+const (
+	Administrator = "00482a5a-887f-4fb3-b363-3b7fe8e74483"
+	Owner         = "8e3af657-a8ff-443c-a75c-2fe8c4bcb635"
+	Contributor   = "b24988ac-6180-42a0-ab88-20f7382dd24c"
+)
+
+// Role is what Azure says about a role.
+type Role struct {
+	Name           string
+	DataActions    []string // what it lets people do with what is in a vault
+	NotDataActions []string
+	Hidden         bool // the user may not read it
+}
+
+func builtInRoles() map[string]*Role {
+	return map[string]*Role{
+		SecretsUser:   {Name: "Key Vault Secrets User", DataActions: []string{"Microsoft.KeyVault/vaults/secrets/getSecret/action", "Microsoft.KeyVault/vaults/secrets/readMetadata/action"}},
+		Reader:        {Name: "Key Vault Reader", DataActions: []string{"Microsoft.KeyVault/vaults/*/read", "Microsoft.KeyVault/vaults/secrets/readMetadata/action"}},
+		Administrator: {Name: "Key Vault Administrator", DataActions: []string{"Microsoft.KeyVault/vaults/*"}},
+		Owner:         {Name: "Owner"},
+		Contributor:   {Name: "Contributor"},
+	}
+}
+
+// Eligible is a role that the user may switch on for a time, as Privileged
+// Identity Management has it. Microsoft's pages say what its answers look like,
+// but not all of how it refuses: the status of each no, and the code for a
+// sign-in that only the portal can do, are from memory.
+type Eligible struct {
+	ID    string    // of its schedule, a GUID
+	Role  string    // by ID
+	Scope string    // where it is for, such as "/subscriptions/1/resourceGroups/rg"
+	Place string    // what Azure calls that place
+	Until time.Time // when the user stops being eligible, if ever
+	Group string    // the ID of the group that the user is eligible through, if any
+
+	// What the role asks of whoever switches it on.
+	Longest time.Duration // how long it can be on: eight hours if zero
+	Reason  bool          // why they need it
+	Ticket  bool          // and for which ticket
+	MFA     bool          // a second factor, which the fake's user never has
+	Context bool          // or a way of signing in that only the portal knows
+	// Status is what Azure says has become of a request, if not that the role
+	// is on: PendingApproval where somebody has to approve it first. The role
+	// stays off then.
+	Status string
+
+	Since time.Time     // when it was switched on
+	For   time.Duration // and for how long
+}
+
+func (e *Eligible) active() bool { return time.Since(e.Since) < e.For }
+
+// reads tells whether a role that the user has switched on opens the vault.
+func (a *Azure) reads(v *Vault) bool {
+	return slices.ContainsFunc(v.Eligible, func(e *Eligible) bool {
+		role := a.Roles[e.Role]
+		return e.active() && role != nil && len(role.DataActions) > 0
+	})
+}
+
+const pimVersion = "2020-10-01"
+
+// asked checks what Azure checks before it looks at what a request is about.
+func asked(version string, do http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case tenantOf(r) == "":
+			fail(w, http.StatusUnauthorized, "AuthenticationFailed", "Authentication failed. The 'Authorization' header is missing.", "")
+		case r.URL.Query().Get("api-version") < version:
+			fail(w, http.StatusBadRequest, "InvalidApiVersionParameter", "The api-version '"+r.URL.Query().Get("api-version")+"' is invalid.", "")
+		default:
+			do(w, r)
+		}
+	}
+}
+
+// scopeOf is what a request to Microsoft.Authorization is about.
+func scopeOf(r *http.Request) string {
+	scope, _, _ := strings.Cut(r.URL.Path, "/providers/Microsoft.Authorization/")
+	return scope
+}
+
+func (a *Azure) roleDefinition(w http.ResponseWriter, r *http.Request) {
+	id := strings.ToLower(r.PathValue("id"))
+	role := a.Roles[id]
+	switch {
+	case role == nil:
+		fail(w, http.StatusNotFound, "RoleDefinitionDoesNotExist", "The specified role definition with ID '"+id+"' does not exist.", "")
+	case role.Hidden:
+		fail(w, http.StatusForbidden, "AuthorizationFailed", "The client '"+User+"' with object id '"+ObjectID+"' does not have authorization to perform action 'Microsoft.Authorization/roleDefinitions/read' over scope '"+r.URL.Path+"' or the scope is invalid. If access was recently granted, please refresh your credentials.", "")
+	default:
+		reply(w, http.StatusOK, map[string]any{
+			"id": r.URL.Path, "name": id, "type": "Microsoft.Authorization/roleDefinitions",
+			"properties": map[string]any{
+				"roleName": role.Name, "type": "BuiltInRole", "description": "", "assignableScopes": []string{"/"},
+				"permissions": []map[string]any{{
+					"actions": []string{}, "notActions": []string{},
+					"dataActions": append([]string{}, role.DataActions...), "notDataActions": append([]string{}, role.NotDataActions...),
+				}},
+			},
+		})
+	}
+}
+
+// definitionID is how Azure names a role that is for a scope.
+func definitionID(scope, role string) string {
+	above := ""
+	if rest, ok := strings.CutPrefix(scope, "/subscriptions/"); ok {
+		subscription, _, _ := strings.Cut(rest, "/")
+		above = "/subscriptions/" + subscription
+	}
+	return above + "/providers/Microsoft.Authorization/roleDefinitions/" + role
+}
+
+// expanded is what Azure adds about a role and where it is for.
+func (a *Azure) expanded(scope, place, role string) map[string]any {
+	kind := "resource"
+	switch parts := strings.Split(strings.Trim(scope, "/"), "/"); {
+	case strings.HasPrefix(scope, "/providers/Microsoft.Management/"):
+		kind = "managementgroup"
+	case len(parts) == 2:
+		kind = "subscription"
+	case len(parts) == 4:
+		kind = "resourcegroup"
+	}
+	name := role
+	if known := a.Roles[role]; known != nil {
+		name = known.Name
+	}
+	return map[string]any{
+		"scope":          map[string]any{"id": scope, "displayName": cmp.Or(place, scope[strings.LastIndex(scope, "/")+1:]), "type": kind},
+		"roleDefinition": map[string]any{"id": definitionID(scope, role), "displayName": name, "type": "BuiltInRole"},
+		"principal":      map[string]any{"id": ObjectID, "displayName": User, "email": User, "type": "User"},
+	}
+}
+
+// eligible lists the roles that the user may switch on at the vault or above it.
+func (a *Azure) eligible(w http.ResponseWriter, r *http.Request, v *Vault) {
+	var items []map[string]any
+	for _, e := range v.Eligible {
+		if !e.Until.IsZero() && !time.Now().Before(e.Until) {
+			continue
+		}
+		properties := map[string]any{
+			"roleEligibilityScheduleId": e.Scope + "/providers/Microsoft.Authorization/roleEligibilitySchedules/" + e.ID,
+			"scope":                     e.Scope, "roleDefinitionId": definitionID(e.Scope, e.Role),
+			"principalId": cmp.Or(e.Group, ObjectID), "principalType": "User", "memberType": "Direct",
+			"status": "Provisioned", "startDateTime": "2026-01-02T03:04:05.67Z", "createdOn": "2026-01-02T03:04:05.67Z",
+			"expandedProperties": a.expanded(e.Scope, e.Place, e.Role),
+		}
+		if e.Group != "" {
+			properties["principalType"], properties["memberType"] = "Group", "Group"
+		}
+		if !e.Until.IsZero() {
+			properties["endDateTime"] = e.Until.UTC().Format(time.RFC3339Nano)
+		}
+		items = append(items, map[string]any{
+			"properties": properties, "name": e.ID, "type": "Microsoft.Authorization/roleEligibilityScheduleInstances",
+			"id": e.Scope + "/providers/Microsoft.Authorization/roleEligibilityScheduleInstances/" + e.ID,
+		})
+	}
+	a.pageOfRoles(w, r, items)
+}
+
+// assigned lists the roles that the user has at the vault or above it: those
+// that are switched on for a time, and those that the vault itself has for good.
+func (a *Azure) assigned(w http.ResponseWriter, r *http.Request, v *Vault) {
+	var items []map[string]any
+	add := func(id, scope, place, role, kind string, more map[string]any) {
+		properties := map[string]any{
+			"scope": scope, "roleDefinitionId": definitionID(scope, role), "principalId": ObjectID, "principalType": "User",
+			"assignmentType": kind, "memberType": "Direct", "status": "Provisioned", "startDateTime": "2026-01-02T03:04:05.67Z",
+			"expandedProperties": a.expanded(scope, place, role),
+		}
+		for name, value := range more {
+			properties[name] = value
+		}
+		items = append(items, map[string]any{
+			"properties": properties, "name": id, "type": "Microsoft.Authorization/roleAssignmentScheduleInstances",
+			"id": scope + "/providers/Microsoft.Authorization/roleAssignmentScheduleInstances/" + id,
+		})
+	}
+	for _, role := range v.Roles {
+		add(role, v.ID(), v.Name, role, "Assigned", nil)
+	}
+	for _, e := range v.Eligible {
+		if e.active() {
+			add(e.ID, e.Scope, e.Place, e.Role, "Activated", map[string]any{
+				"linkedRoleEligibilityScheduleId": e.ID, "endDateTime": e.Since.Add(e.For).UTC().Format(time.RFC3339Nano),
+			})
+		}
+	}
+	a.pageOfRoles(w, r, items)
+}
+
+// pageOfRoles answers with what is for the user, and with a link to the rest if
+// RolePage is set.
+func (a *Azure) pageOfRoles(w http.ResponseWriter, r *http.Request, items []map[string]any) {
+	if r.URL.Query().Get("$filter") != "asTarget()" {
+		fail(w, http.StatusBadRequest, "BadRequest", "The fake only lists what is for its user.", "")
+		return
+	}
+	from, _ := strconv.Atoi(r.URL.Query().Get("$skiptoken"))
+	from = min(from, len(items))
+	to := len(items)
+	if a.RolePage > 0 {
+		to = min(from+a.RolePage, to)
+	}
+	answer := map[string]any{"value": items[from:to]}
+	if to < len(items) {
+		answer["nextLink"] = fmt.Sprintf("https://management.azure.com%s?$filter=asTarget()&api-version=%s&$skiptoken=%d", r.URL.EscapedPath(), r.URL.Query().Get("api-version"), to)
+	}
+	reply(w, http.StatusOK, answer)
+}
+
+var (
+	guid   = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
+	period = regexp.MustCompile(`^PT(?:(\d+)H)?(?:(\d+)M)?$`)
+)
+
+// activate switches a role on for the user, if they are eligible for it at the
+// scope that the request is for, and if the role's rules allow it.
+func (a *Azure) activate(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Properties struct {
+			Principal     string `json:"principalId"`
+			Role          string `json:"roleDefinitionId"`
+			Type          string `json:"requestType"`
+			Linked        string `json:"linkedRoleEligibilityScheduleId"`
+			Justification string `json:"justification"`
+			Schedule      struct {
+				Start      time.Time `json:"startDateTime"`
+				Expiration struct {
+					Type     string `json:"type"`
+					Duration string `json:"duration"`
+				} `json:"expiration"`
+			} `json:"scheduleInfo"`
+			Ticket struct {
+				Number string `json:"ticketNumber"`
+			} `json:"ticketInfo"`
+		} `json:"properties"`
+	}
+	err := json.NewDecoder(r.Body).Decode(&body)
+	p, scope := body.Properties, scopeOf(r)
+	span := period.FindStringSubmatch(p.Schedule.Expiration.Duration)
+	if err != nil || !guid.MatchString(r.PathValue("id")) || p.Principal != ObjectID || p.Type != "SelfActivate" || p.Schedule.Expiration.Type != "AfterDuration" || span == nil || p.Schedule.Start.IsZero() {
+		fail(w, http.StatusBadRequest, "BadRequest", "The fake only switches roles on for its user, for a time.", "")
+		return
+	}
+	hours, _ := strconv.Atoi(span[1])
+	minutes, _ := strconv.Atoi(span[2])
+	wanted := time.Duration(hours)*time.Hour + time.Duration(minutes)*time.Minute
+	rules := func(failed ...string) {
+		names, _ := json.Marshal(failed)
+		fail(w, http.StatusBadRequest, "RoleAssignmentRequestPolicyValidationFailed", "The following policy rules failed: "+string(names), "")
+	}
+	// Microsoft's examples name the eligibility by its GUID, and one of its pages
+	// by its whole ID.
+	linked := p.Linked[strings.LastIndex(p.Linked, "/")+1:]
+	var e *Eligible
+	var opens []*Vault
+	for _, v := range a.vaults {
+		for _, x := range v.Eligible {
+			if strings.EqualFold(x.Scope, scope) && strings.EqualFold(x.ID, linked) && strings.EqualFold(definitionID(x.Scope, x.Role), p.Role) && (x.Until.IsZero() || time.Now().Before(x.Until)) {
+				e, opens = x, append(opens, v)
+			}
+		}
+	}
+	if e == nil {
+		rules("EligibilityRule")
+		return
+	}
+	var failed []string
+	if wanted > cmp.Or(e.Longest, 8*time.Hour) {
+		failed = append(failed, "ExpirationRule")
+	}
+	if e.Reason && strings.TrimSpace(p.Justification) == "" {
+		failed = append(failed, "JustificationRule")
+	}
+	if e.Ticket && p.Ticket.Number == "" {
+		failed = append(failed, "TicketingRule")
+	}
+	if e.MFA {
+		failed = append(failed, "MfaRule")
+	}
+	switch {
+	case e.active():
+		fail(w, http.StatusBadRequest, "RoleAssignmentExists", "The Role assignment already exists.", "")
+		return
+	case len(failed) > 0:
+		rules(failed...)
+		return
+	case e.Context:
+		fail(w, http.StatusBadRequest, "RoleAssignmentRequestAcrsValidationFailed", "&claims=%7B%22access_token%22%3A%7B%22acrs%22%3A%7B%22essential%22%3Atrue%2C%20%22value%22%3A%22c1%22%7D%7D%7D", "")
+		return
+	}
+	status := cmp.Or(e.Status, "Provisioned")
+	if status == "Provisioned" {
+		e.Since, e.For = time.Now(), wanted
+		for _, v := range opens {
+			v.changed = e.Since
+		}
+	}
+	id := r.PathValue("id")
+	reply(w, http.StatusCreated, map[string]any{
+		"name": id, "type": "Microsoft.Authorization/RoleAssignmentScheduleRequests",
+		"id": scope + "/providers/Microsoft.Authorization/RoleAssignmentScheduleRequests/" + id,
+		"properties": map[string]any{
+			"scope": scope, "roleDefinitionId": p.Role, "principalId": ObjectID, "principalType": "User", "requestorId": ObjectID,
+			"requestType": "SelfActivate", "status": status, "linkedRoleEligibilityScheduleId": e.ID, "justification": p.Justification,
+			"scheduleInfo": map[string]any{
+				"startDateTime": p.Schedule.Start.UTC().Format(time.RFC3339Nano),
+				"expiration":    map[string]any{"type": "AfterDuration", "endDateTime": nil, "duration": p.Schedule.Expiration.Duration},
+			},
+			"createdOn": time.Now().UTC().Format(time.RFC3339Nano), "expandedProperties": a.expanded(e.Scope, e.Place, e.Role),
+		},
+	})
+}
