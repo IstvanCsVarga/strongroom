@@ -128,10 +128,11 @@ func (a *Azure) updateSecret(w http.ResponseWriter, r *http.Request) {
 // refuses a request. So these are guesses: that a kind, a size or a curve
 // which it does not make is a 400 with the code BadParameter, as is a size for
 // an EC key and a curve for an RSA key, that a request without a size or a
-// curve gets 2048 bits or P-256, and that the key of a certificate gets no
-// version, with a 403 in the words of a secret that belongs to one. The words
-// for a name that a deleted key holds are those for a secret. An RSA key here
-// has random bytes for a modulus: nothing can be encrypted with it.
+// curve gets 2048 bits or P-256, that one which names no operations gets all
+// that its kind can do, and that the key of a certificate gets no version,
+// with a 403 in the words of a secret that belongs to one. The words for a
+// name that a deleted key holds are those for a secret. An RSA key here has
+// random bytes for a modulus: nothing can be encrypted with it.
 func (a *Azure) createKey(w http.ResponseWriter, r *http.Request) {
 	v, o := a.find(r, "keys")
 	name := r.PathValue("name")
@@ -147,6 +148,7 @@ func (a *Azure) createKey(w http.ResponseWriter, r *http.Request) {
 		Kind       string            `json:"kty"`
 		Size       int               `json:"key_size"`
 		Curve      string            `json:"crv"`
+		Operations []string          `json:"key_ops"`
 		Tags       map[string]string `json:"tags"`
 		Attributes struct {
 			Enabled *bool  `json:"enabled"`
@@ -159,7 +161,7 @@ func (a *Azure) createKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().Truncate(time.Second)
-	ver := &Version{ID: VersionID(), Tags: body.Tags, Created: now, Updated: now}
+	ver := &Version{ID: VersionID(), Operations: body.Operations, Tags: body.Tags, Created: now, Updated: now}
 	curve := map[string]elliptic.Curve{"P-256": elliptic.P256(), "P-384": elliptic.P384(), "P-521": elliptic.P521()}[cmp.Or(body.Curve, "P-256")]
 	switch {
 	case body.Kind == "RSA" && body.Curve == "" && slices.Contains([]int{0, 2048, 3072, 4096}, body.Size):

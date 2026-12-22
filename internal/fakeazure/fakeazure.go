@@ -142,6 +142,7 @@ type Version struct {
 	Locked      bool             // the certificate's private key cannot leave the vault
 	Key         *ecdsa.PublicKey // of an EC key
 	Modulus     []byte           // of an RSA key, which has no Key
+	Operations  []string         // what a key can be used for. All that its kind can do if nil
 	CER         []byte
 }
 
@@ -497,6 +498,9 @@ func whole(v *Vault, kind string, o *Object, ver *Version) map[string]any {
 			half := len(point) / 2
 			key["kty"], key["crv"], key["key_ops"] = "EC", ver.Key.Curve.Params().Name, []string{"sign", "verify"}
 			key["x"], key["y"] = encode(point[1:half+1]), encode(point[half+1:])
+		}
+		if ver.Operations != nil {
+			key["key_ops"] = ver.Operations
 		}
 		answer["key"] = key
 	case "certificates":
