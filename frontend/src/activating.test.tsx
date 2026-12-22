@@ -2414,6 +2414,57 @@ test("the bar goes on saying that a new role takes a while when another vault is
   expect(go.Copy).toHaveBeenCalledOnce();
 });
 
+// The roles that Go gives read the values too, and Azure takes as long to act on them as on a role that was
+// activated. One that shows the names can work before one that reads the values.
+test("after the user has given themselves access, a value that Azure still refuses says that a new role takes a while, and offers none", async () => {
+  const user = await refused([wide]);
+  await offer();
+  await user.click(screen.getByRole("button", { name: "Give yourself access" }));
+  keeps({});
+  await later(10_100);
+  go.Reveal.mockRejectedValue(trouble(Reason.NoRole));
+  go.Copy.mockRejectedValue(trouble(Reason.NoRole));
+  await user.click(await screen.findByRole("row", { name: /^db-password\b/ }));
+  await show(user);
+  await details().findByRole("alert");
+  await later(1000);
+  expect(details().getByRole("alert").textContent).toBe(notYet + azures);
+  await user.click(details().getByRole("button", { name: "Copy value" }));
+  await waitFor(() => expect(bar().getByRole("alert").textContent).toBe(notYet + azures));
+  await later(1000);
+  expect(screen.queryByRole("button", { name: "Activate a role…" })).toBeNull();
+  expect(go.EligibleRoles).toHaveBeenCalledOnce();
+  expect(go.GrantAccess).toHaveBeenCalledExactlyOnceWith("payments-prod");
+});
+
+// An address that is let through gives nobody a role.
+test("after the user has let their address through, a value that is refused for lack of a role offers one as ever", async () => {
+  keeps({ [Kind.Secret]: Reason.Firewall, [Kind.Key]: Reason.Firewall, [Kind.Certificate]: Reason.Firewall });
+  go.EligibleRoles.mockResolvedValue({ roles: [narrow], problem: null });
+  const user = await open("payments-prod");
+  await user.click(await screen.findByRole("button", { name: "Let this address through" }));
+  keeps({});
+  await later(10_100);
+  go.Reveal.mockRejectedValue(trouble(Reason.NoRole));
+  await user.click(await screen.findByRole("row", { name: /^db-password\b/ }));
+  await show(user);
+  await offer();
+  expect(details().getByRole("alert").textContent).toBe(`${lacks}${forValues}Activate a role…${azures}`);
+  expect(go.AllowAddress).toHaveBeenCalledExactlyOnceWith("payments-prod");
+});
+
+test("access that the user has given themselves takes the refusal of a copy away that came before it", async () => {
+  const user = await uncopied([narrow]);
+  await offer();
+  go.Items.mockRejectedValue(trouble(Reason.NoRole));
+  await user.keyboard("{F5}");
+  await user.click(await screen.findByRole("button", { name: "Give yourself access" }));
+  await waitFor(() => expect(bar().queryByRole("alert")).toBeNull());
+  await later(1000);
+  expect(bar().queryByRole("alert")).toBeNull();
+  expect(go.Copy).toHaveBeenCalledOnce();
+});
+
 // The dialog of a vault says what has become of the role in that vault, so it is offered while that vault is in
 // view. And what one vault has for its values is nothing that another one has.
 test("the bar offers what the vault in view has for its own copy, and nothing for the copy of another vault", async () => {

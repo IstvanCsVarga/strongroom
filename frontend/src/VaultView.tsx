@@ -215,6 +215,11 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const about = !active || !drawn ? "" : several ? chosen : item ? selected : "";
   useEffect(() => setMenu((old) => (old?.of === about ? old : null)), [about]);
 
+  /** reads is for a role that reads values and that the user has got just now. Azure takes a while to act on it, and what it has refused before says nothing about now. */
+  const reads = () => {
+    delay(Date.now() + patience);
+    if (app.uncopied?.vault === name) app.forget();
+  };
   const [allowing, setAllowing] = useState(false);
   const allow = (label: string, reason: Reason, change: (vault: string) => CancellablePromise<boolean>) => ({
     label: allowing ? "Asking Azure…" : label,
@@ -225,6 +230,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
         setAllowing(false);
         if (!yes) return;
         waitFor({ reason, until: Date.now() + patience }, kinds);
+        if (reason === Reason.NoRole) reads(); // the roles that Go gives read the values as well
         refresh();
       };
       change(name).then(done, (e) => {
@@ -365,10 +371,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
       waitFor(wait, opens.filter((k) => !listed.includes(k)));
       waitFor({ ...wait, quiet: true }, listed);
     }
-    // What Azure has refused before a role that reads values was active says nothing about now.
     if (says && values) {
-      delay(Date.now() + patience);
-      if (app.uncopied?.vault === name) app.forget();
+      reads();
       park((n) => n + 1);
     }
     // No value comes by itself, however long anybody waits: a value only goes to the window when the user asks
