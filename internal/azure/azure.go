@@ -81,7 +81,8 @@ const vaultQuery = `resources
 
 // Vaults lists every vault in the tenant that the user can see, by name. Azure
 // leaves out vaults where the user has only data roles, such as Key Vault
-// Secrets User.
+// Secrets User. With a context from ForChange each page of the list has two
+// minutes.
 func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 	graph, err := armresourcegraph.NewClient(c.cred, c.armOptions())
 	if err != nil {
@@ -90,7 +91,9 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 	vaults := []Vault{}
 	options := &armresourcegraph.QueryRequestOptions{ResultFormat: new(armresourcegraph.ResultFormatObjectArray)}
 	for {
-		page, err := graph.Resources(ctx, armresourcegraph.QueryRequest{Query: new(vaultQuery), Options: options}, nil)
+		page, err := inTime(ctx, func(ctx context.Context) (armresourcegraph.ClientResourcesResponse, error) {
+			return graph.Resources(ctx, armresourcegraph.QueryRequest{Query: new(vaultQuery), Options: options}, nil)
+		})
 		if err != nil {
 			return nil, err
 		}

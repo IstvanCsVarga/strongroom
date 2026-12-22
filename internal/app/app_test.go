@@ -1232,10 +1232,15 @@ func TestACopyTakesItsTurnWhenItIsAskedFor(t *testing.T) {
 			_, err := f.Copy(t.Context(), "payments-dev", "dev-key", "", "")
 			return err
 		},
+		"the password of a certificate": func(f *fixture) error {
+			_, err := f.ExportCertificate(t.Context(), "payments-dev", "web", "", true)
+			return err
+		},
 	} {
 		// The user has opened payments-prod before, so nobody waits for the list on its account.
 		f := start(t, `{"signIn":"cli","opened":["payments-prod"]}`)
 		f.vaults[1].Secrets = []*fakeazure.Object{{Name: "dev-key", Versions: []*fakeazure.Version{{ID: strings.Repeat("c", 32), Value: "dev value"}}}}
+		f.vaults[1].AddCertificate("web", "web", time.Unix(1, 0), time.Unix(2, 0))
 		asked, let := make(chan struct{}), make(chan struct{})
 		f.o.HTTP = egress.New(slow{f.azure, "ResourceGraph", sync.OnceFunc(func() { close(asked) }), let})
 		f.Start(t.Context())
@@ -1248,6 +1253,90 @@ func TestACopyTakesItsTurnWhenItIsAskedFor(t *testing.T) {
 		close(let)
 		if err := <-early; err == nil || reason(err) != azure.Other || f.board.text != "value 03" {
 			t.Errorf("%s was asked for first: %v; clipboard %q, want the secret that was asked for last", what, err, f.board.text)
+		}
+	}
+}
+
+// The password of a certificate that is saved with its private key goes to the
+// clipboard like a secret, and takes its turn when the export is asked for.
+// Azure can take a while over the certificate, and the user over where to save
+// it. What is copied meanwhile was asked for later, and stays. There is no
+// file then, because nobody could open it.
+func TestAPasswordIsCopiedInItsTurn(t *testing.T) {
+	// prepared has a certificate with its private key in the first vault, and
+	// nobody has signed in yet.
+	prepared := func() *fixture {
+		f := start(t, "")
+		f.vaults[0].Certificates = nil
+		f.vaults[0].AddCertificate("web", "web", time.Unix(1, 0), time.Unix(2, 0))
+		return f
+	}
+	export := func(f *fixture) error {
+		_, err := f.ExportCertificate(t.Context(), "payments-prod", "web", "", true)
+		return err
+	}
+	later := func(f *fixture) {
+		if _, err := f.Copy(t.Context(), "payments-prod", "api-key-03", "", ""); err != nil {
+			t.Error(err)
+		}
+	}
+	for what, run := range map[string]func(*fixture) error{
+		"while Azure looks for the certificate": func(f *fixture) error {
+			asked, let := make(chan struct{}), make(chan struct{})
+			f.o.HTTP = egress.New(slow{f.azure, "/certificates/web", sync.OnceFunc(func() { close(asked) }), let})
+			f.Start(t.Context())
+			first := make(chan error)
+			go func() { first <- export(f) }()
+			<-asked
+			later(f)
+			close(let)
+			return <-first
+		},
+		"while the user chooses where to save it": func(f *fixture) error {
+			f.Start(t.Context())
+			f.choose = func(name string) (string, error) {
+				later(f)
+				return filepath.Join(f.folder, name), nil
+			}
+			return export(f)
+		},
+	} {
+		f := prepared()
+		if err := run(f); err == nil || reason(err) != azure.Other || f.board.text != "value 03" {
+			t.Errorf("a secret was copied %s: %v; clipboard %q, want the secret that was asked for last", what, err, f.board.text)
+		}
+		if entries, _ := os.ReadDir(f.folder); len(entries) != 0 {
+			t.Errorf("a secret was copied %s: left %v", what, entries)
+		}
+		if _, err := f.CopyPassword(); err == nil || f.board.text != "value 03" {
+			t.Errorf("a secret was copied %s: there is a password for a file that does not exist", what)
+		}
+	}
+
+	// A secret that was asked for before the export and comes late does not
+	// replace the password. A file without a password copies nothing and takes
+	// no turn: that secret is still what was asked for last.
+	for _, private := range []bool{true, false} {
+		f := prepared()
+		asked, let := make(chan struct{}), make(chan struct{})
+		f.o.HTTP = egress.New(slow{f.azure, "api-key-01", sync.OnceFunc(func() { close(asked) }), let})
+		f.Start(t.Context())
+		first := make(chan error)
+		go func() {
+			_, err := f.Copy(t.Context(), "payments-prod", "api-key-01", "", "")
+			first <- err
+		}()
+		<-asked
+		if got, err := f.ExportCertificate(t.Context(), "payments-prod", "web", "", private); err != nil || got == nil {
+			t.Fatalf("with its key %t: got %+v, %v", private, got, err)
+		}
+		want := "value 01"
+		if private {
+			want = f.board.text
+		}
+		close(let)
+		if err := <-first; private == (err == nil) || want == "" || f.board.text != want {
+			t.Errorf("with its key %t, the secret that came late: %v; clipboard %q, want %q", private, err, f.board.text, want)
 		}
 	}
 }

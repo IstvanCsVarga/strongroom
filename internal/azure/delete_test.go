@@ -252,6 +252,68 @@ func TestOneOfSeveralStaysIfItHasChanged(t *testing.T) {
 	}
 }
 
+// Azure only tells the second in which a version was made, and lists those
+// from the same one in an order of its own. Of two newest versions the look
+// can find the other one first than the list of the vault has had. A deletion
+// takes all versions, whichever is the current one, so it goes on if the list
+// has had one of the newest as it is now, and the secret stays if it has had
+// none of them. A switch is for one version, and nothing tells which.
+func TestOneOfSeveralWithTwoNewestVersions(t *testing.T) {
+	made, later := t0.Add(time.Hour), t0.Add(2*time.Hour)
+	for what, tt := range map[string]struct {
+		other fakeazure.Version               // the one of the two that the list has not had
+		since func(listed *fakeazure.Version) // what somebody does after the list to the one that it has had
+	}{
+		"alike":                    {fakeazure.Version{Updated: made}, nil},
+		"the other one is off":     {fakeazure.Version{Updated: later, Disabled: true}, nil},
+		"the other one is changed": {fakeazure.Version{Updated: later}, nil},
+		"changed since":            {fakeazure.Version{Updated: later}, func(listed *fakeazure.Version) { listed.Updated = later.Add(time.Hour) }},
+		"switched since":           {fakeazure.Version{Updated: later}, func(listed *fakeazure.Version) { listed.Disabled = true }},
+	} {
+		for _, first := range []bool{true, false} { // whether Azure lists the other one first
+			other, listed := tt.other, &fakeazure.Version{Value: "listed", Created: made, Updated: made}
+			other.Value, other.Created = "other", made
+			o := secret("a", &fakeazure.Version{Value: "old", Created: t0, Updated: t0}, &other, listed)
+			v := vault("myvault")
+			v.Secrets = []*fakeazure.Object{o}
+			az := fakeazure.New(v)
+			client, _ := connect(az)
+			seen := all(t, client, "myvault", Secret)[0]
+			if !first {
+				o.Versions[1], o.Versions[2] = o.Versions[2], o.Versions[1]
+			}
+			var stays *NotChanged
+			if tt.since != nil {
+				tt.since(listed)
+				if err := client.DeleteListed(t.Context(), "myvault", seen); !errors.As(err, &stays) || !stays.Meanwhile || len(changes(az)) != 0 {
+					t.Errorf("%s, the other one first %t: got %v, sent %v", what, first, err, changes(az))
+				}
+				continue
+			}
+			if err := client.Enable(t.Context(), "myvault", seen, false); !errors.As(err, &stays) || !stays.Tied || len(changes(az)) != 0 {
+				t.Errorf("%s, the other one first %t, a switch: got %v, sent %v", what, first, err, changes(az))
+			}
+			if err := client.DeleteListed(t.Context(), "myvault", seen); err != nil || !slices.Equal(changes(az), []string{"DELETE myvault /secrets/a"}) {
+				t.Errorf("%s, the other one first %t: got %v, sent %v", what, first, err, changes(az))
+			}
+		}
+	}
+
+	// Only the newest ones count. An older version that is as the list had the
+	// secret says nothing: somebody has saved another one since.
+	o := secret("a", &fakeazure.Version{Value: "listed", Created: made, Updated: made})
+	v := vault("myvault")
+	v.Secrets = []*fakeazure.Object{o}
+	az := fakeazure.New(v)
+	client, _ := connect(az)
+	seen := all(t, client, "myvault", Secret)[0]
+	o.Versions = append(o.Versions, &fakeazure.Version{ID: fakeazure.VersionID(), Value: "theirs", Created: later, Updated: later})
+	var stays *NotChanged
+	if err := client.DeleteListed(t.Context(), "myvault", seen); !errors.As(err, &stays) || !stays.Meanwhile || len(changes(az)) != 0 {
+		t.Errorf("a newer version since: got %v, sent %v", err, changes(az))
+	}
+}
+
 func TestDeletedSecretsOnEveryPage(t *testing.T) {
 	v := vault("myvault")
 	for i := range 60 {

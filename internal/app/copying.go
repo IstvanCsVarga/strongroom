@@ -88,8 +88,9 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 	// The window says where the values go, and whoever runs that vault gets
 	// them. So it has to be one that Azure lists for the user now, and the
 	// question names it as Azure does. What Azure has listed before is not
-	// enough, and neither is a yes to open a vault.
-	vaults, err := c.listVaults(ctx)
+	// enough, and neither is a yes to open a vault. Nobody can give up on a
+	// copy, so that list has an end of its own.
+	vaults, err := c.listVaults(azure.ForChange(ctx))
 	if err != nil {
 		return nil, s.fail(c, err)
 	}
@@ -306,8 +307,12 @@ func (c *connection) copies(ctx context.Context, from string, names []string, to
 	for _, i := range theirs {
 		taken[strings.ToLower(i.Name)] = true
 	}
-	// Not every vault has these, and Azure would refuse the names anyway.
-	gone, _ := c.azure.DeletedItems(ctx, to, azure.Secret)
+	// Not every vault has these, and Azure would refuse the names anyway. A
+	// vault that does not answer is another matter.
+	gone, err := c.azure.DeletedItems(azure.ForChange(ctx), to, azure.Secret)
+	if azure.Late(err) {
+		return found, to, err
+	}
 	for _, d := range gone {
 		deleted[strings.ToLower(d.Name)] = true
 	}
