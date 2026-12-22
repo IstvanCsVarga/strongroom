@@ -12,6 +12,7 @@ import (
 	"github.com/IstvanCsVarga/strongroom/internal/egress"
 	"github.com/IstvanCsVarga/strongroom/internal/policy"
 	"github.com/IstvanCsVarga/strongroom/internal/store"
+	"github.com/IstvanCsVarga/strongroom/internal/terminal"
 	"github.com/IstvanCsVarga/strongroom/internal/update"
 )
 
@@ -42,3 +43,6 @@ func backend() (app.Options, error) {
 	client := egress.New(egress.Transport())
 	return app.Options{Auth: signIn{auth.NewBrowser(client)}, HTTP: client, Store: settings, Updates: newer, FromStore: update.FromStore(), Notice: notice}, nil
 }
+
+// openTerminal starts the system's own terminal for a vault, in a new window.
+func openTerminal(v terminal.Values) ([]string, error) { return terminal.Open(v) }

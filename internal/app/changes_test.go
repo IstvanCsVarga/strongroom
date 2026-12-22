@@ -86,6 +86,7 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 	_, createKey := f.CreateKey(ctx, vault, azure.KeySpec{Name: "a", Kind: "RSA", Size: 2048})
 	_, renewKey := f.NewKeyVersion(ctx, vault, "a")
 	_, policy := f.AllowMe(ctx, vault, []azure.Want{{Kind: azure.Secret, Level: azure.Read}})
+	_, terminal := f.OpenTerminal(ctx, vault)
 	return map[string]error{
 		"Items": items, "Versions": versions, "Reveal": reveal, "Copy": copied, "KeyDetails": key, "CertificateDetails": certificate,
 		"OpenPortal": f.OpenPortal(ctx, vault, azure.Secret, "a"), "OpenPortal of the vault": f.OpenPortal(ctx, vault, "", ""),
@@ -95,7 +96,7 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 		"ExportCertificate": exportCertificate, "ExportCertificate with its key": exportPrivate, "GrantAccess": grant, "AllowAddress": allow, "Protection": protection,
 		"CopySecrets": copyFrom, "CopySecrets to it": copyTo, "DeleteSecrets": removeSeveral, "EnableSecrets": enable,
 		"Compare": compare, "Compare with it": compareWith, "CompareValues": values, "CompareValues with it": valuesWith,
-		"EligibleRoles": roles, "ActivateRole": activate, "AllowMe": policy,
+		"EligibleRoles": roles, "ActivateRole": activate, "AllowMe": policy, "OpenTerminal": terminal,
 		"DeleteKey": removeKey, "DeleteCertificate": removeCertificate, "CreateKey": createKey, "NewKeyVersion": renewKey,
 	}
 }
@@ -130,8 +131,8 @@ func TestVaultsThatAzureDoesNotList(t *testing.T) {
 	if ok, _ := f.AllowVault(ctx, "build-agents"); ok || len(f.o.Store.Get().Opened) != 0 {
 		t.Error("a window that is gone has opened it")
 	}
-	if r := f.asksFor("build-agents"); len(r) != 0 || len(f.opened) != 0 || len(f.changes()) != 0 {
-		t.Errorf("sent %v %v, opened %v", r, f.changes(), f.opened)
+	if r := f.asksFor("build-agents"); len(r) != 0 || len(f.opened) != 0 || len(f.changes()) != 0 || len(f.terminals) != 0 {
+		t.Errorf("sent %v %v, opened %v and a terminal for %v", r, f.changes(), f.opened, f.terminals)
 	}
 	if len(f.questions) != 2 || !strings.Contains(f.questions[0].Title, "build-agents") {
 		t.Errorf("asked %+v", f.questions)

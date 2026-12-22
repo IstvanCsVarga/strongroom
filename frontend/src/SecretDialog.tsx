@@ -37,7 +37,7 @@ const date = (field: string | null, was?: string | null) => (was && field === lo
 const wrong = (why: string | false) => (field: HTMLInputElement | HTMLTextAreaElement | null) => field?.setCustomValidity(why || "");
 
 /** reveal brings something new into view, once. */
-const reveal = (e: HTMLElement | null) => e?.scrollIntoView({ block: "nearest" });
+export const reveal = (e: HTMLElement | null) => e?.scrollIntoView({ block: "nearest" });
 
 /** SecretDialog is where people type a new secret, a new version of one, or what describes a version. */
 export function SecretDialog({ vault, item, edit, older, saved, many, close }: Props) {
@@ -158,7 +158,7 @@ export function SecretDialog({ vault, item, edit, older, saved, many, close }: P
         </fieldset>
         {trouble && (
           <div ref={reveal}>
-            <Trouble problem={trouble} vault={vault} change="save" />
+            <Trouble problem={trouble} vault={vault} change="save" name={item?.name} />
           </div>
         )}
         <div className="buttons">
@@ -201,7 +201,7 @@ export function Field({ label, hint, children }: { label: string; hint?: ReactNo
  * Moment is a date and time, or null. It takes a box to tick: some browsers show
  * today in an empty field, and to empty one takes a key for each part of it.
  */
-const Moment = ({ label, value, set }: { label: string; value: string | null; set: (value: string | null) => void }) => (
+export const Moment = ({ label, value, set }: { label: string; value: string | null; set: (value: string | null) => void }) => (
   <div className="moment">
     <label className="check">
       <input type="checkbox" checked={value !== null} onChange={(e) => set(e.target.checked ? "" : null)} />

@@ -18,6 +18,7 @@ type Props = {
   version?: string; // to open at first, in place of the current one
   turned: () => void; // the user has picked another one than that
   again: string; // what was loaded is out of date when this changes
+  looks: number; // how often the vault was asked whether it answers otherwise by now, which what was loaded may do as well
   made: string; // the last version that the user has added to something
   write: (w: Writing) => void;
   /** copy is for another vault, or for another name. */
@@ -27,20 +28,30 @@ type Props = {
   /** restore has an older version become the current one, and tells whether it is. */
   restore: (version: Item) => Promise<boolean>;
   restoring?: Restoring; // if it is about this item
+  /** renew has a key get a new version like its current one, and tells whether it has. */
+  renew: () => Promise<boolean>;
+  renewing?: Renewing; // if it is about this item
+  /** seen is there for a key that may have a version which nobody has seen, and is called once its versions have been read again. */
+  seen?: () => void;
+  /** held says why a deletion or a new version has to wait for something that Strongroom is doing for another item, if it has. */
+  held?: { remove?: string; renew?: string };
   menu?: { at: At; close: () => void }; // if the menu of this item was asked for, and where
   close: () => void;
 };
 
 /** Removal is a deletion that the user has asked for, or what went wrong with one. */
-export type Removal = { name: string; problem?: Problem };
+export type Removal = { item: Item; problem?: Problem };
 
 /** Restoring is an older version that is to become the current one, or what went wrong with that. */
 export type Restoring = { name: string; version: string; problem?: Problem };
 
+/** Renewing is a key that is to get a new version, or what went wrong with that. */
+export type Renewing = { name: string; problem?: Problem };
+
 /** Details is the panel about one item. Its value is hidden, and gone with it. */
-export function Details({ vault, item, version: wanted = "", turned, again, made, write, copy, remove, removal, restore, restoring, menu, close }: Props) {
+export function Details({ vault, item, version: wanted = "", turned, again, looks, made, write, copy, remove, removal, restore, restoring, renew, renewing, seen, held, menu, close }: Props) {
   const app = useContext(AppContext);
-  const versions = useLoad("versions", () => service.Versions(vault, item.kind, item.name), { again, wait: pause });
+  const versions = useLoad("versions", () => service.Versions(vault, item.kind, item.name), { again, looks, wait: pause });
   const [chosen, choose] = useState<Item | null>(null); // a version, or null for the current one
   useEffect(() => choose(null), [made]);
   const all = versions.value ?? [];
@@ -73,7 +84,23 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
   const copyAddress = () => app.copyAddress({ ...place, version });
   const edit = () => shown.version && write({ item: shown, edit: true, older });
   const newVersion = () => write({ item: current });
+  // Azure makes the versions of a certificate's key. Any other key gets one like its current version: Go says what
+  // that is like when it asks, so there is nothing to choose here.
+  const ownKey = item.kind === Kind.Key && !item.managed;
+  const making = renewing && !renewing.problem;
+  // After no clear answer the key may have a version that the list here does not show. Until that list has been
+  // read again, it gets no other one: Go could not tell that one from a version that was asked for twice.
+  const unread = !!seen && (versions.busy || !!versions.problem);
+  useEffect(() => {
+    if (seen && !unread) seen();
+  }, [!!seen, unread]);
+  // What keeps the key from a new version, where no button here says it: that, or a new version of another key.
+  const noVersion = unread ? "Its versions have to be read again first: it may have a new one already." : held?.renew;
+  // An older version that is open makes way for the new one, unless the user has turned to another one meanwhile.
+  const renewKey = () => waiting || noVersion || void renew().then((done) => done && choose((now) => (now?.version === version ? null : now)));
   const deleting = removal && !removal.problem;
+  // One change of an item is on its way at a time: a key that is on its way out gets no version.
+  const waiting = making || deleting;
   // A right click on the item offers what this panel does: the same functions, in
   // the same states. What is about the value comes from where the value is, once
   // that has said what it offers. The menu is drawn here all the same: the value
@@ -98,8 +125,10 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
               { label: "Copy to a vault…", run: copy },
             ]
           : [],
+        ownKey ? [{ label: making ? "Asking Azure…" : "New version", off: waiting || !!noVersion, why: noVersion, run: renewKey }] : [],
         [{ label: "Open in the Azure portal", run: openPortal }],
-        own ? [{ label: deleting ? "Asking Azure…" : "Delete secret", danger: true, off: deleting, run: remove }] : [],
+        // Azure looks after the key and the secret of a certificate, and deletes them with it.
+        item.managed ? [] : [{ label: deleting ? "Asking Azure…" : `Delete ${item.kind}`, danger: true, off: waiting || !!held?.remove, why: held?.remove, run: remove }],
       ]}
       close={menu.close}
     />
@@ -113,7 +142,9 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
 
   const trouble = versions.problem && <Trouble problem={versions.problem} vault={vault} role={roleFor(item.kind)} retry={versions.reload} />;
   const panel = (contents: ReactNode) => (
-    <section className="details" aria-label={item.name}>
+    // Go asks about what the buttons here change, and Return says no to its question. A key that is held down
+    // presses again and again, so it would bring the question back each time, or ask for the next thing after a yes.
+    <section className="details" aria-label={item.name} onKeyDown={(e) => e.key === "Enter" && e.repeat && e.preventDefault()}>
       <header>
         <Icon.KindIcon kind={item.kind} />
         <h2>{item.name}</h2>
@@ -195,12 +226,18 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
           </dl>
         </>
       )}
-      {item.kind === Kind.Key && <KeyPart vault={vault} name={item.name} version={version} again={again} />}
-      {item.kind === Kind.Certificate && <CertificatePart vault={vault} name={item.name} version={version} again={again} />}
-      {(own || all.length > 0) && (
+      {/* What was read of the version before is not about a new one, so it does not stay until that is read. */}
+      {item.kind === Kind.Key && <KeyPart key={version || current.created} vault={vault} name={item.name} version={version} again={again} looks={looks} />}
+      {item.kind === Kind.Certificate && <CertificatePart vault={vault} name={item.name} version={version} again={again} looks={looks} />}
+      {(own || ownKey || all.length > 0) && (
         <>
           <div className="titled">
             <h3 id="versions">Versions</h3>
+            {ownKey && (
+              <button aria-disabled={waiting || !!noVersion} title={noVersion} onClick={renewKey}>
+                {making ? "Asking Azure…" : "New version"}
+              </button>
+            )}
             {own && (
               <div className="buttons">
                 {older && (
@@ -212,7 +249,8 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
               </div>
             )}
           </div>
-          {restoring?.problem && restoring.version === version && <Trouble problem={restoring.problem} vault={vault} change="restore" />}
+          {restoring?.problem && restoring.version === version && <Trouble problem={restoring.problem} vault={vault} change="restore" name={item.name} />}
+          {renewing?.problem && <Trouble problem={renewing.problem} vault={vault} change="renew" kind={Kind.Key} name={item.name} />}
           {all.length > 0 && (
             <div className="versions" role="group" aria-labelledby="versions">
               {all.map((v, i) => {
@@ -236,15 +274,17 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
           )}
         </>
       )}
-      {own && (
+      {item.managed ? (
+        <p className="hint">{`This ${item.kind} belongs to the certificate ${item.name}. Azure looks after it.`}</p>
+      ) : (
         <div className="buttons whole">
-          <button onClick={copy}>Copy to a vault…</button>
-          <button className="delete" aria-disabled={deleting} onClick={remove}>
-            {deleting ? "Asking Azure…" : "Delete secret"}
+          {own && <button onClick={copy}>Copy to a vault…</button>}
+          <button className="delete" aria-disabled={waiting || !!held?.remove} title={held?.remove} onClick={() => waiting || remove()}>
+            {deleting ? "Asking Azure…" : `Delete ${item.kind}`}
           </button>
         </div>
       )}
-      {removal?.problem && <Trouble problem={removal.problem} vault={vault} change="delete" />}
+      {removal?.problem && <Trouble problem={removal.problem} vault={vault} change="delete" kind={item.kind} name={item.name} />}
     </>,
   );
 }
@@ -370,11 +410,11 @@ function Value({ vault, name, version, older, offer }: { vault: string; name: st
   );
 }
 
-type PartProps = { vault: string; name: string; version: string; again: string };
+type PartProps = { vault: string; name: string; version: string; again: string; looks: number };
 
-function KeyPart({ vault, name, version, again }: PartProps) {
+function KeyPart({ vault, name, version, again, looks }: PartProps) {
   const { session } = useContext(AppContext);
-  const key = useLoad(version || "current", () => service.KeyDetails(vault, name, version), { again, wait: pause });
+  const key = useLoad(version || "current", () => service.KeyDetails(vault, name, version), { again, looks, wait: pause });
   return (
     <>
       {key.problem && <Trouble problem={key.problem} vault={vault} role={roleFor(Kind.Key)} retry={key.reload} />}
@@ -393,9 +433,9 @@ function KeyPart({ vault, name, version, again }: PartProps) {
   );
 }
 
-function CertificatePart({ vault, name, version, again }: PartProps) {
+function CertificatePart({ vault, name, version, again, looks }: PartProps) {
   const { session } = useContext(AppContext);
-  const { value, problem, reload } = useLoad(version || "current", () => service.CertificateDetails(vault, name, version), { again, wait: pause });
+  const { value, problem, reload } = useLoad(version || "current", () => service.CertificateDetails(vault, name, version), { again, looks, wait: pause });
   return (
     <>
       {problem && <Trouble problem={problem} vault={vault} role={roleFor(Kind.Certificate)} retry={reload} />}

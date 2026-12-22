@@ -18,9 +18,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -907,6 +910,41 @@ func TestExplainResourceGraph(t *testing.T) {
 func TestExplainALostConnection(t *testing.T) {
 	if got := Explain(fmt.Errorf("reading the answer: %w", io.ErrUnexpectedEOF)); got.Reason != Unreachable {
 		t.Errorf("got %+v", got)
+	}
+}
+
+// Go says of every error of the system whether it is a timeout, as it does of
+// those of the network. A full disk or a program that may not run is not
+// Azure being out of reach.
+func TestExplainTheComputersOwnTrouble(t *testing.T) {
+	for name, err := range map[string]error{
+		"a full disk":                    syscall.ENOSPC,
+		"a folder that cannot be made":   &os.PathError{Op: "mkdir", Path: "/home/ada/tmp/x", Err: syscall.ENOSPC},
+		"a file that may not be read":    fmt.Errorf("the file cannot be read: %w", syscall.EACCES),
+		"a file that takes too long":     &os.PathError{Op: "read", Path: "/mnt/share/secrets.csv", Err: syscall.ETIMEDOUT},
+		"a program that may not run":     fmt.Errorf("could not start it: %w", &os.PathError{Op: "fork/exec", Path: "/home/ada/bin/kitty", Err: syscall.EACCES}),
+		"a program that is not there":    &exec.Error{Name: "kitty", Err: exec.ErrNotFound},
+		"a program whose file is gone":   &exec.Error{Name: "/usr/bin/kitty", Err: &os.PathError{Op: "stat", Path: "/usr/bin/kitty", Err: syscall.ENOENT}},
+		"a call that the system refuses": os.NewSyscallError("pipe", syscall.EMFILE),
+	} {
+		if got := Explain(err); got.Reason != Other || got.Message != err.Error() {
+			t.Errorf("%s: got %+v", name, got)
+		}
+	}
+	// What the network refuses has such an error inside, and stays what it was.
+	_, late := (&net.Dialer{Deadline: time.Now().Add(-time.Second)}).Dial("tcp", "192.0.2.1:443") // nothing is sent: it is too late before it starts
+	_, nowhere := net.Dial("tcp", "127.0.0.1:0")                                                  // no program can be at this port
+	for name, err := range map[string]error{
+		"nobody is there":              &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)},
+		"no way there":                 fmt.Errorf("asking Azure: %w", &url.Error{Op: "Get", URL: "https://myvault.vault.azure.net/", Err: &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ENETUNREACH)}}),
+		"a name that nobody knows":     &url.Error{Op: "Get", URL: "https://gone.vault.azure.net/", Err: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "gone.vault.azure.net", IsNotFound: true}}},
+		"no answer in time":            &url.Error{Op: "Get", URL: "https://myvault.vault.azure.net/", Err: context.DeadlineExceeded},
+		"too late to connect":          late,
+		"a port where nothing listens": nowhere,
+	} {
+		if got := Explain(err); err == nil || got.Reason != Unreachable {
+			t.Errorf("%s: %v is %+v", name, err, got)
+		}
 	}
 }
 

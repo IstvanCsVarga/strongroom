@@ -10,15 +10,15 @@ type Help = { title: string; text: string; action?: Action };
 /** roleFor is what it takes to see things of a kind. */
 export const roleFor = (kind: Kind) => (kind === Kind.Key || kind === Kind.Certificate ? "Key Vault Reader" : "Key Vault Secrets User, or Key Vault Reader if you only need the names");
 
-/** Change is what was to happen to a secret, or to one of several. */
-type Change = "save" | "import" | "copy" | "delete" | "delete several" | "switch several" | "recover" | "purge" | "restore";
+/** Change is what was to happen to a secret, or to one of several, or the making of a key or of a new version of one. */
+type Change = "save" | "import" | "copy" | "delete" | "delete several" | "switch several" | "recover" | "purge" | "restore" | "make" | "renew";
 
 /** officer is the role that it takes to change, bring back and purge things of a kind. */
 const officer = (kind: Kind) => (kind === Kind.Key ? "Key Vault Crypto Officer" : kind === Kind.Certificate ? "Key Vault Certificates Officer" : "Key Vault Secrets Officer");
 export const plural = (kind: Kind) => (kind === Kind.Key ? "keys" : kind === Kind.Certificate ? "certificates" : "secrets");
 
-/** help says what a problem means, also for a change to something of a kind, and what the user can do about it. */
-export function help(p: Problem, vault: string, app: App, change?: Change, role = roleFor(Kind.Secret), kind = Kind.Secret): Help {
+/** help says what a problem means, also for a change to something of a kind, and what the user can do about it. name is that of the thing. */
+export function help(p: Problem, vault: string, app: App, change?: Change, role = roleFor(Kind.Secret), kind = Kind.Secret, name = ""): Help {
   const signIn = (label: string) => ({ label, run: () => app.signIn(p.signIn) });
   const what = kind === Kind.Key || kind === Kind.Certificate ? kind : "secret";
   switch (p.reason) {
@@ -46,7 +46,10 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
       if (change)
         return {
           title: change === "purge" ? "You may not purge here" : `You may not change ${plural(kind)} here`,
-          text: `The vault uses access policies, and they do not allow you this. Ask someone who manages it for the ${{ save: "permission Set", import: "permission Set", delete: "permission Delete", "delete several": "permission Delete", "switch several": "permission Set", recover: "permission Recover", purge: "permission Purge", restore: "permissions Get and Set" }[change]}${what === "secret" ? "" : ` for ${plural(kind)}`}.`,
+          // A deletion and the making of a key or of a version of one also need what Go reads before it sends them, and
+          // somebody may only lack that. Before a deletion Go lists the versions of the thing, and reads a certificate
+          // itself as well. Before it makes a key it lists the versions of the name, and before a version it reads the key.
+          text: `The vault uses access policies, and they do not allow you this. Ask someone who manages it for the ${{ save: "permission Set", import: "permission Set", delete: kind === Kind.Certificate ? "permissions List, Get and Delete" : "permissions List and Delete", "delete several": "permission Delete", "switch several": "permission Set", recover: "permission Recover", purge: "permission Purge", restore: "permissions Get and Set", make: "permissions List and Create", renew: "permissions Get and Create" }[change]}${what === "secret" ? "" : ` for ${plural(kind)}`}.`,
         };
       return {
         title: "You don't have access to this",
@@ -83,12 +86,14 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
                 save: "The secret may have been saved. Cancel to see what the vault has now, or try again.",
                 import: "The secret may have been created. To make sure and to go on, import the file once more: what is there by then stays as it is.",
                 copy: `The secret may have been created in ${vault || "the other vault"}. To make sure and to go on, copy once more: what is there by then stays as it is.`,
-                delete: "The secret may be gone. If it is still in the list in a minute, try again.",
+                delete: `The ${what} may be gone. If it is still in the list in a minute, try again.`,
                 "delete several": "That secret may be gone. Strongroom does not try again by itself. If it is still in the list in a minute, delete it again.",
                 "switch several": "That secret may be switched by now. Strongroom does not try again by itself: the list shows whether it is.",
                 recover: `The ${what} may be back. Close this to see what the vault has now, or try again.`,
                 purge: `The ${what} may be purged. If it is still in the list in a minute, try again.`,
                 restore: "A copy of this version may be the current one by now. Look at the versions before you try again.",
+                make: "The key may have been created. Strongroom reads the vault again to see whether it is there.",
+                renew: "The key may have a new version by now. Look at its versions before you try again.",
               }[change]
             : "Azure may have made the change, or a part of it. You can safely try again."),
       };
@@ -115,6 +120,8 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
               : "Somebody may have deleted it. Refresh the vault to see what is left.",
       };
     case Reason.Exists:
+      // Go says which key has the name, and what to do about that one. It can be the key of a certificate.
+      if (kind === Kind.Key) return { title: "There is a key with this name already", text: `${sentence(p.message, vault, name)}.` };
       return {
         title: "There is a secret with this name already",
         text: "Choose another name. To change the one that is there, open it and add a version.",
@@ -145,11 +152,17 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
         action: { label: app.askingCLI ? "Asking the Azure CLI…" : "Continue with that account", run: app.takeCLI },
       };
     default:
-      return { title: "That did not work", text: capital(p.message) };
+      return { title: "That did not work", text: sentence(p.message, vault, name) };
   }
 }
 
 export const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/**
+ * sentence is what Go has said, with a capital letter to begin with. Go begins with a small letter, or with the
+ * name of the vault or of the thing that it is about. A name is spelled as it is, also there.
+ */
+const sentence = (said: string, ...names: string[]) => (names.some((name) => name && said.startsWith(`${name} `)) ? said : capital(said));
 
 type TroubleProps = {
   problem: Problem;
@@ -159,15 +172,19 @@ type TroubleProps = {
   role?: string;
   /** kind is what a change was about, if not a secret. */
   kind?: Kind;
+  /** name is that of the thing that a change was about. Go can begin what it says with it. */
+  name?: string;
   /** fix is something that Strongroom can do about it here. */
   fix?: Action;
+  /** first is something else that the user can do about it here, which comes before the rest, and a sentence that says what it is. */
+  first?: Action & { text: string };
   retry?: () => void;
   /** says is what the problem means where it happened, if that is not what it usually means. */
   says?: Pick<Help, "title" | "text">;
 };
 
-export function Trouble({ problem, vault = "", change, role, kind, fix, retry, says }: TroubleProps) {
-  const { title, text, action = fix } = { ...help(problem, vault, useContext(AppContext), change, role, kind), ...says };
+export function Trouble({ problem, vault = "", change, role, kind, name, fix, first, retry, says }: TroubleProps) {
+  const { title, text, action = fix } = { ...help(problem, vault, useContext(AppContext), change, role, kind, name), ...says };
   return (
     <div className="trouble" role="alert">
       <Icon.Warning />
@@ -177,10 +194,16 @@ export function Trouble({ problem, vault = "", change, role, kind, fix, retry, s
           {text}
           {fix && " If you manage it yourself, you can do that here."}
         </p>
-        {(action || retry) && (
+        {first && <p>{first.text}</p>}
+        {(first || action || retry) && (
           <div className="buttons">
+            {first && (
+              <button type="button" className="primary" onClick={first.run}>
+                {first.label}
+              </button>
+            )}
             {action && (
-              <button type="button" className="primary" onClick={action.run}>
+              <button type="button" className={first ? undefined : "primary"} onClick={action.run}>
                 {action.label}
               </button>
             )}
@@ -191,7 +214,7 @@ export function Trouble({ problem, vault = "", change, role, kind, fix, retry, s
             )}
           </div>
         )}
-        {problem.message && !text.includes(capital(problem.message)) && (
+        {problem.message && !text.includes(sentence(problem.message, vault, name ?? "")) && (
           <details>
             <summary>Details</summary>
             <pre>{problem.message}</pre>

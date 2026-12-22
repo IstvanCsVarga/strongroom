@@ -1,7 +1,8 @@
-import { useContext, useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
+import { useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
 import { address, possible, type Target } from "./address";
 import { Kind, service, type Vault } from "./api";
 import { AppContext, type App } from "./context";
+import { Chosen, Filter, fits, key, offer } from "./Filter";
 import { tenantName } from "./format";
 import { mac, shortcut, useSearch, useWhen, type Loaded } from "./hooks";
 import * as Icon from "./icons";
@@ -29,6 +30,7 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare
   const lists = useId();
   const [query, setQuery] = useState("");
   const [asked, setMenu] = useState<{ vault: string; at: At } | null>(null); // the menu of a vault
+  const [chosen, setChosen] = useState<string[]>([]); // what the filter is set to, which nothing keeps
   const wanted = query.trim();
   const exact = address(query); // which is not a name to search for
   const { found, settled } = useSearch(exact ? "" : query, () => service.FindVaults(wanted), [vaults.value]);
@@ -44,8 +46,16 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare
     away.current = null;
   }, [folded.join(" ")]);
   const listed = (name: string) => all.some((v) => v.name.toLowerCase() === name.toLowerCase());
-  const matches = all.filter((v) => !exact && (!found || found.has(v.name)));
-  const pinned = exact ? [] : found ? pins.filter((p) => !listed(p) && p.toLowerCase().includes(wanted.toLowerCase())) : pins;
+  // The list is drawn anew for every move of its edge and every letter that is typed. What there is to choose
+  // from is the same then, and working it out takes a while where there are thousands of vaults.
+  const filter = useMemo(() => offer(all, chosen), [vaults.value, chosen]);
+  const choose = (on: typeof filter.on) => setChosen(on.map(key));
+  // A vault shows if it fits both what is typed and the filter. Azure has not said where a pinned vault is that
+  // it does not list, so that one fits no filter.
+  const named = all.filter((v) => !exact && (!found || found.has(v.name)));
+  const kept = exact ? [] : found ? pins.filter((p) => !listed(p) && p.toLowerCase().includes(wanted.toLowerCase())) : pins;
+  const matches = named.filter((v) => fits(v, filter.on));
+  const pinned = filter.on.length ? kept.filter((p) => matches.some((v) => v.name.toLowerCase() === p.toLowerCase())) : kept;
   // Azure keeps some subscriptions' names to itself. Those go last, with their ID.
   const subscriptions = [...new Map(matches.map((v) => [v.subscriptionId, v.subscription]))].sort(
     ([a, nameA], [b, nameB]) => Number(a === nameA) - Number(b === nameB) || nameA.localeCompare(nameB) || a.localeCompare(b),
@@ -54,9 +64,15 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare
     { id: "", name: "Pinned", vaults: pinned },
     ...subscriptions.map(([id, name]) => ({ id, name, vaults: matches.filter((v) => v.subscriptionId === id).map((v) => v.name).sort() })),
   ].filter((g) => g.vaults.length);
-  const byName = possible(wanted) && !listed(wanted) && !pins.some((p) => p.toLowerCase() === wanted.toLowerCase());
+  const same = (name: string) => name.toLowerCase() === wanted.toLowerCase();
+  const byName = possible(wanted) && !listed(wanted) && !pins.some(same);
   const names = groups.flatMap((g) => g.vaults);
-  const first = wanted && !exact && (names.find((n) => n.toLowerCase() === wanted.toLowerCase()) ?? names[0] ?? (byName ? wanted : ""));
+  // What is typed can be the whole name of a vault that the filter hides. Enter is for that vault then, and not
+  // for the one that the list shows first: nobody has asked for that one.
+  const whole = all.find((v) => same(v.name));
+  const hidden = filter.on.length > 0 && (whole ? !fits(whole, filter.on) : pins.some(same));
+  const first = wanted && !exact && !hidden && (names.find(same) ?? names[0] ?? (byName ? wanted : ""));
+  const unfit = !groups.length && named.length + kept.length > 0; // there are vaults to show, and the filter leaves none of them
 
   const go = (name: string, item?: Target) => {
     setQuery("");
@@ -101,13 +117,49 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare
   return (
     <nav className="sidebar" aria-label="Vaults">
       <header>
-        <label className="search">
-          <Icon.Search />
-          <input ref={search} type="search" {...typed} maxLength={256} aria-label="Find a vault" placeholder="Find a vault" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={keys} />
-          {!query && <kbd>{shortcut("mod", "K")}</kbd>}
-        </label>
+        <div className="find">
+          <label className="search">
+            <Icon.Search />
+            <input ref={search} type="search" {...typed} maxLength={256} aria-label="Find a vault" placeholder="Find a vault" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={keys} />
+            {!query && <kbd>{shortcut("mod", "K")}</kbd>}
+          </label>
+          {all.length > 0 && <Filter {...filter} choose={choose} />}
+        </div>
+        {filter.on.length > 0 && <Chosen on={filter.on} choose={choose} />}
       </header>
       <div className="vaults">
+        {/* Where screen readers listen: how many vaults the filter leaves, each time it changes, or that it leaves none.
+            It comes before the vaults. After hundreds of them, the line that nobody sees would lie far below the window. */}
+        <div role="status">
+          {hidden ? (
+            <p className="hint">
+              The filter hides <b>{wanted}</b>.
+            </p>
+          ) : unfit ? (
+            <p className="hint">
+              {wanted && found ? (
+                <>
+                  Nothing that matches <b>{wanted}</b> fits the filter.
+                </>
+              ) : (
+                "No vault fits the filter."
+              )}
+            </p>
+          ) : (
+            filter.on.length > 0 &&
+            matches.length > 0 && (
+              <p key={filter.on.map(key).join()} className="unseen">
+                {/* A search leaves fewer than fit the filter, so with one it says how many are left of both. */}
+                {matches.length} {found ? `${matches.length === 1 ? "vault is" : "vaults are"} listed.` : `${matches.length === 1 ? "vault fits" : "vaults fit"} the filter.`}
+              </p>
+            )
+          )}
+        </div>
+        {(unfit || hidden) && (
+          <button className="clear" onClick={() => setChosen([])}>
+            Clear the filter
+          </button>
+        )}
         {groups.map(({ id, name: group, vaults }, i) => {
           // A search shows all that it has found, and nothing folds the pinned ones away.
           const shown = !id || !!found || !folded.includes(id.toLowerCase());
@@ -193,7 +245,7 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare
             No vaults are listed for you in this tenant. You may still have access to one. If you know its name, type it above.
           </p>
         )}
-        {wanted && !exact && found && !groups.length && !byName && <p className="hint">No vault matches.</p>}
+        {wanted && !exact && found && !groups.length && !byName && !unfit && <p className="hint">No vault matches.</p>}
       </div>
       <Account ask={ask} />
       {menu && (
@@ -210,9 +262,12 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare
               { label: "Copy address", ...copies, run: () => app.copyAddress({ vault: menu.vault }) },
             ],
             // What an open vault has buttons for. As there, Go only finds the place in the portal of one that Azure lists.
+            // The shortcut for a terminal is for the vault in front. The demo opens none, and only an open vault has a
+            // line to say so, so its entry here is off and says why.
             [
               { label: "Compare with another vault…", ...copies, run: () => compare(menu.vault) },
               listed(menu.vault) && { label: "Open in the Azure portal", run: () => void service.OpenPortal(menu.vault, Kind.$zero, "").then(null, app.fail) },
+              { label: "Open a terminal", ...copies, ...(app.settings.demo && { off: true, why: "The demo opens no terminal." }), ...(menu.vault.toLowerCase() === active && { keys: ["mod", "T"] }), run: () => void service.OpenTerminal(menu.vault).then(null, app.fail) },
             ],
             [!exact && all.length > 0 && { label: `Look inside all vaults${wanted && ` for ${wanted}`}`, run: inside }],
           ]}

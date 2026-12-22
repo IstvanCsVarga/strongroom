@@ -70,6 +70,10 @@ test("people hear why an older version cannot come back, next to it", async () =
     await waitFor(() => expect(details().getByRole("alert").textContent).toMatch(text));
     expect(screen.queryByText(/has its value from/)).toBeNull();
   }
+  // Go can begin what it says with the name of the secret, which is spelled as it is.
+  go.MakeCurrent.mockRejectedValueOnce(trouble(Reason.Other, { message: "db-password has no newer version than this one, so it is the current one already" }));
+  await user.click(details().getByRole("button", { name: "Make current" }));
+  await waitFor(() => expect(details().getByRole("alert").textContent).toBe("That did not workdb-password has no newer version than this one, so it is the current one already"));
   // It is about this version, and about now.
   await user.click(screen.getByTitle(current));
   expect(details().queryByRole("alert")).toBeNull();
