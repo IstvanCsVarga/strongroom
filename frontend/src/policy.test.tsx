@@ -351,6 +351,96 @@ test("what was not ticked stays refused, with its offer, while the rest waits an
   expect(ways()).toEqual(["Give yourself an access policy…", "Try again"]);
 });
 
+// Go's answer can come long after the press: it looks, and the user reads its question. The vault can have
+// answered otherwise by then.
+test.each<[string, Partial<Record<Kind, Reason>>]>([
+  ["goes on keeping it back", shut],
+  ["opens at once", {}],
+])("what the vault keeps back when Go answers is waited for, also if it was being read at the press: the vault %s", async (_, then) => {
+  const user = await asked();
+  go.AllowMe.mockRejectedValueOnce(trouble(Reason.SignIn, { message: "Azure asks for more proof that it is you", signIn: "what-go-made-up" }));
+  await user.click(send());
+  // The sign-in has the vault read again, and that takes a moment.
+  const refusals: (() => void)[] = [];
+  go.Items.mockImplementation(() => new Promise((_, refuse) => refusals.push(() => refuse(trouble(Reason.NoPolicy)))));
+  await user.click(await box().findByRole("button", { name: "Sign in" }));
+  await waitFor(() => expect(refusals).toHaveLength(3));
+  let answer!: (got: PolicyChange) => void;
+  go.AllowMe.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+  await user.click(send());
+  expect(state()).toBe("Asking Azure…");
+  await act(async () => refusals.splice(0).forEach((refuse) => refuse()));
+  keeps(then);
+  await act(async () => answer({ changed: true, message: changed }));
+  await closed();
+  if (then === shut) {
+    await waitFor(() => expect(waiting()).toBe(`${changed} The vault opens here by itself.`));
+    expect(status()).toBe(`${changed} Waiting for Azure to let you in`);
+    keeps({});
+    await later(10_100);
+  }
+  await waitFor(() => expect(rows()).toHaveLength(5));
+  expect(status()).toBe("payments-prod is open now"); // the vault kept it back when Go answered
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+/** slowly has the vault answer for its keys only when the test says so, and for the rest at once. What it answers is what reasons say by then. */
+const slowly = (reasons: Partial<Record<Kind, Reason>>) => {
+  const held: (() => void)[] = [];
+  go.Items.mockImplementation(async (name, kind) => {
+    if (kind === Kind.Key) await new Promise<void>((answer) => held.push(answer));
+    const why = reasons[kind];
+    if (why) throw trouble(why);
+    return { items: contents[name].filter((i) => i.kind === kind), next: "" };
+  });
+  return () => act(async () => held.splice(0).forEach((answer) => answer()));
+};
+
+// The kinds are read one by one, and Go can answer before the vault has for all of them.
+test.each<[string, Reason | undefined, string]>([
+  ["keeps back then is waited for as well", Reason.NoPolicy, "Secrets and keys"],
+  ["lists then is not said to have opened", undefined, "Secrets"],
+])("a kind that is still being read when Go answers, and that the vault %s", async (_, keys, waited) => {
+  const reasons: Partial<Record<Kind, Reason>> = { ...shut };
+  const answer = slowly(reasons);
+  const user = await open("payments-prod");
+  await view(user, "Secrets");
+  await user.click(await offer());
+  expect(ticked()).toEqual(["Read Secrets"]);
+  await user.click(tick("Read Keys"));
+  go.AllowMe.mockResolvedValueOnce({ changed: true, message: changed });
+  await user.click(send());
+  await closed();
+  await waitFor(() => expect(waiting()).toBe(`${changed} The secrets open here by themselves.`));
+  if (!keys) delete reasons[Kind.Key];
+  await answer();
+  await view(user, "All");
+  expect(status()).toBe(`${changed} ${waited} are still missing. They come by themselves, as soon as Azure lets you see them.Certificates are missing. You don't have access to this.Details`);
+  keeps({ [Kind.Certificate]: Reason.NoPolicy });
+  await later(10_100);
+  expect(rows()).toHaveLength(4);
+  expect(status()).toBe(`${waited} are open nowCertificates are missing. You don't have access to this.Details`);
+});
+
+// Azure was busy when the vault asked for the keys, so nobody knows yet what it would have said.
+test("a kind whose last read Azure did not answer is waited for as well", async () => {
+  keeps({ ...shut, [Kind.Key]: Reason.Throttled });
+  const user = await open("payments-prod");
+  await view(user, "Secrets");
+  await user.click(await offer());
+  await user.click(tick("Read Keys"));
+  go.AllowMe.mockResolvedValueOnce({ changed: true, message: changed });
+  keeps(shut); // Azure answers for the keys by now, and the vault does not go by the policy yet
+  await user.click(send());
+  await closed();
+  await view(user, "All");
+  await waitFor(() => expect(status()).toBe(`${changed} Secrets and keys are still missing. They come by themselves, as soon as Azure lets you see them.Certificates are missing. You don't have access to this.Details`));
+  keeps({ [Kind.Certificate]: Reason.NoPolicy });
+  await later(10_100);
+  expect(rows()).toHaveLength(4);
+  expect(status()).toBe("Secrets and keys are open nowCertificates are missing. You don't have access to this.Details");
+});
+
 // A look without an answer says nothing about the policy: the network was away for a moment, or Azure was busy.
 test.each([Reason.Unreachable, Reason.Throttled, Reason.Intercepted])("a look that Azure does not answer does not end the wait for an access policy: %s", async (reason) => {
   const user = await asked();

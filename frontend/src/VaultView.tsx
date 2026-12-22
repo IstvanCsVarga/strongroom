@@ -123,6 +123,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
   const reload = useRef<HTMLButtonElement>(null);
   const table = useRef<TableHandle>(null);
   const open = useRef(""); // the item whose details are drawn, for what is called long after it was made
+  const latest = useRef(lists); // the lists as they are, for the same
+  latest.current = lists;
 
   const everything = useMemo(() => together(lists), [lists[Kind.Secret], lists[Kind.Key], lists[Kind.Certificate]]);
   const { found, problem, settled } = useSearch(query, () => service.FindItems(name, query, { regex, caseSensitive }), [regex, caseSensitive, everything]);
@@ -285,14 +287,21 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
           ? allow("Let this address through", Reason.Firewall, service.AllowAddress)
           : undefined;
   // A policy that has changed takes Azure a moment as well, and Go has said so in its own words. The wait is for
-  // the kinds that the vault keeps back for lack of a policy and that the user has ticked reading for: the policy
-  // opens nothing else. Where there is none of them, no list can tell whether the vault goes by the policy yet,
-  // so the vault only says Go's words.
+  // the kinds that the user has ticked reading for and that the vault does not list: the policy opens nothing
+  // else. Which those are is decided when Go answers. That can be long after the press, and the vault may keep
+  // back by then what it was still reading. Whatever it keeps back counts, for any reason: a read that Azure did
+  // not answer says nothing about the policy. What is still being read when Go answers is waited for as for a
+  // role: nobody hears that it has opened, unless the vault keeps it back first. Where the vault lists all that
+  // was ticked, no list can tell whether it goes by the policy yet, so the vault only says Go's words.
   const granted = (says: string, wants: Want[]) => {
     grant(null);
-    const opens = kinds.filter((k) => lists[k].problem?.reason === Reason.NoPolicy && wants.some((w) => w.kind === k && w.level === Level.Read));
-    if (!opens.length) return setNews({ text: says });
-    waitFor({ reason: Reason.NoPolicy, until: Date.now() + patience, says }, opens);
+    const now = latest.current;
+    const reads = kinds.filter((k) => wants.some((w) => w.kind === k && w.level === Level.Read));
+    const kept = reads.filter((k) => now[k].problem);
+    const wait = { reason: Reason.NoPolicy, until: Date.now() + patience, says };
+    waitFor(wait, kept);
+    waitFor({ ...wait, quiet: true }, reads.filter((k) => !now[k].problem && now[k].busy));
+    if (!kept.length) return setNews({ text: says });
     refresh();
   };
   // Where a company gives its roles for a time, the user may have one to activate. Go is asked once each time that
