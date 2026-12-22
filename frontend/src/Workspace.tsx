@@ -6,6 +6,7 @@ import { Behind } from "./Dialog";
 import { enter, shortcut, useKeys, useLoad } from "./hooks";
 import * as Icon from "./icons";
 import { InsideDialog } from "./InsideDialog";
+import { asks, Menu, pointer, under, type At } from "./Menu";
 import { SettingsDialog } from "./SettingsDialog";
 import { Sidebar } from "./Sidebar";
 import { TenantDialog } from "./TenantDialog";
@@ -26,6 +27,7 @@ export function Workspace({ notices }: { notices: ReactNode }) {
   const [inside, setInside] = useState<string | null>(null); // what to find in all vaults
   const [left, setLeft] = useState(0); // how often that was given up
   const [copied, setCopied] = useState({ to: "", times: 0 }); // the vault that secrets were copied to last
+  const [menu, setMenu] = useState<{ tab: string; at: At } | null>(null); // of a tab
   const search = useRef<HTMLInputElement>(null);
   const inView = useRef(active); // for what is called long after it was made
   inView.current = active;
@@ -58,13 +60,12 @@ export function Workspace({ notices }: { notices: ReactNode }) {
     if (tabs.includes(tab) || vaults.value?.some((v) => v.name.toLowerCase() === tab)) return show(tab, item);
     void service.AllowVault(tab).then((yes) => yes && show(tab, item), app.fail); // the user is asked about this one
   };
-  const close = (tab: string) => {
-    const at = tabs.indexOf(tab);
-    const left = tabs.filter((t) => t !== tab);
+  const close = (...gone: string[]) => {
+    const left = tabs.filter((t) => !gone.includes(t));
     setTabs(left);
-    setBehind((old) => old.filter((t) => t !== tab));
-    if (tab === active) view(left[Math.min(at, left.length - 1)] ?? "");
-    setGoal((old) => (old?.vault === tab ? { ...old, vault: "" } : old)); // the user is done with it
+    setBehind((old) => old.filter((t) => !gone.includes(t)));
+    if (gone.includes(active)) view(left[Math.min(tabs.indexOf(active), left.length - 1)] ?? "");
+    setGoal((old) => (old && gone.includes(old.vault) ? { ...old, vault: "" } : old)); // the user is done with it
   };
   // The first thing to do, also after the last tab is closed, is to open a vault.
   useEffect(() => {
@@ -83,6 +84,10 @@ export function Workspace({ notices }: { notices: ReactNode }) {
   const keys = (e: KeyboardEvent<HTMLElement>) => {
     const all = [...e.currentTarget.querySelectorAll<HTMLElement>("[role=tab]")];
     const at = all.indexOf(e.target as HTMLElement);
+    if (asks(e) && at >= 0) {
+      e.preventDefault(); // the system would open its own
+      return setMenu({ tab: tabs[at], at: under(all[at]) });
+    }
     if (e.key === "Delete" || e.key === "Backspace") return close(tabs[at]);
     const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: -1 }[e.key];
     if (to === undefined) return;
@@ -96,7 +101,18 @@ export function Workspace({ notices }: { notices: ReactNode }) {
       <main>
         <div className="tabs" role="tablist" aria-label="Open vaults" onKeyDown={keys}>
           {tabs.map((tab) => (
-            <div key={tab} className="tab" data-active={tab === active} data-unseen={behind.includes(tab)} ref={tab === active ? scrollTo : undefined} onAuxClick={(e) => e.button === 1 && close(tab)}>
+            <div
+              key={tab}
+              className="tab"
+              data-active={tab === active}
+              data-unseen={behind.includes(tab)}
+              ref={tab === active ? scrollTo : undefined}
+              onAuxClick={(e) => e.button === 1 && close(tab)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setMenu({ tab, at: pointer(e) }); // which does not go to the tab
+              }}
+            >
               <button role="tab" aria-selected={tab === active} aria-keyshortcuts="Delete" tabIndex={tab === active ? 0 : -1} onClick={() => view(tab)} title={tab}>
                 {tab}
                 {behind.includes(tab) && <span className="unseen">, not looked at yet</span>}
@@ -134,6 +150,19 @@ export function Workspace({ notices }: { notices: ReactNode }) {
           </div>
         )}
       </main>
+      {menu && (
+        <Menu
+          label={menu.tab}
+          at={menu.at}
+          entries={[
+            [
+              { label: "Close", keys: menu.tab === active ? shortcut("mod", "W") : undefined, run: () => close(menu.tab) },
+              tabs.length > 1 && { label: "Close the others", run: () => close(...tabs.filter((t) => t !== menu.tab)) },
+            ],
+          ]}
+          close={() => setMenu(null)}
+        />
+      )}
       {dialog === "settings" && <SettingsDialog close={() => setDialog(null)} />}
       {dialog === "tenants" && <TenantDialog close={() => setDialog(null)} />}
       {inside !== null && (

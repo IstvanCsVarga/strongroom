@@ -1,0 +1,139 @@
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { createPortal } from "react-dom";
+
+/** Entry is a line of a menu. It does what a button does, and is called the same. */
+export type Entry = {
+  label: string;
+  run: () => void;
+  /** keys is the shortcut for the same. */
+  keys?: string;
+  /** off is for what its button would not do now either, and why is what that button says about it. */
+  off?: boolean;
+  why?: string;
+  /** danger is for what deletes. */
+  danger?: boolean;
+};
+
+/** At is a place in the window. */
+export type At = { x: number; y: number };
+
+/** pointer is where the mouse was when it asked for a menu. */
+export const pointer = (e: { clientX: number; clientY: number }): At => ({ x: e.clientX, y: e.clientY });
+
+/** under is where the menu goes that the keyboard has asked for: below what it is about. */
+export const under = (e: Element): At => {
+  const { left, bottom } = e.getBoundingClientRect();
+  return { x: left, y: bottom };
+};
+
+/** asks tells whether a key is one that opens a menu: the menu key, or Shift+F10. */
+export const asks = (e: { key: string; shiftKey: boolean }) => e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey);
+
+const edge = 4; // between a menu and the side of the window
+
+type Props = {
+  label: string; // what it is about
+  at: At;
+  /** entries come in groups, with a line between two of them. What is false is left out. */
+  entries: (Entry | false | undefined)[][];
+  close: () => void;
+};
+
+/**
+ * Menu is what a right click opens. The page draws it, because the window may
+ * not ask the system for one. It is a second way to what the buttons do, so
+ * whatever they check and ask is checked and asked here as well.
+ */
+export function Menu({ label, at, entries, close }: Props) {
+  const menu = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState(at);
+  const latest = useRef(close);
+  latest.current = close;
+  const lines = () => [...menu.current!.querySelectorAll<HTMLElement>("[role=menuitem]")];
+
+  // Closing gives the keyboard back to what had it, unless it has gone elsewhere since.
+  useLayoutEffect(() => {
+    const here = menu.current!;
+    const before = document.activeElement as HTMLElement | null;
+    return () => {
+      if (here.contains(document.activeElement)) before?.focus();
+    };
+  }, []);
+  // It opens where it was asked for, as far as the window has room for it there.
+  useLayoutEffect(() => {
+    const { width, height } = menu.current!.getBoundingClientRect();
+    const fit = (wanted: number, size: number, room: number) => Math.max(edge, Math.min(wanted, room - size - edge));
+    setPlace({ x: fit(at.x, width, innerWidth), y: fit(at.y, height, innerHeight) });
+    lines()[0]?.focus({ preventScroll: true });
+  }, [at]);
+  useEffect(() => {
+    const here = menu.current!;
+    const shut = () => latest.current();
+    const elsewhere = (e: Event) => here.contains(e.target as Node) || shut();
+    const dialogs = new MutationObserver(() => document.querySelector("dialog[open]") && shut());
+    dialogs.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["open"] });
+    document.addEventListener("pointerdown", elsewhere, true);
+    document.addEventListener("contextmenu", elsewhere, true);
+    window.addEventListener("blur", shut);
+    window.addEventListener("resize", shut);
+    // A right click selects a row, and the list may still move to show all of
+    // it. Only what scrolls after that takes the menu away from its place.
+    const drawn = requestAnimationFrame(() => document.addEventListener("scroll", shut, true));
+    return () => {
+      dialogs.disconnect();
+      document.removeEventListener("pointerdown", elsewhere, true);
+      document.removeEventListener("contextmenu", elsewhere, true);
+      window.removeEventListener("blur", shut);
+      window.removeEventListener("resize", shut);
+      cancelAnimationFrame(drawn);
+      document.removeEventListener("scroll", shut, true);
+    };
+  }, []);
+
+  const keys = (e: KeyboardEvent) => {
+    e.stopPropagation(); // while it is open, no key is for what is behind it
+    const all = lines();
+    const from = all.indexOf(e.target as HTMLElement);
+    const to = { ArrowDown: from + 1, ArrowUp: from - 1, Home: 0, End: -1 }[e.key];
+    const leave = e.key === "Escape" || e.key === "Tab";
+    if (to === undefined && !leave) return; // Enter and Space press the button that has the keyboard
+    e.preventDefault();
+    if (leave) close();
+    else all.at(to! % all.length)?.focus();
+  };
+  const choose = (entry: Entry) => {
+    if (entry.off) return;
+    close();
+    entry.run();
+  };
+
+  const groups = entries.map((group) => group.filter((entry) => !!entry)).filter((group) => group.length);
+  // Not where it was asked for, in a part of the window that may clip it or take its keys.
+  return createPortal(
+    <div
+      ref={menu}
+      className="menu"
+      role="menu"
+      aria-label={label}
+      style={{ left: place.x, top: place.y }}
+      onKeyDown={keys}
+      onContextMenu={(e) => {
+        e.preventDefault(); // nor does the system have a menu for this one
+        e.stopPropagation();
+      }}
+    >
+      {groups.map((group, i) => (
+        <Fragment key={i}>
+          {i > 0 && <div role="separator" />}
+          {group.map((entry, j) => (
+            <button key={j} role="menuitem" tabIndex={-1} className={entry.danger ? "danger" : undefined} aria-disabled={entry.off} title={entry.why} onPointerMove={(e) => e.currentTarget.focus({ preventScroll: true })} onClick={() => choose(entry)}>
+              <span>{entry.label}</span>
+              {entry.keys && <kbd aria-hidden="true">{entry.keys}</kbd>}
+            </button>
+          ))}
+        </Fragment>
+      ))}
+    </div>,
+    document.body,
+  );
+}

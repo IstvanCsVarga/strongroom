@@ -120,7 +120,7 @@ export function useNearbyFocus() {
       if (moving) return;
       const around: Element[] = [];
       for (let at = e.target as Element | null; at; at = at.parentElement) around.push(at);
-      if (!around.some((e) => e.matches("dialog"))) last = around; // dialogs hand it back themselves
+      if (!around.some((e) => e.matches("dialog, [role=menu]"))) last = around; // dialogs and menus hand it back themselves
     };
     const look = () => {
       const now = document.activeElement;
