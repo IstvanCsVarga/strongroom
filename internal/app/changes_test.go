@@ -105,6 +105,37 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 	}
 }
 
+// A name that cannot be a vault's is refused as that, and before Azure is
+// asked for anything. Its list of vaults has no such name, so nobody reads
+// that list to find out. The error says what is wrong with the name, and
+// repeats no more of it than a vault's name can have.
+func TestANameThatCannotBeAVaults(t *testing.T) {
+	f := signedIn(t)
+	if _, err := f.Vaults(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	lists := func() int {
+		return len(slices.DeleteFunc(f.azure.Requests(), func(r string) bool { return !strings.Contains(r, "ResourceGraph") }))
+	}
+	before := lists()
+	tail := strings.Repeat("x", 100)
+	for name, err := range f.visits(t, "no vault!"+tail) {
+		// A copy asks Azure where it may go, which is another matter.
+		if name == "CopySecrets to it" {
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), "is not a Key Vault name") || strings.Contains(err.Error(), tail) {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+	if asked := lists() - before; asked != 1 { // the one of the copy
+		t.Errorf("Azure was asked for its list of vaults %d times", asked)
+	}
+	if len(f.questions) != 0 || len(f.changes()) != 0 {
+		t.Errorf("asked %+v, sent %v", f.questions, f.changes())
+	}
+}
+
 // Whoever runs a vault can read in its log who asked for what. A script in the
 // window could write a secret into the name of an item that it asks for there,
 // so it must not reach vaults by itself.
@@ -206,6 +237,95 @@ func TestVaultsWithoutTheList(t *testing.T) {
 	}
 	if _, err := f.Reveal(t.Context(), "payments-prod", "api-key-00", ""); err != nil {
 		t.Error(err)
+	}
+}
+
+// Whether the window may open a vault can take Azure's list of vaults, and the
+// window does not give up on that question. An answer to it that stalls would
+// keep the call for good, and with it the list from every other call of the
+// session, because Azure is asked for it by one call at a time. So each page
+// of that list has two minutes here as well. After them the user is asked
+// about a vault that nobody could look up, and the session reads its list
+// again for whoever wants it next.
+func TestTheListForOpeningAVaultHasAnEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := start(t, "")
+		lists := 0
+		f.o.HTTP = egress.New(stalling{f.azure, func(r *http.Request) bool {
+			if strings.Contains(r.URL.Path, "ResourceGraph") {
+				lists++
+			}
+			return lists == 1 // only the first answer stalls
+		}})
+		if s := f.Start(t.Context()); !s.SignedIn {
+			t.Fatalf("not signed in: %+v", s)
+		}
+		f.answer = func(Question) bool { return false }
+		ctx, giveUp := context.WithCancel(t.Context())
+		defer giveUp()
+		from, ended := time.Now(), make(chan struct{})
+		go func() {
+			if ok, err := f.AllowVault(ctx, "payments-prod"); ok || err != nil {
+				t.Errorf("got %v, %v", ok, err)
+			}
+			close(ended)
+		}()
+		select {
+		case <-ended:
+			if took := time.Since(from).Truncate(time.Second); took != 2*time.Minute {
+				t.Errorf("it ended after %v, want 2 minutes", took)
+			}
+		case <-time.After(24 * time.Hour):
+			t.Error("it has not ended after a day")
+		}
+		if len(f.questions) != 1 || !strings.Contains(f.questions[0].Text, "cannot tell") {
+			t.Errorf("asked %+v", f.questions)
+		}
+		// The window's own list waits for no call that has stalled.
+		window, stop := context.WithTimeout(t.Context(), time.Hour)
+		defer stop()
+		from = time.Now()
+		if vaults, err := f.Vaults(window); err != nil || len(vaults) != 2 || time.Since(from) > time.Minute {
+			t.Errorf("the window's list: got %d vaults and %v after %v", len(vaults), err, time.Since(from))
+		}
+		giveUp()
+		<-ended
+	})
+}
+
+// An answer that is not all of Azure's list of vaults is no list: Strongroom
+// does not say of a vault that Azure does not list it, which nobody knows
+// then, and a change that needs the list ends without a question.
+func TestAnAnswerThatIsNoListOfVaults(t *testing.T) {
+	for name, body := range map[string]string{
+		"an empty object":          `{}`,
+		"cut short, and no way on": `{"totalRecords":250,"count":1,"resultTruncated":"true","data":[{"name":"payments-dev"}]}`,
+	} {
+		f := signedIn(t)
+		f.azure.Change(func() {
+			f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if !strings.Contains(r.URL.Path, "ResourceGraph") {
+					return false
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+				return true
+			}
+		})
+		if vaults, err := f.Vaults(t.Context()); vaults != nil || err == nil {
+			t.Errorf("%s: the window got %d vaults and %v", name, len(vaults), err)
+		}
+		done, err := f.DeleteSecret(t.Context(), "payments-prod", "api-key-00")
+		if done || err == nil || !strings.HasSuffix(err.Error(), ", so the change was not sent") || len(f.questions) != 0 || len(f.changes()) != 0 {
+			t.Errorf("%s: a deletion: got %v and %v, asked %+v, sent %v", name, done, err, f.questions, f.changes())
+		}
+		f.answer = func(Question) bool { return false }
+		if ok, err := f.AllowVault(t.Context(), "payments-prod"); ok || err != nil {
+			t.Errorf("%s: got %v, %v", name, ok, err)
+		}
+		if len(f.questions) != 1 || !strings.Contains(f.questions[0].Text, "cannot tell") || strings.Contains(f.questions[0].Text, "does not list") {
+			t.Errorf("%s: asked %+v", name, f.questions)
+		}
 	}
 }
 
@@ -465,6 +585,70 @@ func TestAYesThatCameTooLate(t *testing.T) {
 	}
 }
 
+// errorOf is the error of a call, for a test that looks at nothing else of it.
+func errorOf[T any](_ T, err error) error { return err }
+
+// single has every change of one thing in payments-prod: of a secret, a key
+// or a certificate, of who can use the vault and of its firewall.
+var single = map[string]func(*fixture, context.Context) error{
+	"a new secret or version": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.SaveSecret(ctx, "payments-prod", "new-one", "hunter2", nil, azure.Properties{Enabled: true}))
+	},
+	"other properties": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.SaveProperties(ctx, "payments-prod", "api-key-00", versionA, azure.Properties{Enabled: true}, azure.Properties{}))
+	},
+	"an older version": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.MakeCurrent(ctx, "payments-prod", "api-key-00", versionA))
+	},
+	"a deletion": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.DeleteSecret(ctx, "payments-prod", "api-key-00"))
+	},
+	"a deletion of a key": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.DeleteKey(ctx, "payments-prod", "signing"))
+	},
+	"a deletion of a certificate": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.DeleteCertificate(ctx, "payments-prod", "web"))
+	},
+	"bringing a secret back": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.RecoverSecret(ctx, "payments-prod", "old-key"))
+	},
+	"bringing a key back": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.RecoverKey(ctx, "payments-prod", "old-key"))
+	},
+	"bringing a certificate back": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.RecoverCertificate(ctx, "payments-prod", "old-cert"))
+	},
+	"a purge": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.PurgeSecret(ctx, "payments-prod", "old-key"))
+	},
+	"a purge of a key": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.PurgeKey(ctx, "payments-prod", "old-key"))
+	},
+	"a purge of a certificate": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.PurgeCertificate(ctx, "payments-prod", "old-cert"))
+	},
+	"access":       func(f *fixture, ctx context.Context) error { return errorOf(f.GrantAccess(ctx, "payments-prod")) },
+	"the firewall": func(f *fixture, ctx context.Context) error { return errorOf(f.AllowAddress(ctx, "payments-prod")) },
+	"an access policy": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.AllowMe(ctx, "payments-prod", []azure.Want{{Kind: azure.Secret, Level: azure.Read}}))
+	},
+	"a role for a time": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.ActivateRole(ctx, "payments-prod", "a role", 60, "on call"))
+	},
+	"a new key": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.CreateKey(ctx, "payments-prod", azure.KeySpec{Name: "new-key", Kind: "RSA", Size: 3072}))
+	},
+	"a new version of a key": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.NewKeyVersion(ctx, "payments-prod", "signing"))
+	},
+	"a new certificate": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.CreateCertificate(ctx, "payments-prod", azure.CertificateSpec{Name: "new-cert"}))
+	},
+	"an imported certificate": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.ImportCertificate(ctx, "payments-prod", "imported", "hunter2"))
+	},
+}
+
 // Whatever changes something may have to ask Azure for its list of vaults
 // first, to know whether the window may reach the vault. That answer can stall
 // like any other, and the window does not give up on every change. So each
@@ -472,50 +656,7 @@ func TestAYesThatCameTooLate(t *testing.T) {
 // hears that Azure did not answer and that nothing was sent: nobody was asked,
 // and nothing has left.
 func TestEveryChangeHasAnEndForTheFirstListOfVaults(t *testing.T) {
-	const vault = "payments-prod"
-	item := func(_ *azure.Item, err error) error { return err }
-	done := func(_ bool, err error) error { return err }
-	for what, run := range map[string]func(*fixture, context.Context) error{
-		"a new secret or version": func(f *fixture, ctx context.Context) error {
-			return item(f.SaveSecret(ctx, vault, "new-one", "hunter2", nil, azure.Properties{Enabled: true}))
-		},
-		"other properties": func(f *fixture, ctx context.Context) error {
-			return item(f.SaveProperties(ctx, vault, "api-key-00", versionA, azure.Properties{Enabled: true}, azure.Properties{}))
-		},
-		"an older version": func(f *fixture, ctx context.Context) error {
-			return item(f.MakeCurrent(ctx, vault, "api-key-00", versionA))
-		},
-		"a deletion":                  func(f *fixture, ctx context.Context) error { return done(f.DeleteSecret(ctx, vault, "api-key-00")) },
-		"a deletion of a key":         func(f *fixture, ctx context.Context) error { return done(f.DeleteKey(ctx, vault, "signing")) },
-		"a deletion of a certificate": func(f *fixture, ctx context.Context) error { return done(f.DeleteCertificate(ctx, vault, "web")) },
-		"bringing a secret back":      func(f *fixture, ctx context.Context) error { return done(f.RecoverSecret(ctx, vault, "old-key")) },
-		"bringing a key back":         func(f *fixture, ctx context.Context) error { return done(f.RecoverKey(ctx, vault, "old-key")) },
-		"bringing a certificate back": func(f *fixture, ctx context.Context) error { return done(f.RecoverCertificate(ctx, vault, "old-cert")) },
-		"a purge":                     func(f *fixture, ctx context.Context) error { return done(f.PurgeSecret(ctx, vault, "old-key")) },
-		"a purge of a key":            func(f *fixture, ctx context.Context) error { return done(f.PurgeKey(ctx, vault, "old-key")) },
-		"a purge of a certificate":    func(f *fixture, ctx context.Context) error { return done(f.PurgeCertificate(ctx, vault, "old-cert")) },
-		"access":                      func(f *fixture, ctx context.Context) error { return done(f.GrantAccess(ctx, vault)) },
-		"the firewall":                func(f *fixture, ctx context.Context) error { return done(f.AllowAddress(ctx, vault)) },
-		"an access policy": func(f *fixture, ctx context.Context) error {
-			_, err := f.AllowMe(ctx, vault, []azure.Want{{Kind: azure.Secret, Level: azure.Read}})
-			return err
-		},
-		"a role for a time": func(f *fixture, ctx context.Context) error {
-			_, err := f.ActivateRole(ctx, vault, "a role", 60, "on call")
-			return err
-		},
-		"a new key": func(f *fixture, ctx context.Context) error {
-			return item(f.CreateKey(ctx, vault, azure.KeySpec{Name: "new-key", Kind: "RSA", Size: 3072}))
-		},
-		"a new version of a key": func(f *fixture, ctx context.Context) error { return item(f.NewKeyVersion(ctx, vault, "signing")) },
-		"a new certificate": func(f *fixture, ctx context.Context) error {
-			_, err := f.CreateCertificate(ctx, vault, azure.CertificateSpec{Name: "new-cert"})
-			return err
-		},
-		"an imported certificate": func(f *fixture, ctx context.Context) error {
-			return item(f.ImportCertificate(ctx, vault, "imported", "hunter2"))
-		},
-	} {
+	for what, run := range single {
 		t.Run(what, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := start(t, "")
@@ -545,6 +686,156 @@ func TestEveryChangeHasAnEndForTheFirstListOfVaults(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// After the list of vaults a change asks Azure for more: it looks at the thing
+// before its question and once more after the yes, it sends the change, and
+// some look whether Azure has finished. Each of those answers can begin and
+// never end, and the window gives up on few of these calls. So each of them
+// has an end. After a look that did not end before the change, the window
+// hears that Azure did not answer and that nothing was sent, and nothing was.
+// After a change that got no answer it hears that nobody knows what has come
+// of it, and the change is not sent again. A look after the change ends as
+// well, and nobody hears then that the change was not made.
+//
+// Every answer to every change stalls here once, by its place among those of
+// its kind.
+func TestEveryAnswerToAChangeHasAnEnd(t *testing.T) {
+	const notSent = "Azure did not answer in time, so the change was not sent"
+	// These say in what they return which secrets were not tried, and why.
+	several := []string{"many new secrets", "copies of secrets", "a deletion of several", "several switched off"}
+	whens := []string{"a look before the question", "a look after the yes", "the change", "a look after the change"}
+	// stalled tells whether there was such an answer.
+	stalled := func(t *testing.T, name string, when, nth int) (was bool) {
+		synctest.Test(t, func(t *testing.T) {
+			// What the tests have deleted was deleted in 2026, and this clock
+			// starts in 2000.
+			time.Sleep(time.Until(deletedAt.Add(time.Hour)))
+			f := start(t, "")
+			asked, sent, seen, armed := false, false, 0, true
+			f.answer = func(Question) bool { asked = true; return true }
+			f.o.HTTP = egress.New(stalling{f.azure, func(r *http.Request) bool {
+				if strings.Contains(r.URL.Path, "ResourceGraph") || !armed {
+					return false
+				}
+				write := r.Method != http.MethodGet
+				is := []bool{!write && !asked, !write && asked && !sent, write, !write && sent}[when]
+				sent = sent || write
+				if is {
+					seen++
+				}
+				return is && seen == nth
+			}})
+			if s := f.Start(t.Context()); !s.SignedIn {
+				t.Fatalf("not signed in: %+v", s)
+			}
+			do := changes[name].do
+			if name == "a role for a time" {
+				// The window reads which roles there are before anybody asks for
+				// one, with a call of its own that it can give up on.
+				armed = false
+				do = func(f *fixture, ctx context.Context) (bool, error) {
+					f.eligible(role(fakeazure.SecretsUser, inGroup))
+					found, err := f.EligibleRoles(ctx, "payments-prod")
+					if err != nil || len(found.Roles) != 1 {
+						return false, cmp.Or(err, errors.New("the test has found no role"))
+					}
+					armed = true
+					got, err := f.ActivateRole(ctx, "payments-prod", found.Roles[0].Handle, 60, "on call")
+					return got != nil, err
+				}
+			}
+			ctx, giveUp := context.WithCancel(t.Context())
+			defer giveUp()
+			var done bool
+			var err error
+			from, ended := time.Now(), make(chan struct{})
+			go func() {
+				done, err = do(f, ctx)
+				close(ended)
+			}()
+			select {
+			case <-ended:
+			case <-time.After(24 * time.Hour):
+				t.Errorf("answer %d: it has not ended after a day", nth)
+				giveUp()
+				<-ended
+				return
+			}
+			if was = seen >= nth; !was {
+				return
+			}
+			if took := time.Since(from); took < 2*time.Minute || took > 5*time.Minute {
+				t.Errorf("answer %d: it ended after %v, want 2 minutes and what little the rest takes", nth, took)
+			}
+			told := failure{Problem: &Problem{}}
+			errors.As(err, &told)
+			late := told.Reason == azure.Unreachable && told.Message == notSent
+			writes := slices.DeleteFunc(f.azure.Requests(), func(r string) bool { return strings.HasPrefix(r, "GET ") || strings.Contains(r, "ResourceGraph") })
+			once := len(slices.Compact(slices.Sorted(slices.Values(writes)))) == len(writes)
+			ok := false
+			switch whens[when] {
+			case "a look before the question":
+				ok = len(f.questions) == 0 && len(writes) == 0 && (late || err == nil && slices.Contains(several, name))
+			case "a look after the yes":
+				ok = len(writes) == 0 && (late || err == nil && slices.Contains(several, name))
+			case "the change":
+				ok = once && (told.Reason == azure.Unsure || err == nil && slices.Contains(several, name))
+			case "a look after the change":
+				ok = once && (told.Reason == azure.Unsure || err == nil)
+			}
+			if !ok {
+				t.Errorf("answer %d: got %v, %v (%+v) after asking %d times and sending %q", nth, done, err, told.Problem, len(f.questions), writes)
+			}
+		})
+		return was
+	}
+	for name := range changes {
+		for when := range whens {
+			t.Run(name+"/"+whens[when], func(t *testing.T) {
+				for nth := 1; stalled(t, name, when, nth); nth++ {
+					if nth == 200 {
+						t.Fatal("the test does not end")
+					}
+				}
+			})
+		}
+	}
+}
+
+// Nor is anybody asked for a session that is over. Whoever signs out, or signs
+// in to another tenant, while a change still reads what it needs before its
+// question has left that change behind: a yes to it would count for nothing,
+// and the question would be about a vault of the session before.
+func TestASessionThatIsOverAsksNothing(t *testing.T) {
+	for what, leave := range map[string]func(*fixture){
+		"signed out":     func(f *fixture) { f.SignOut(t.Context()) },
+		"another tenant": func(f *fixture) { _, _ = f.SwitchTenant(t.Context(), string(other)) },
+	} {
+		for name, c := range changes {
+			t.Run(what+"/"+name, func(t *testing.T) {
+				// The session has no list of vaults yet, so every change reads that first.
+				f := start(t, "")
+				asked, let := make(chan struct{}), make(chan struct{})
+				f.o.HTTP = egress.New(slow{f.azure, "ResourceGraph", sync.OnceFunc(func() { close(asked) }), let})
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				done, ended := false, make(chan struct{})
+				go func() {
+					done, _ = c.do(f, t.Context())
+					close(ended)
+				}()
+				<-asked
+				leave(f)
+				close(let)
+				<-ended
+				if done || len(f.questions) != 0 || len(f.changes()) != 0 {
+					t.Errorf("got %v, asked %d times and sent %v", done, len(f.questions), f.changes())
+				}
+			})
+		}
 	}
 }
 

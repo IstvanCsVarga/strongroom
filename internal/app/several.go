@@ -160,6 +160,10 @@ func (s *Service) several(ctx context.Context, vault string, names []string, how
 	if err := s.may(azure.ForChange(ctx), c, vault); err != nil {
 		return nil, err
 	}
+	// Whoever has stopped it meanwhile does not wait for the list of the vault.
+	if c.ends(0, 0) {
+		return nil, nil
+	}
 	for _, name := range names {
 		if err := azure.CheckItem(name, ""); err != nil {
 			return nil, s.fail(c, err)

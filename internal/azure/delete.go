@@ -2,6 +2,7 @@ package azure
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -80,12 +81,17 @@ func (c *Client) Deletable(ctx context.Context, vault, name string) (Deletable, 
 }
 
 // deletable lists the versions of a secret or a key that Strongroom would
-// delete, the newest first. Its errors are those of Deletable.
+// delete, the newest first. Its errors are those of Deletable. It is the look
+// before a deletion, for the question and after the yes. The window gives up
+// on neither, so it has two minutes, as everything has that is read before a
+// change: after them nothing is sent.
 func (c *Client) deletable(ctx context.Context, vault string, kind Kind, name string) ([]Item, error) {
-	versions, err := c.allVersions(ctx, vault, kind, name)
+	looking, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	versions, err := c.allVersions(looking, vault, kind, name)
 	switch {
 	case err != nil:
-		return nil, err
+		return nil, late(looking, err)
 	case len(versions) == 0:
 		return nil, gone(vault, name)
 	case managed(versions):
@@ -114,7 +120,8 @@ func lost(vault, name string) error {
 }
 
 // DeleteSecret deletes a secret with all its versions, if it can come back and
-// is still as the user has seen it.
+// is still as the user has seen it. The look at it has two minutes and its
+// deletion has two, as with DeleteListed.
 func (c *Client) DeleteSecret(ctx context.Context, vault, name string, seen Deletable) error {
 	if now, err := c.Deletable(ctx, vault, name); err != nil {
 		return err
@@ -138,11 +145,9 @@ func (c *Client) DeleteSecret(ctx context.Context, vault, name string, seen Dele
 // It does not wait until Azure has finished: Settled does that for all of them
 // at once.
 func (c *Client) DeleteListed(ctx context.Context, vault string, listed Item) error {
-	looking, cancel := context.WithTimeout(ctx, patience)
-	defer cancel()
-	versions, err := c.deletable(looking, vault, Secret, listed.Name)
+	versions, err := c.deletable(ctx, vault, Secret, listed.Name)
 	if err != nil {
-		return late(looking, err)
+		return err
 	}
 	// As for older: Azure lists versions from the same second in an order of
 	// its own, so the list can have had any of the newest. A deletion takes
@@ -151,19 +156,20 @@ func (c *Client) DeleteListed(ctx context.Context, vault string, listed Item) er
 	if !slices.ContainsFunc(versions, asListed) {
 		return unlike(listed, versions[0])
 	}
-	change, cancel := context.WithTimeout(ctx, patience)
-	defer cancel()
-	return c.remove(change, vault, listed.Name)
+	return c.remove(ctx, vault, listed.Name)
 }
 
 // remove sends a deletion, once. Azure's yes to it names the secret that it
-// has deleted, as about says.
+// has deleted, as about says. It has two minutes, as a secret that is saved
+// has: its answer can begin and never end, and then nobody knows whether
+// Azure has made it.
 func (c *Client) remove(ctx context.Context, vault, name string) error {
 	v, err := c.open(vault)
 	if err != nil {
 		return err
 	}
-	change := once(ctx)
+	change, cancel := context.WithTimeout(once(ctx), patience)
+	defer cancel()
 	deleted, err := v.secrets.DeleteSecret(change, name, nil)
 	if err != nil {
 		return unsure(change, err)
@@ -252,16 +258,45 @@ func deletedCertificate(p *azcertificates.DeletedCertificateProperties) (Deleted
 	return deletedItem((*string)(p.ID), nil, p.DeletedDate, p.ScheduledPurgeDate, value(p.Attributes).RecoveryLevel)
 }
 
+// Azure sends 25 deleted things to a page, as it does with secrets, so this
+// many pages are a million of them, which no vault keeps. The number only
+// keeps a list that goes on and on from keeping whoever reads it, and a
+// change that waits for it.
+const maxDeletedPages = 40000
+
+// noEnd is the error of a list of deleted things that went on after the last
+// page that it may have.
+type noEnd struct{ said string }
+
+func (e *noEnd) Error() string { return e.said }
+
+// Endless tells whether an error is that a list of deleted things did not
+// end. Whoever goes on without a list that a vault does not have can tell
+// that from a vault whose list goes on and on, as from one that says nothing.
+func Endless(err error) bool {
+	var endless *noEnd
+	return errors.As(err, &endless)
+}
+
 // deleted reads every page of what is deleted. With a context from ForChange
-// each page has two minutes. Azure's answer is a list, an empty one where
+// each page has two minutes. The list has maxDeletedPages pages at most: of
+// names it in the error of one that goes on, as in "the deleted secrets of
+// myvault". Azure's answer is a list, an empty one where
 // nothing is deleted, and each entry says what it is about. The SDK also takes
 // an answer without a list, and an entry that says nothing: unread tells that
 // there was one, so that what came back does not say what is deleted. What
 // belonged to a certificate is left out, which is no such entry.
-func deleted[P, T any](ctx context.Context, path string, pages *runtime.Pager[P], items func(P) []*T, item func(*T) (DeletedItem, bool)) (all []DeletedItem, unread bool, err error) {
+func deleted[P, T any](ctx context.Context, path, of string, pages *runtime.Pager[P], items func(P) []*T, item func(*T) (DeletedItem, bool)) (all []DeletedItem, unread bool, err error) {
 	all = []DeletedItem{}
 	ctx = context.WithValue(ctx, pathKey{}, path)
-	for pages.More() {
+	for n := 0; pages.More(); n++ {
+		if n == maxDeletedPages {
+			said := "the list of " + of + " did not end"
+			if ctx.Value(forChangeKey{}) != nil {
+				said += ", so nothing was changed"
+			}
+			return nil, false, &noEnd{said}
+		}
 		page, err := inTime(ctx, pages.NextPage)
 		if err != nil {
 			return nil, false, err
@@ -300,16 +335,16 @@ func (c *Client) deletedItems(ctx context.Context, vault string, kind Kind) (all
 	if err != nil {
 		return nil, false, err
 	}
-	path := "/deleted" + string(kind) + "s"
+	path, of := "/deleted"+string(kind)+"s", "the deleted "+string(kind)+"s of "+vault
 	switch kind {
 	case Secret:
-		return deleted(ctx, path, v.secrets.NewListDeletedSecretPropertiesPager(nil), func(p azsecrets.ListDeletedSecretPropertiesResponse) []*azsecrets.DeletedSecretProperties {
+		return deleted(ctx, path, of, v.secrets.NewListDeletedSecretPropertiesPager(nil), func(p azsecrets.ListDeletedSecretPropertiesResponse) []*azsecrets.DeletedSecretProperties {
 			return p.Value
 		}, deletedSecret)
 	case Key:
-		return deleted(ctx, path, v.keys.NewListDeletedKeyPropertiesPager(nil), func(p azkeys.ListDeletedKeyPropertiesResponse) []*azkeys.DeletedKeyProperties { return p.Value }, deletedKey)
+		return deleted(ctx, path, of, v.keys.NewListDeletedKeyPropertiesPager(nil), func(p azkeys.ListDeletedKeyPropertiesResponse) []*azkeys.DeletedKeyProperties { return p.Value }, deletedKey)
 	case Certificate:
-		return deleted(ctx, path, v.certificates.NewListDeletedCertificatePropertiesPager(nil), func(p azcertificates.ListDeletedCertificatePropertiesResponse) []*azcertificates.DeletedCertificateProperties {
+		return deleted(ctx, path, of, v.certificates.NewListDeletedCertificatePropertiesPager(nil), func(p azcertificates.ListDeletedCertificatePropertiesResponse) []*azcertificates.DeletedCertificateProperties {
 			return p.Value
 		}, deletedCertificate)
 	}

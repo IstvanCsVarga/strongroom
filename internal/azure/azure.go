@@ -103,10 +103,20 @@ const maxVaultPages = 1000
 // leaves out vaults where the user has only data roles, such as Key Vault
 // Secrets User. With a context from ForChange each page of the list has two
 // minutes. The list has maxVaultPages pages at most.
+//
+// Whoever gets the list goes by the vaults that it has and by those that it
+// does not have. So it is all of the list or an error: a page without a list
+// is no empty one, and a page that Azure has cut short without saying how to
+// go on is not the rest.
 func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 	graph, err := armresourcegraph.NewClient(c.cred, c.armOptions())
 	if err != nil {
 		return nil, err
+	}
+	// A change that waits for the list hears that it was not sent.
+	forChange := ""
+	if ctx.Value(forChangeKey{}) != nil {
+		forChange = ", so the change was not sent"
 	}
 	vaults := []Vault{}
 	options := &armresourcegraph.QueryRequestOptions{ResultFormat: new(armresourcegraph.ResultFormatObjectArray)}
@@ -116,6 +126,9 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 		})
 		if err != nil {
 			return nil, err
+		}
+		if page.Data == nil {
+			return nil, &finding{Intercepted, "what came back for the list of your vaults is not a list as Azure sends it" + forChange}
 		}
 		raw, err := json.Marshal(page.Data)
 		if err != nil {
@@ -133,13 +146,13 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 			vaults = append(vaults, v)
 		}
 		if page.SkipToken == nil || *page.SkipToken == "" {
+			if value(page.ResultTruncated) == armresourcegraph.ResultTruncatedTrue {
+				return nil, errors.New("Azure sent only a part of the list of your vaults, and no way to read the rest" + forChange)
+			}
 			break
 		}
 		if pages == maxVaultPages {
-			if ctx.Value(forChangeKey{}) != nil {
-				return nil, errors.New("Azure's list of your vaults did not end, so the change was not sent")
-			}
-			return nil, errors.New("Azure's list of your vaults did not end")
+			return nil, errors.New("Azure's list of your vaults did not end" + forChange)
 		}
 		options.SkipToken = page.SkipToken
 	}

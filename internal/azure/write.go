@@ -96,12 +96,15 @@ func (c *Client) Changeable(ctx context.Context, vault, name string) error {
 }
 
 // changeable lists the versions of a secret that Strongroom would change, the
-// newest first. Its errors are those of Changeable.
+// newest first. Its errors are those of Changeable. It is read before a
+// change, so it has two minutes, as deletable has.
 func (c *Client) changeable(ctx context.Context, vault, name string) ([]Item, error) {
-	versions, err := c.allVersions(ctx, vault, Secret, name)
+	looking, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	versions, err := c.allVersions(looking, vault, Secret, name)
 	switch {
 	case err != nil:
-		return nil, err
+		return nil, late(looking, err)
 	case len(versions) == 0:
 		return nil, gone(vault, name)
 	case slices.ContainsFunc(versions, func(v Item) bool { return v.Managed }):
@@ -131,7 +134,8 @@ func (c *Client) Older(ctx context.Context, vault, name, version string) (Restor
 }
 
 // versionsFor lists the versions of a secret, the newest first, for making
-// version the current one.
+// version the current one. It is read before that change, so it has two
+// minutes, as deletable has.
 func (c *Client) versionsFor(ctx context.Context, vault, name, version string) ([]Item, error) {
 	if err := CheckItem(name, version); err != nil {
 		return nil, err
@@ -139,7 +143,10 @@ func (c *Client) versionsFor(ctx context.Context, vault, name, version string) (
 	if version == "" {
 		return nil, errors.New("only a version of a secret can become the current one")
 	}
-	return c.allVersions(ctx, vault, Secret, name)
+	looking, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	all, err := c.allVersions(looking, vault, Secret, name)
+	return all, late(looking, err)
 }
 
 func older(all []Item, vault, name, version string) (Restorable, error) {
@@ -147,7 +154,9 @@ func older(all []Item, vault, name, version string) (Restorable, error) {
 	switch {
 	case i < 0:
 		return Restorable{}, gone(vault, name)
-	case all[0].Managed || all[i].Managed:
+	// As before a deletion, see managed: any of the newest versions can be the
+	// current one, and so can one that does not say when it was made.
+	case managed(all) || all[i].Managed:
 		return Restorable{}, fmt.Errorf("%s belongs to a certificate, and Azure makes its versions", name)
 	// Azure only tells the second in which a version was made, and lists those
 	// from the same one in an order of its own.
@@ -174,7 +183,8 @@ func ids(versions []Item) []string {
 // type, the tags and the dates that it has. The copy is the current version
 // then, and no other version changes. Nothing is saved unless the secret has
 // the versions that it had in seen, whatever their dates say, and the two that
-// the user was asked about are as they were.
+// the user was asked about are as they were. The value that is read for it
+// has two minutes, as the one that CopySecret reads.
 func (c *Client) MakeCurrent(ctx context.Context, vault, name string, seen Restorable) (Item, error) {
 	all, err := c.versionsFor(ctx, vault, name, seen.Old.Version)
 	if err != nil {
@@ -191,9 +201,11 @@ func (c *Client) MakeCurrent(ctx context.Context, vault, name string, seen Resto
 	case !now.Current.Updated.Equal(seen.Current.Updated) || !now.Old.Updated.Equal(seen.Old.Updated):
 		return Item{}, changed
 	}
-	secret, err := c.SecretValue(ctx, vault, name, now.Old.Version)
+	reading, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	secret, err := c.SecretValue(reading, vault, name, now.Old.Version)
 	if err != nil {
-		return Item{}, err
+		return Item{}, late(reading, err)
 	}
 	p := Properties{Enabled: true, Expires: now.Old.Expires, NotBefore: now.Old.NotBefore, ContentType: now.Old.ContentType}
 	return c.set(ctx, vault, name, secret.Reveal(), p, tags(now.Old.Tags, nil, nil))
@@ -273,7 +285,10 @@ type forChangeKey struct{}
 // something changes: the vaults that Azure lists, which whatever changes
 // something may have to read first, and for a copy and an import the deleted
 // secrets of a vault. Nobody can give up on those either, so each page of a
-// list that is read with it has two minutes, as in Secrets. The window's own
+// list that is read with it has two minutes, as in Secrets. Whether the window
+// may open a vault is asked with it as well: the window does not give up on
+// that. So is the page of a vault's secrets that tells which address the
+// vault sees, before a rule for it goes into the firewall. The window's own
 // lists are read without it: the window can give up on them, and no change
 // waits for them.
 func ForChange(ctx context.Context) context.Context {
@@ -314,7 +329,9 @@ func (c *Client) set(ctx context.Context, vault, name, value string, p Propertie
 }
 
 // UpdateSecret changes one version. Only what differs between from and to is
-// sent, so it does not undo what somebody else changes at the same time.
+// sent, so it does not undo what somebody else changes at the same time. The
+// change has two minutes, as a secret that is saved has, and so have the tags
+// that are read for it first.
 func (c *Client) UpdateSecret(ctx context.Context, vault, name, version string, from, to Properties) (Item, error) {
 	v, err := c.open(vault)
 	if err != nil {
@@ -338,9 +355,11 @@ func (c *Client) UpdateSecret(ctx context.Context, vault, name, version string, 
 		send.ContentType = &to.ContentType
 	}
 	if !maps.Equal(from.Tags, to.Tags) {
-		now, err := c.allVersions(ctx, vault, Secret, name)
+		looking, cancel := context.WithTimeout(ctx, patience)
+		defer cancel()
+		now, err := c.allVersions(looking, vault, Secret, name)
 		if err != nil {
-			return Item{}, err
+			return Item{}, late(looking, err)
 		}
 		i := slices.IndexFunc(now, func(i Item) bool { return i.Version == version })
 		if i < 0 {
@@ -348,7 +367,8 @@ func (c *Client) UpdateSecret(ctx context.Context, vault, name, version string, 
 		}
 		send.Tags = tags(now[i].Tags, from.Tags, to.Tags)
 	}
-	change := once(ctx)
+	change, cancel := context.WithTimeout(once(ctx), patience)
+	defer cancel()
 	got, err := v.secrets.UpdateSecretProperties(change, name, version, send, nil)
 	if err != nil {
 		return Item{}, unsure(change, err)
@@ -396,9 +416,7 @@ func (c *Client) Enable(ctx context.Context, vault string, listed Item, enabled 
 	if err := unlike(listed, versions[0]); err != nil {
 		return err
 	}
-	change, cancel := context.WithTimeout(ctx, patience)
-	defer cancel()
-	_, err = c.UpdateSecret(change, vault, name, versions[0].Version, Properties{Enabled: !enabled}, Properties{Enabled: enabled})
+	_, err = c.UpdateSecret(ctx, vault, name, versions[0].Version, Properties{Enabled: !enabled}, Properties{Enabled: enabled})
 	return err
 }
 
