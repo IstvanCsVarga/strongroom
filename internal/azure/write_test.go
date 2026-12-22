@@ -2404,6 +2404,91 @@ func TestALookWhosePagesKeepComingHasAnEnd(t *testing.T) {
 	}
 }
 
+// emptily is an Azure whose list of the versions of the name new has empty
+// pages, each after five seconds.
+type emptily struct {
+	*fakeazure.Azure
+	last  int // the page that names no next one, if any
+	stuck int // the page that never comes, if any
+	pages int
+	wrote []string
+}
+
+func (e *emptily) RoundTrip(r *http.Request) (*http.Response, error) {
+	if writes(r) {
+		e.wrote = append(e.wrote, r.Method+" "+r.URL.Path)
+	}
+	if r.Header.Get("Authorization") == "" || !strings.HasSuffix(r.URL.Path, "/new/versions") {
+		return e.Azure.RoundTrip(r)
+	}
+	e.pages++
+	wait := time.After(5 * time.Second)
+	if e.pages == e.stuck {
+		wait = nil
+	}
+	select {
+	case <-wait:
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	}
+	next := `"https://myvault.vault.azure.net` + r.URL.Path + `?api-version=7.5&$skiptoken=` + strconv.Itoa(e.pages) + `"`
+	if e.pages == e.last {
+		next = "null"
+	}
+	return answer(http.StatusOK, "application/json", `{"value":[],"nextLink":`+next+`}`)(), nil
+}
+
+// Whether a name is free is a list as well: the versions of that name, which
+// Azure can send in pages that have nothing. It is read as the versions of a
+// thing are before a change: each page has two minutes, and all of them ten
+// together. So a list whose pages all come is read to its end, and the thing
+// is made. A page that does not come ends the look two minutes later, pages
+// that keep coming end it after ten, and nothing is sent then.
+func TestTheLookForAFreeNameHasTwoMinutesForEachPage(t *testing.T) {
+	item := func(_ Item, err error) error { return err }
+	for name, make := range map[string]func(context.Context, *Client) error{
+		"CreateSecret": func(ctx context.Context, c *Client) error {
+			return item(c.CreateSecret(ctx, "myvault", "new", "hunter2", Properties{Enabled: true}))
+		},
+		"CopySecret": func(ctx context.Context, c *Client) error {
+			return item(c.CopySecret(ctx, "myvault", "a", "myvault", "new"))
+		},
+		"CreateKey":         keyChanges["CreateKey"].do,
+		"CreateCertificate": keyChanges["CreateCertificate"].do,
+		"ImportCertificate": keyChanges["ImportCertificate"].do,
+	} {
+		for how, az := range map[string]emptily{
+			"thirty pages, and the last": {last: 30},
+			"a page that does not come":  {stuck: 3},
+			"pages that keep coming":     {},
+		} {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					v := vault("myvault")
+					v.Secrets = []*fakeazure.Object{secret("a")}
+					az.Azure = fakeazure.New(v)
+					from := time.Now()
+					err := make(t.Context(), New(&fakeCredential{}, egress.New(&az)))
+					took := time.Since(from).Truncate(time.Second)
+					late := Explain(err) != nil && Explain(err).Reason == Unreachable && Explain(err).Message == "Azure did not answer in time, so the change was not sent" && len(az.wrote) == 0
+					switch {
+					case az.last > 0:
+						if err != nil || len(az.wrote) != 1 || took < 150*time.Second {
+							t.Errorf("got %+v after %v and %d pages, and sent %v", Explain(err), took, az.pages, az.wrote)
+						}
+					case !late:
+						t.Errorf("got %+v, and sent %v", Explain(err), az.wrote)
+					case az.stuck > 0 && took != 2*time.Minute+10*time.Second:
+						t.Errorf("it ended after %v, want 2 minutes after page %d was asked for", took, az.stuck)
+					case az.stuck == 0 && took != 10*time.Minute:
+						t.Errorf("it ended after %v and %d pages, want 10 minutes", took, az.pages)
+					}
+				})
+			})
+		}
+	}
+}
+
 // A copy and an import also wait for what they read before they change
 // anything: the value that is to go to the other vault, and whether its name is
 // free there. Whoever changes several secrets looks at each one first. Such an

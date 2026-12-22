@@ -35,7 +35,8 @@ type Properties struct {
 // Key Vault itself would add a version to the secret that is there. As for a
 // new key, an answer about the versions of the name that has no list, or an
 // entry that says nothing, does not tell that the name is free, so nothing is
-// sent then.
+// sent then. That list is read as look says: each page has two minutes, and
+// all of them ten together.
 func (c *Client) CreateSecret(ctx context.Context, vault, name, value string, p Properties) (Item, error) {
 	v, err := c.open(vault)
 	if err != nil {
@@ -50,7 +51,7 @@ func (c *Client) CreateSecret(ctx context.Context, vault, name, value string, p 
 		unread = p.Value == nil || len(items) != len(p.Value)
 		return items
 	})
-	reading, cancel := context.WithTimeout(ctx, patience)
+	reading, cancel := look(ctx)
 	defer cancel()
 	for versions.More() {
 		page, err := versions.Next(reading)
@@ -58,7 +59,7 @@ func (c *Client) CreateSecret(ctx context.Context, vault, name, value string, p 
 			break
 		}
 		if err != nil {
-			return Item{}, late(reading, err)
+			return Item{}, err
 		}
 		if unread {
 			return Item{}, &finding{Intercepted, "what came back for the versions of " + name + " is not a list as Azure sends it, so the secret was not made"}
@@ -246,7 +247,8 @@ func gone(vault, name string) error {
 }
 
 // patience is how long Azure has for a secret that is saved, and for each
-// thing that CreateSecret and CopySecret read before that. It answers within
+// thing that CreateSecret and CopySecret read before that: the value, and
+// each page of the list that tells whether the name is free. It answers within
 // seconds, and the connection gives up if no answer begins within a minute. But
 // an answer that has begun can stall, and nothing else would end that: a copy
 // and an import do not give up on a secret that is on its way, and they end
