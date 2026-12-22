@@ -32,9 +32,8 @@ const ticked = () => all.filter((name) => tick(name).checked);
 const send = () => box().getByRole("button", { name: "Change policy…" });
 const cancel = () => box().getByRole("button", { name: "Cancel" });
 const off = () => send().getAttribute("aria-disabled") === "true";
-/** state is what the dialog says beside its buttons, and said what Go has said of ticks that changed nothing. */
+/** state is what the dialog says beside its buttons. */
 const state = () => send().parentElement!.querySelector("[role=status]")!.textContent;
-const said = () => screen.getByRole("dialog").querySelector(".outcome[role=status]")!.textContent;
 const reading = (...of: Kind[]): Want[] => of.map((kind) => ({ kind, level: Level.Read }));
 /** view shows one kind of what is in the vault, or all of them. */
 const view = (user: User, kind: "All" | "Secrets" | "Keys" | "Certificates") => user.click(panel().getByRole("button", { name: new RegExp(`^${kind}`) }));
@@ -237,7 +236,7 @@ test("while Go looks and asks, the dialog stays and nothing is asked twice, and 
   expect(state()).toBe("Asking Azure…");
 
   await act(async () => answer(null)); // the user has said no
-  expect([off(), state(), said()]).toEqual([false, "", ""]);
+  expect([off(), state()]).toEqual([false, ""]);
   expect(box().queryByRole("alert")).toBeNull();
   expect(tick("Read Secrets").closest("fieldset")!.disabled).toBe(false);
   expect(cancel().getAttribute("aria-disabled")).toBe("false");
@@ -492,41 +491,23 @@ test("where the policy opens nothing that the vault keeps back, the vault says G
   expect(screen.queryByText(/open now/)).toBeNull();
 });
 
-test("what the policy allows already is said in the dialog, which stays, and the vault is left alone", async () => {
+// Go has looked at the policy, and the vault can still refuse: it takes a moment to go by a policy that was changed
+// just before, as after a change that got no clear answer and that worked all the same.
+test("where the policy allows all of it already, the dialog goes as after a change, and the vault says Go's words and opens by itself", async () => {
   const user = await asked();
   go.AllowMe.mockResolvedValueOnce({ changed: false, message: already });
-  const reads = go.Items.mock.calls.length;
+  const before = go.Items.mock.calls.length;
   await user.click(send());
-  await waitFor(() => expect(said()).toBe(already));
-  expect([off(), state()]).toEqual([false, ""]);
-  expect(box().queryByRole("alert")).toBeNull();
-  expect(ticked()).toEqual(["Read Secrets", "Read Keys", "Read Certificates"]);
-  await later(30_000);
-  expect(go.Items.mock.calls.length).toBe(reads); // nothing has changed, so nothing is to be seen
-  expect(screen.getByRole("dialog", { name: "Your access policy on payments-prod" })).toBeTruthy();
-  // It was about what was ticked then, and the next try starts without it.
-  await user.click(tick("Write Keys"));
-  expect(said()).toBe("");
-  go.AllowMe.mockResolvedValueOnce({ changed: false, message: already });
-  await user.click(send());
-  await waitFor(() => expect(said()).toBe(already));
-  go.AllowMe.mockImplementationOnce(() => new Promise(() => {}));
-  await user.click(send());
-  expect([state(), said()]).toEqual(["Asking Azure…", ""]);
-});
-
-test("after Go has said that nothing was changed, closing the dialog leaves the vault as it was", async () => {
-  const user = await asked();
-  go.AllowMe.mockResolvedValueOnce({ changed: false, message: already });
-  const reads = go.Items.mock.calls.length;
-  await user.click(send());
-  await waitFor(() => expect(said()).toBe(already));
-  await user.click(cancel());
   await closed();
-  await later(30_000);
-  expect(go.Items.mock.calls.length).toBe(reads);
-  expect(status()).toBe("");
-  expect(ways()).toEqual(["Give yourself an access policy…", "Try again"]);
+  expect(go.Items.mock.calls.length).toBeGreaterThan(before);
+  await waitFor(() => expect(waiting()).toBe(`${already} The vault opens here by itself.`));
+  expect(status()).toBe(`${already} Waiting for Azure to let you in`);
+  expect(screen.queryByRole("alert")).toBeNull();
+  keeps({});
+  await later(10_100);
+  expect(rows()).toHaveLength(5);
+  expect(status()).toBe("payments-prod is open now");
+  expect(go.AllowMe).toHaveBeenCalledOnce();
 });
 
 test("without a clear answer the dialog says that the policy may have changed, sends nothing again, and offers to read the vault", async () => {
@@ -641,7 +622,7 @@ test.each([
   const alert = await box().findByRole("alert");
   expect(alert.textContent).toMatch(text);
   expect(within(alert).queryAllByRole("button")).toEqual([]);
-  expect([off(), state(), said()]).toEqual([false, "", ""]);
+  expect([off(), state()]).toEqual([false, ""]);
   expect(ticked()).toEqual(["Read Secrets", "Read Keys", "Write Keys", "Read Certificates"]);
   expect(send().className).toBe("primary");
   // The next try starts without it.
@@ -670,21 +651,28 @@ test("after a no the dialog closes as any other, and the vault is not read again
 });
 
 // Whoever manages a vault writes what is in its access policies, and Go's words can quote Azure.
-test("text from Go about an access policy is never markup", async () => {
+test.each([true, false])("text from Go about an access policy is never markup: changed %s", async (changed) => {
   const evil = `<img src=x onerror="document.title='owned'"><b>bold</b>`;
   const user = await asked();
   go.AllowMe.mockRejectedValueOnce(trouble(Reason.Other, { message: evil }));
   await user.click(send());
   expect((await box().findByRole("alert")).textContent).toContain(evil);
-  go.AllowMe.mockResolvedValueOnce({ changed: false, message: evil });
-  await user.click(send());
-  await waitFor(() => expect(said()).toBe(evil));
   expect(document.querySelector("img, b")).toBeNull();
-  go.AllowMe.mockResolvedValueOnce({ changed: true, message: evil });
+  // Where the vault waits for the policy.
+  go.AllowMe.mockResolvedValue({ changed, message: evil });
   await user.click(send());
   await closed();
   await waitFor(() => expect(waiting()).toBe(`${evil} The vault opens here by itself.`));
   expect(status()).toBe(`${evil} Waiting for Azure to let you in`);
+  expect(document.querySelector("img, b")).toBeNull();
+  // And where it has nothing to wait for.
+  keeps({});
+  await later(10_100);
+  await user.click(await screen.findByRole("row", { name: /^db-password\b/ }));
+  await user.click(within(await lacking(user, "db-password", "Delete secret", go.DeleteSecret)).getByRole("button"));
+  await user.click(send());
+  await closed();
+  expect(screen.getByText(evil).closest("[role=status]")).toBeTruthy();
   expect(document.querySelector("img, b")).toBeNull();
   expect(document.title).not.toBe("owned");
 });
@@ -712,7 +700,7 @@ test("where Azure wants a new sign-in for the change, the dialog offers it, and 
 });
 
 // The dialog can be longer than the window, and its buttons stay over what is below the boxes.
-test("what Go says in the dialog is brought into view, and so is what went wrong", async () => {
+test("what went wrong with a change is brought into view in the dialog", async () => {
   const user = await asked();
   const shown: (string | null)[] = [];
   const none = Element.prototype.scrollIntoView;
@@ -723,10 +711,6 @@ test("what Go says in the dialog is brought into view, and so is what went wrong
     go.AllowMe.mockRejectedValueOnce(trouble(Reason.Throttled));
     await user.click(send());
     expect(shown.splice(0)).toEqual([(await box().findByRole("alert")).textContent]);
-    go.AllowMe.mockResolvedValueOnce({ changed: false, message: already });
-    await user.click(send());
-    await waitFor(() => expect(said()).toBe(already));
-    expect(shown.splice(0)).toEqual([already]);
   } finally {
     Element.prototype.scrollIntoView = none;
   }
@@ -787,6 +771,24 @@ test("after an access policy for a change the vault says Go's words and waits fo
   await user.click(details("db-password").getByRole("button", { name: "Delete secret" }));
   await waitFor(() => expect(rows()).toHaveLength(4));
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+// Go says that the policy allows it, and the vault has refused it all the same: it may not go by the policy yet.
+test("where the policy allows already what a change takes, the dialog goes, and the vault says Go's words and waits for nothing", async () => {
+  const user = await open("payments-prod", "db-password");
+  const alert = await lacking(user, "db-password", "Delete secret", go.DeleteSecret);
+  await user.click(within(alert).getByRole("button", { name: "Give yourself an access policy…" }));
+  go.AllowMe.mockResolvedValueOnce({ changed: false, message: already });
+  const reads = go.Items.mock.calls.length;
+  await user.click(send());
+  await closed();
+  const line = screen.getByText(already).closest("p")!;
+  expect([line.className, !!line.closest("[role=status]")]).toEqual(["partly done", true]);
+  await later(30_000);
+  expect(go.Items.mock.calls.length).toBe(reads);
+  expect(screen.queryByText(/Waiting for Azure|still missing|open now/)).toBeNull();
+  expect(go.DeleteSecret).toHaveBeenCalledOnce(); // whether to delete now is for the user to say
+  expect(go.AllowMe).toHaveBeenCalledOnce();
 });
 
 test("a change that is refused for another reason offers no access policy", async () => {

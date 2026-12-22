@@ -286,8 +286,10 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
         : refused && refused.reason === Reason.Firewall && refused.public
           ? allow("Let this address through", Reason.Firewall, service.AllowAddress)
           : undefined;
-  // A policy that has changed takes Azure a moment as well, and Go has said so in its own words. The wait is for
-  // the kinds that the user has ticked reading for and that the vault does not list: the policy opens nothing
+  // A policy that has changed takes Azure a moment as well, and Go has said so in its own words. One that allows
+  // already what was ticked can take that moment too, where the vault refuses it all the same: it was changed
+  // just before then, as by a change that got no clear answer. So the vault does the same for both. The wait is
+  // for the kinds that the user has ticked reading for and that the vault does not list: the policy opens nothing
   // else. Which those are is decided when Go answers. That can be long after the press, and the vault may keep
   // back by then what it was still reading. Whatever it keeps back counts, for any reason: a read that Azure did
   // not answer says nothing about the policy. What is still being read when Go answers is waited for as for a

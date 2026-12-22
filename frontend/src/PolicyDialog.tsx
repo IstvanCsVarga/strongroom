@@ -12,7 +12,11 @@ type Props = {
   vault: string;
   /** ticked is what is ticked to begin with. */
   ticked: Want[];
-  /** changed gets what Go says once Azure has changed the policy, and what was ticked for it. The dialog goes then. */
+  /**
+   * changed gets what Go says once Azure has changed the policy, or once Go has found that the policy allows all of
+   * it already, and what was ticked for it. The dialog goes then, and the vault does the same for both: a vault that
+   * refuses what its policy allows does not go by that policy yet.
+   */
   changed: (says: string, wants: Want[]) => void;
   /** refresh has the vault read again. */
   refresh: () => void;
@@ -45,7 +49,6 @@ export function PolicyDialog({ vault, ticked, changed, refresh, close }: Props) 
   const [wants, setWants] = useState(ticked);
   const [busy, setBusy] = useState(false);
   const [trouble, setTrouble] = useState<Problem | null>(null);
-  const [said, say] = useState(""); // what Go has said of ticks that changed nothing
   const unsure = useRef(false); // whether a change has got no clear answer here, so that the policy may have changed
   const submit = useRef<HTMLButtonElement>(null);
   const id = useId();
@@ -68,7 +71,6 @@ export function PolicyDialog({ vault, ticked, changed, refresh, close }: Props) 
     setWants(!on ? rest : level === Level.Read || has(kind, Level.Read) ? [...rest, { kind, level }] : [...rest, { kind, level }, { kind, level: Level.Read }]);
     // What Go has said was about what was ticked then.
     setTrouble(null);
-    say("");
   };
 
   // Go checks all that it gets here, and asks the user before it changes anything.
@@ -78,14 +80,12 @@ export function PolicyDialog({ vault, ticked, changed, refresh, close }: Props) 
     submit.current!.focus(); // the boxes are about to let go of the keyboard
     setBusy(true);
     setTrouble(null);
-    say("");
     const asked = kinds.flatMap((kind) => levels.filter((level) => has(kind, level)).map((level) => ({ kind, level })));
     service.AllowMe(vault, asked).then(
       (got) => {
         setBusy(false);
         if (!got) return; // the user has said no
-        if (got.changed) return changed(got.message, asked);
-        say(got.message);
+        changed(got.message, asked);
       },
       (e) => {
         setBusy(false);
@@ -142,9 +142,6 @@ export function PolicyDialog({ vault, ticked, changed, refresh, close }: Props) 
             <Trouble problem={trouble} says={says(trouble)} first={unclear ? { label: "Read the vault again", text: "Reading the vault again closes this, and shows what the vault lets you see by now.", run: leave } : undefined} />
           </div>
         )}
-        <div role="status" className="outcome">
-          {said && <p ref={reveal}>{said}</p>}
-        </div>
         <div className="buttons">
           {/* Where "Change policy…" does nothing, something says why. */}
           <p role="status">{busy ? "Asking Azure…" : !wants.length && "Nothing is ticked."}</p>
