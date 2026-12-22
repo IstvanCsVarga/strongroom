@@ -198,6 +198,10 @@ test("what scrolls while a menu opens does not close it, and what scrolls later 
   fireEvent.scroll(table);
   expect(menu()).toBeTruthy();
   drawn();
+  // A small window has no room for all of a menu. Then the menu scrolls, and that takes it nowhere.
+  fireEvent.scroll(menu()!);
+  await later(50);
+  expect(menu()).toBeTruthy();
   fireEvent.scroll(table);
   await waitFor(() => expect(menu()).toBeNull());
   frames.mockRestore();

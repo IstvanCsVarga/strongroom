@@ -97,8 +97,9 @@ export function Menu({ label, at, entries, close }: Props) {
     window.addEventListener("blur", shut);
     window.addEventListener("resize", shut);
     // A right click selects a row, and the list may still move to show all of
-    // it. Only what scrolls after that takes the menu away from its place.
-    const drawn = requestAnimationFrame(() => document.addEventListener("scroll", shut, true));
+    // it. Only what scrolls after that takes the menu away from its place. The
+    // menu itself scrolls where the window is too small for all of it.
+    const drawn = requestAnimationFrame(() => document.addEventListener("scroll", elsewhere, true));
     return () => {
       dialogs.disconnect();
       document.removeEventListener("pointerdown", pressed, true);
@@ -110,7 +111,7 @@ export function Menu({ label, at, entries, close }: Props) {
       window.removeEventListener("blur", shut);
       window.removeEventListener("resize", shut);
       cancelAnimationFrame(drawn);
-      document.removeEventListener("scroll", shut, true);
+      document.removeEventListener("scroll", elsewhere, true);
     };
   }, []);
 

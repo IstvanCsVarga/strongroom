@@ -1127,6 +1127,8 @@ button.quiet:hover {
   z-index: 3; /* above what sticks to the top and the bottom of the lists */
   min-width: 160px;
   max-width: calc(100vw - 8px);
+  max-height: calc(100vh - 8px); /* a small window, or one that is zoomed in, has no room for all of it */
+  overflow: auto;
   padding: 4px;
   border: 1px solid var(--line);
   border-radius: 8px;
