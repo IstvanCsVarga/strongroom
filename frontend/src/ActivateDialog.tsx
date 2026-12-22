@@ -218,8 +218,10 @@ export function ActivateDialog({ vault, found, hold, active, close }: Props) {
           <button ref={submit} className={sent ? undefined : "primary"} aria-disabled={!ready}>
             {busy ? "Activating…" : "Activate…"}
           </button>
+          {/* It takes the keyboard when Azure has answered. Enter presses again and again while it is held, and would
+              close what nobody has read yet. Tab still leads on. */}
           {sent && (
-            <button type="button" autoFocus className="primary" onClick={leave}>
+            <button type="button" autoFocus className="primary" onKeyDown={(e) => e.repeat && e.key !== "Tab" && e.preventDefault()} onClick={leave}>
               Done
             </button>
           )}

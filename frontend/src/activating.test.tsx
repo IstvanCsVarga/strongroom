@@ -701,6 +701,31 @@ test.each([
   expect(ways()).toEqual(["Activate a role…", "Give yourself access", "Try again"]);
 });
 
+// Whoever holds Enter to send would close what Azure has made of the request before they have read it.
+test("a key that is still down when Azure answers does not close what the dialog says of the request", async () => {
+  await asked();
+  // Enter presses a button when it goes down, and again and again while it is held.
+  const enter = (repeat: boolean) => {
+    const on = document.activeElement!;
+    if (fireEvent.keyDown(on, { key: "Enter", code: "Enter", repeat })) fireEvent.click(on);
+  };
+  const sent = request();
+  act(() => send().focus());
+  enter(false);
+  enter(true);
+  expect(go.ActivateRole).toHaveBeenCalledOnce();
+  await sent.answer(became(Outcome.Waiting, waits));
+  expect(document.activeElement).toBe(box().getByRole("button", { name: "Done" }));
+  enter(true);
+  enter(true);
+  expect(said()).toBe(waits);
+  // Tab still leads on, and once the key has come up, it is a new press.
+  expect(fireEvent.keyDown(document.activeElement!, { key: "Tab", code: "Tab", repeat: true })).toBe(true);
+  enter(false);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(go.ActivateRole).toHaveBeenCalledOnce();
+});
+
 test("what Azure has made of one request says nothing about another", async () => {
   const user = await asked();
   for (const change of [() => user.click(pick("Key Vault Administrator")), () => user.selectOptions(time(), "2 hours"), () => user.type(reason(), "x")]) {
