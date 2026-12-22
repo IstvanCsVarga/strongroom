@@ -6,7 +6,7 @@ import { some } from "./ImportDialog";
 import { Trouble } from "./Trouble";
 
 /** Report is what Go says has come of each secret. Those in tied have two versions from the same second, so nobody knows which is the current one. */
-export type Report = Changed & { tied?: string[] | null };
+export type Report = Changed;
 
 /** Changing is what the user wants done to several secrets, and what Go says of it once it has ended. */
 export type Changing = { how: "delete" | "on" | "off"; names: string[]; done?: Report };
