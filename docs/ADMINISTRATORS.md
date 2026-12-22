@@ -148,6 +148,10 @@ On Linux, Strongroom never installs a new version itself, with or without a rule
 
 **They hold Strongroom, and not the user.** Somebody who may run other programs can save a secret to a file with `az` or the Azure portal, and can run a copy of Strongroom that was built without the rules. To keep people from that, use what Azure and your device management have for it.
 
+**`FilesWithSecrets` is about files, and about nothing else.** Strongroom still shows the value of a secret and copies it, also that of the secret which belongs to a certificate and holds its private key. It still copies secrets to another vault. Whoever wants a file can paste a value into one.
+
+**`Updates` does nothing for the copy from the Microsoft Store.** The Store installs the new versions of that copy, and Strongroom never looks for them there, with or without a rule.
+
 **The app is for signing in with the browser.** Strongroom still offers the session of the Azure CLI, which uses no app of yours: to Microsoft that is the Azure CLI. If only your app may sign in, block the Azure CLI in your tenant as well.
 
 **A sign-in that was made as another app is not picked up.** If somebody has signed in before you set `AppID`, Strongroom deletes what it has stored for that sign-in at its next start, and they sign in again as your app.
@@ -156,7 +160,7 @@ On Linux, Strongroom never installs a new version itself, with or without a rule
 
 No test and nobody has tried a configuration profile from a device management on macOS, or a group policy or the real key under `HKEY_LOCAL_MACHINE` on Windows.
 
-- **Windows.** A test writes a key of its own under `HKEY_CURRENT_USER` and reads it with the function that reads the real key.
+- **Windows.** A test writes a key of its own under `HKEY_CURRENT_USER` and reads it with the function that reads the real key. Nobody has tried the copy from the Microsoft Store with rules in the registry.
 - **macOS.** The tests read preference files of their own. That macOS calls a value forced or not was seen there, and by hand once: values that a profile had set for another program were forced, and values that the user had set were not.
 - **Linux.** The tests run as an ordinary user in a folder of their own, where the owner that Strongroom looks for is that user. No test has a file of root's in `/etc`.
 
