@@ -4,11 +4,13 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/IstvanCsVarga/strongroom/internal/egress"
 	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
 )
 
@@ -38,11 +40,11 @@ func TestDeleteAndRecoverASecret(t *testing.T) {
 	if got := names(all(t, client, "myvault", Secret)); !slices.Equal(got, []string{"b"}) {
 		t.Errorf("the vault has %v", got)
 	}
-	gone, err := client.DeletedSecrets(t.Context(), "myvault")
+	gone, err := client.DeletedItems(t.Context(), "myvault", Secret)
 	if err != nil || len(gone) != 1 || gone[0].Name != "a" || time.Since(gone[0].Deleted) > time.Minute || gone[0].Until == nil || gone[0].Until.Sub(gone[0].Deleted) < 89*24*time.Hour {
 		t.Fatalf("got %+v, %v", gone, err)
 	}
-	if err := client.RecoverSecret(t.Context(), "myvault", "a"); err != nil {
+	if err := client.Recover(t.Context(), "myvault", Secret, "a"); err != nil {
 		t.Fatal(err)
 	}
 	versions, err := client.Versions(t.Context(), "myvault", Secret, "a")
@@ -52,7 +54,7 @@ func TestDeleteAndRecoverASecret(t *testing.T) {
 	if got, err := client.SecretValue(t.Context(), "myvault", "a", ""); err != nil || got.Reveal() != "new" {
 		t.Errorf("got %q, %v", got.Reveal(), err)
 	}
-	if gone, err := client.DeletedSecrets(t.Context(), "myvault"); err != nil || gone == nil || len(gone) != 0 {
+	if gone, err := client.DeletedItems(t.Context(), "myvault", Secret); err != nil || gone == nil || len(gone) != 0 {
 		t.Errorf("got %+v, %v", gone, err)
 	}
 }
@@ -155,7 +157,7 @@ func TestDeleteLeavesOthersAlone(t *testing.T) {
 		t.Errorf("sent %v", c)
 	}
 	// It only comes back together with its certificate.
-	if gone, err := client.DeletedSecrets(t.Context(), "myvault"); err != nil || len(gone) != 0 {
+	if gone, err := client.DeletedItems(t.Context(), "myvault", Secret); err != nil || len(gone) != 0 {
 		t.Errorf("got %+v, %v", gone, err)
 	}
 }
@@ -166,7 +168,7 @@ func TestDeletedSecretsOnEveryPage(t *testing.T) {
 		v.Deleted = append(v.Deleted, &fakeazure.Deleted{Object: secret("s" + strings.Repeat("x", i)), At: t0.Add(time.Duration(i) * time.Hour)})
 	}
 	client, _ := connect(fakeazure.New(v))
-	gone, err := client.DeletedSecrets(t.Context(), "myvault")
+	gone, err := client.DeletedItems(t.Context(), "myvault", Secret)
 	if err != nil || len(gone) != 60 || !gone[0].Deleted.After(gone[59].Deleted) {
 		t.Errorf("got %d, %v, or not the last one first", len(gone), err)
 	}
@@ -218,7 +220,7 @@ func TestRecoverWaitsUntilItIsThere(t *testing.T) {
 		az := fakeazure.New(v)
 		az.Settling = 10 * time.Second
 		client, _ := connect(az)
-		if err := client.RecoverSecret(t.Context(), "myvault", "a"); err != nil {
+		if err := client.Recover(t.Context(), "myvault", Secret, "a"); err != nil {
 			t.Fatal(err)
 		}
 		if got := all(t, client, "myvault", Secret); len(got) != 1 {
@@ -230,7 +232,7 @@ func TestRecoverWaitsUntilItIsThere(t *testing.T) {
 			v.Secrets, v.Deleted, az.Settling = nil, []*fakeazure.Deleted{{Object: secret("b"), At: time.Now().Add(-2 * time.Hour)}}, time.Hour
 		})
 		from := time.Now()
-		if err := client.RecoverSecret(t.Context(), "myvault", "b"); err != nil || time.Since(from) > 2*time.Minute {
+		if err := client.Recover(t.Context(), "myvault", Secret, "b"); err != nil || time.Since(from) > 2*time.Minute {
 			t.Errorf("got %v after %v", err, time.Since(from))
 		}
 		az.Change(func() {
@@ -239,9 +241,533 @@ func TestRecoverWaitsUntilItIsThere(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		from = time.Now()
-		_ = client.RecoverSecret(ctx, "myvault", "c")
+		_ = client.Recover(ctx, "myvault", Secret, "c")
 		if time.Since(from) > 6*time.Second {
 			t.Errorf("went on for %v after the window was gone", time.Since(from))
 		}
 	})
+}
+
+// A vault with purge protection keeps what is deleted until its day, and Azure
+// says so with each deleted secret: only a level with "Purgeable" in it lets
+// anybody purge. What Azure does not say, nobody knows.
+func TestDeletedSecretsSayWhetherTheyAreProtected(t *testing.T) {
+	for attributes, want := range map[string]bool{
+		`"recoveryLevel":"Recoverable+Purgeable"`:                       false,
+		`"recoveryLevel":"CustomizedRecoverable+Purgeable"`:             false,
+		`"recoveryLevel":"Recoverable"`:                                 true,
+		`"recoveryLevel":"CustomizedRecoverable"`:                       true,
+		`"recoveryLevel":"Recoverable+ProtectedSubscription"`:           true,
+		`"recoveryLevel":"CustomizedRecoverable+ProtectedSubscription"`: true,
+		`"recoveryLevel":"Something"`:                                   true,
+		`"enabled":true`:                                                false, // it does not say
+	} {
+		az := fakeazure.New(vault("myvault"))
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" {
+				return false
+			}
+			_, _ = w.Write([]byte(`{"value":[{"id":"https://myvault.vault.azure.net/secrets/a","deletedDate":1,"attributes":{` + attributes + `}}]}`))
+			return true
+		}
+		client, _ := connect(az)
+		if gone, err := client.DeletedItems(t.Context(), "myvault", Secret); err != nil || len(gone) != 1 || gone[0].Protected != want {
+			t.Errorf("%s: got %+v, %v", attributes, gone, err)
+		}
+	}
+	for _, tt := range []struct {
+		protected bool
+		keeps     int
+	}{{false, 0}, {false, 7}, {true, 0}, {true, 7}} {
+		v := vault("myvault")
+		v.Protected, v.Keeps, v.Deleted = tt.protected, tt.keeps, []*fakeazure.Deleted{{Object: secret("a")}}
+		client, _ := connect(fakeazure.New(v))
+		if gone, err := client.DeletedItems(t.Context(), "myvault", Secret); err != nil || len(gone) != 1 || gone[0].Protected != tt.protected {
+			t.Errorf("%+v: got %+v, %v", tt, gone, err)
+		}
+	}
+}
+
+// purge looks and purges, as if the user had said yes in between.
+func purge(t *testing.T, c *Client, kind Kind, name string) error {
+	seen, err := c.Purgeable(t.Context(), "myvault", kind, name)
+	if err != nil {
+		return err
+	}
+	return c.Purge(t.Context(), "myvault", kind, name, seen)
+}
+
+// "The name is taken by one that I deleted by mistake." A purged secret is gone
+// for good, and its name is free at once.
+func TestPurgeSecret(t *testing.T) {
+	v := vault("myvault")
+	v.Secrets = []*fakeazure.Object{secret("b")}
+	v.Deleted = []*fakeazure.Deleted{{Object: secret("a"), At: t0}, {Object: secret("c"), At: t0}}
+	az := fakeazure.New(v)
+	client, _ := connect(az)
+	seen, err := client.Purgeable(t.Context(), "myvault", Secret, "a")
+	if err != nil || seen.Name != "a" || !seen.Deleted.Equal(t0) || seen.Protected {
+		t.Fatalf("got %+v, %v", seen, err)
+	}
+	if len(changes(az)) != 0 {
+		t.Errorf("looking sent %v", changes(az))
+	}
+	if err := client.Purge(t.Context(), "myvault", Secret, "A", seen); err != nil {
+		t.Fatal(err)
+	}
+	if c := changes(az); !slices.Equal(c, []string{"DELETE myvault /deletedsecrets/A"}) {
+		t.Errorf("sent %v", c)
+	}
+	if gone, err := client.DeletedItems(t.Context(), "myvault", Secret); err != nil || len(gone) != 1 || gone[0].Name != "c" {
+		t.Errorf("got %+v, %v", gone, err)
+	}
+	if got := names(all(t, client, "myvault", Secret)); !slices.Equal(got, []string{"b"}) {
+		t.Errorf("the vault has %v", got)
+	}
+	if p := Explain(client.Recover(t.Context(), "myvault", Secret, "a")); p == nil || p.Reason != NotFound {
+		t.Errorf("bringing it back: got %+v", p)
+	}
+	if _, err := client.CreateSecret(t.Context(), "myvault", "a", "new", Properties{Enabled: true}); err != nil {
+		t.Errorf("its name is not free: %v", err)
+	}
+}
+
+// Nobody is asked about a purge that cannot be, and nothing is sent for one:
+// where the vault has purge protection, for what is not deleted, and for what
+// belongs to a certificate, which goes with that.
+func TestPurgeOnlyWhatCanBePurged(t *testing.T) {
+	v := vault("myvault")
+	v.Protected = true
+	v.Secrets = []*fakeazure.Object{secret("live")}
+	v.Deleted = []*fakeazure.Deleted{{Object: secret("a"), At: t0}, {Object: secret("web", &fakeazure.Version{Value: "x", Managed: true}), At: t0}}
+	az := fakeazure.New(v)
+	client, _ := connect(az)
+	_, look := client.Purgeable(t.Context(), "myvault", Secret, "a")
+	for _, err := range []error{look, client.Purge(t.Context(), "myvault", Secret, "a", DeletedItem{Name: "a", Deleted: t0})} {
+		if err == nil || !strings.Contains(err.Error(), "purge protection") {
+			t.Errorf("a protected vault: got %v", err)
+		}
+	}
+	for _, name := range []string{"live", "nothing", "web"} {
+		_, look := client.Purgeable(t.Context(), "myvault", Secret, name)
+		for _, err := range []error{look, client.Purge(t.Context(), "myvault", Secret, name, DeletedItem{Name: name, Deleted: t0})} {
+			if p := Explain(err); p == nil || p.Reason != NotFound {
+				t.Errorf("%s: got %+v", name, p)
+			}
+		}
+	}
+	if c := changes(az); len(c) != 0 || len(v.Deleted) != 2 {
+		t.Errorf("sent %v, and %d are left", c, len(v.Deleted))
+	}
+}
+
+// The user has said yes to the secret that was deleted then. Somebody may have
+// brought it back since, and it may be deleted once more, with other versions.
+func TestPurgeWhatTheUserSaw(t *testing.T) {
+	v := vault("myvault")
+	v.Deleted = []*fakeazure.Deleted{{Object: secret("a"), At: t0}}
+	az := fakeazure.New(v)
+	client, _ := connect(az)
+	seen, err := client.Purgeable(t.Context(), "myvault", Secret, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	az.Change(func() { v.Deleted[0].At = t0.Add(time.Hour) })
+	if err := client.Purge(t.Context(), "myvault", Secret, "a", seen); err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Errorf("deleted once more: got %v", err)
+	}
+	az.Change(func() { v.Deleted[0].At, v.Protected = t0, true })
+	if err := client.Purge(t.Context(), "myvault", Secret, "a", seen); err == nil || !strings.Contains(err.Error(), "purge protection") {
+		t.Errorf("protected by now: got %v", err)
+	}
+	if c := changes(az); len(c) != 0 || len(v.Deleted) != 1 {
+		t.Errorf("sent %v, and %d are left", c, len(v.Deleted))
+	}
+	az.Change(func() { v.Protected = false })
+	if err := client.Purge(t.Context(), "myvault", Secret, "a", seen); err != nil || len(v.Deleted) != 0 {
+		t.Errorf("got %v, and %d are left", err, len(v.Deleted))
+	}
+}
+
+// The time of its deletion is all that tells something deleted from another of
+// that name, which may be deleted later. Where Azure does not say it, nobody is
+// asked about a purge and nothing is sent, whatever time the window has seen.
+func TestPurgeNeedsToKnowWhenItWasDeleted(t *testing.T) {
+	v := vault("myvault")
+	v.Deleted = []*fakeazure.Deleted{{Object: secret("a"), At: t0}}
+	az := fakeazure.New(v)
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Authorization") == "" || r.Method != http.MethodGet || r.URL.Path != "/deletedsecrets" {
+			return false
+		}
+		_, _ = w.Write([]byte(`{"value":[{"id":"https://myvault.vault.azure.net/secrets/a","attributes":{"recoveryLevel":"Recoverable+Purgeable"}}]}`))
+		return true
+	}
+	client, _ := connect(az)
+	seen, look := client.Purgeable(t.Context(), "myvault", Secret, "a")
+	for _, err := range []error{look, client.Purge(t.Context(), "myvault", Secret, "a", seen), client.Purge(t.Context(), "myvault", Secret, "a", DeletedItem{Name: "a", Deleted: t0})} {
+		if err == nil || !strings.Contains(err.Error(), "does not say when a was deleted") || !strings.Contains(err.Error(), "not purged") {
+			t.Errorf("got %v", err)
+		}
+	}
+	if c := changes(az); len(c) != 0 || len(v.Deleted) != 1 {
+		t.Errorf("sent %v, and %d are left", c, len(v.Deleted))
+	}
+}
+
+// Somebody who may delete may not always purge. With access policies that is a
+// permission of its own, and a role can leave it out. It is a right that they
+// lack, and has nothing to do with who is signed in.
+func TestPurgeIsARightOfItsOwn(t *testing.T) {
+	for how, tt := range map[string]struct {
+		rbac *bool
+		want Reason
+		says string
+	}{
+		"roles":           {new(true), NoRole, "secrets/purge/action"},
+		"access policies": {nil, NoPolicy, "does not have secrets purge permission"},
+	} {
+		v := vault("myvault")
+		v.RBAC, v.NoPurge = tt.rbac, true
+		v.Secrets = []*fakeazure.Object{secret("b")}
+		v.Deleted = []*fakeazure.Deleted{{Object: secret("a"), At: t0}}
+		az := fakeazure.New(v)
+		client, _ := connect(az)
+		if p := Explain(purge(t, client, Secret, "a")); p == nil || p.Reason != tt.want || !strings.Contains(p.Message, tt.says) {
+			t.Errorf("%s: got %+v", how, p)
+		}
+		if len(v.Deleted) != 1 {
+			t.Errorf("%s: %d are left", how, len(v.Deleted))
+		}
+		// The rest is still theirs to do.
+		if err := client.Recover(t.Context(), "myvault", Secret, "a"); err != nil {
+			t.Errorf("%s: %v", how, err)
+		}
+		if err := client.DeleteSecret(t.Context(), "myvault", "b", Deletable{1, 90}); err != nil {
+			t.Errorf("%s: %v", how, err)
+		}
+	}
+}
+
+// Where Azure did not say whether the vault is protected, the purge is tried,
+// and Azure's no is told as what it is: nothing is gone, and Azure says why.
+func TestPurgeWithoutKnowingWhetherTheVaultIsProtected(t *testing.T) {
+	v := vault("myvault")
+	v.Protected = true
+	v.Deleted = []*fakeazure.Deleted{{Object: secret("a"), At: t0}}
+	az := fakeazure.New(v)
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Authorization") == "" || r.Method != http.MethodGet || r.URL.Path != "/deletedsecrets" {
+			return false
+		}
+		_, _ = w.Write([]byte(`{"value":[{"id":"https://myvault.vault.azure.net/secrets/a","deletedDate":` + strconv.FormatInt(t0.Unix(), 10) + `,"attributes":{"enabled":true}}]}`))
+		return true
+	}
+	client, _ := connect(az)
+	if p := Explain(purge(t, client, Secret, "a")); p == nil || p.Reason != Other || !strings.Contains(p.Message, "purge protection") {
+		t.Errorf("got %+v", p)
+	}
+	if c := changes(az); !slices.Equal(c, []string{"DELETE myvault /deletedsecrets/a"}) || len(v.Deleted) != 1 {
+		t.Errorf("sent %v, and %d are left", c, len(v.Deleted))
+	}
+}
+
+// old makes what a vault keeps an hour old, for tests whose clock is made up
+// and stands before t0.
+func old(v *fakeazure.Vault) *fakeazure.Vault {
+	for _, d := range slices.Concat(v.Deleted, v.DeletedKeys, v.DeletedCertificates) {
+		d.At = time.Now().Add(-time.Hour)
+	}
+	return v
+}
+
+// Azure's yes to a purge has no words, unlike its others, so it cannot say what
+// it is about. Whether the thing is still among the deleted ones of its kind
+// tells.
+func TestPurgeLooksWhetherTheSecretIsGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for kind, name := range map[Kind]string{Secret: "old-secret", Key: "old-key", Certificate: "old-cert"} {
+			v := old(bin())
+			az := fakeazure.New(v)
+			az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Header.Get("Authorization") == "" || r.Method != http.MethodDelete {
+					return false
+				}
+				w.WriteHeader(http.StatusNoContent) // and nothing is purged
+				return true
+			}
+			client, _ := connect(az)
+			from := time.Now()
+			name = strings.ToUpper(name) // which is the same name to Azure
+			if p := Explain(purge(t, client, kind, name)); p == nil || p.Reason != Unsure || !strings.Contains(p.Message, name+" is still among the deleted "+string(kind)+"s") || time.Since(from) > 2*time.Minute {
+				t.Errorf("%s: got %+v after %v", kind, p, time.Since(from))
+			}
+			if c := changes(az); !slices.Equal(c, []string{"DELETE myvault /deleted" + string(kind) + "s/" + name}) {
+				t.Errorf("%s: sent %v", kind, c)
+			}
+		}
+	})
+}
+
+// Only Azure's own word tells that something is gone. A look that fails says
+// nothing about it: Azure may be busy, the network may be in trouble, and
+// whoever may purge may not always look.
+func TestPurgeTakesNoFailedLookForGone(t *testing.T) {
+	for how, status := range map[string]int{
+		"a fault":             http.StatusInternalServerError,
+		"too many requests":   http.StatusTooManyRequests,
+		"a no without a word": http.StatusForbidden,
+		"no answer":           0,
+	} {
+		t.Run(how, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				v := vault("myvault")
+				v.Deleted = []*fakeazure.Deleted{{Object: secret("a"), At: time.Now().Add(-time.Hour)}}
+				sent := false
+				look := func(r *http.Request) bool {
+					return sent && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/deletedsecrets")
+				}
+				az := &losing{Azure: fakeazure.New(v), lost: func(r *http.Request) bool { return status == 0 && look(r) }}
+				az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+					switch {
+					case r.Header.Get("Authorization") == "":
+						return false
+					case r.Method == http.MethodDelete:
+						sent = true
+						w.WriteHeader(http.StatusNoContent) // and nothing is purged
+					case status != 0 && look(r):
+						w.WriteHeader(status)
+					default:
+						return false
+					}
+					return true
+				}
+				client := New(&fakeCredential{}, egress.New(az))
+				from := time.Now()
+				p := Explain(purge(t, client, Secret, "a"))
+				if p == nil || p.Reason != Unsure || !strings.Contains(p.Message, "did not say whether a is gone") {
+					t.Errorf("got %+v", p)
+				}
+				// It has looked again and again, but not forever.
+				if took := time.Since(from); took < 50*time.Second || took > 5*time.Minute {
+					t.Errorf("it took %v", took)
+				}
+				if c := changes(az.Azure); !slices.Equal(c, []string{"DELETE myvault /deletedsecrets/a"}) || len(v.Deleted) != 1 {
+					t.Errorf("sent %v, and %d are left", c, len(v.Deleted))
+				}
+			})
+		})
+	}
+}
+
+// Azure's list can still have something for a moment after it is purged. That
+// does not stay so, and then nobody has to be told that it is unclear.
+func TestPurgeWaitsUntilTheListHasCaughtUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		at := time.Now().Add(-time.Hour)
+		v := vault("myvault")
+		v.Deleted = []*fakeazure.Deleted{{Object: secret("a"), At: at}}
+		az := fakeazure.New(v)
+		looks := 0 // since it was purged
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" || len(v.Deleted) > 0 || r.Method != http.MethodGet || r.URL.Path != "/deletedsecrets" {
+				return false
+			}
+			if looks++; looks > 2 {
+				return false
+			}
+			_, _ = w.Write([]byte(`{"value":[{"id":"https://myvault.vault.azure.net/secrets/a","deletedDate":` + strconv.FormatInt(at.Unix(), 10) + `,"attributes":{"recoveryLevel":"Recoverable+Purgeable"}}]}`))
+			return true
+		}
+		client, _ := connect(az)
+		from := time.Now()
+		if err := purge(t, client, Secret, "a"); err != nil || time.Since(from) < 3*time.Second || time.Since(from) > 10*time.Second || looks != 3 {
+			t.Errorf("got %v after %v and %d looks", err, time.Since(from), looks)
+		}
+
+		// Another one of that name, deleted meanwhile, is not the one that was purged.
+		az.Change(func() { v.Deleted = []*fakeazure.Deleted{{Object: secret("b"), At: at}} })
+		az.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") != "" && r.Method == http.MethodDelete {
+				v.Deleted = append(v.Deleted, &fakeazure.Deleted{Object: secret("b"), At: at.Add(time.Minute)})
+			}
+			return false
+		}
+		from = time.Now()
+		if err := purge(t, client, Secret, "b"); err != nil || time.Since(from) > time.Second || len(v.Deleted) != 1 {
+			t.Errorf("got %v after %v, and %d are left", err, time.Since(from), len(v.Deleted))
+		}
+	})
+}
+
+// bin returns a vault that keeps a deleted secret, a deleted key and a deleted
+// certificate. The key and the secret of that are deleted with it.
+func bin() *fakeazure.Vault {
+	v := vault("myvault")
+	v.Deleted = []*fakeazure.Deleted{{Object: secret("old-secret"), At: t0}}
+	v.DeletedKeys = []*fakeazure.Deleted{{Object: secret("old-key", &fakeazure.Version{Key: fakeazure.NewKey()}), At: t0}}
+	v.AddCertificate("old-cert", "old.example", t0, t0.Add(time.Hour))
+	v.DeleteCertificate("old-cert", t0)
+	return v
+}
+
+// Azure keeps deleted keys and certificates as it keeps deleted secrets. The key
+// and the secret of a deleted certificate are among the deleted keys and
+// secrets, but only come back with it. So Strongroom leaves them out, and does
+// not take them for something that it could bring back or purge.
+func TestDeletedKeysAndCertificates(t *testing.T) {
+	v := bin()
+	az := fakeazure.New(v)
+	client, _ := connect(az)
+	if len(v.Deleted) != 2 || len(v.DeletedKeys) != 2 || len(v.DeletedCertificates) != 1 {
+		t.Fatalf("Azure keeps %d secrets, %d keys and %d certificates", len(v.Deleted), len(v.DeletedKeys), len(v.DeletedCertificates))
+	}
+	for _, protected := range []bool{false, true} {
+		az.Change(func() { v.Protected = protected })
+		for kind, want := range map[Kind]string{Secret: "old-secret", Key: "old-key", Certificate: "old-cert"} {
+			got, err := client.DeletedItems(t.Context(), "myvault", kind)
+			if err != nil || len(got) != 1 || got[0].Name != want || !got[0].Deleted.Equal(t0) || got[0].Until == nil || got[0].Protected != protected {
+				t.Errorf("%s: got %+v, %v", kind, got, err)
+			}
+		}
+	}
+	az.Change(func() { v.Protected = false })
+	for _, kind := range []Kind{Secret, Key} {
+		_, look := client.Purgeable(t.Context(), "myvault", kind, "old-cert")
+		for _, err := range []error{look, client.Purge(t.Context(), "myvault", kind, "old-cert", DeletedItem{Name: "old-cert", Deleted: t0})} {
+			if p := Explain(err); p == nil || p.Reason != NotFound {
+				t.Errorf("the certificate's %s: got %+v", kind, p)
+			}
+		}
+	}
+	if _, err := client.DeletedItems(t.Context(), "myvault", "vault"); err == nil {
+		t.Error("listed a kind that there is not")
+	}
+	if c := changes(az); len(c) != 0 {
+		t.Errorf("sent %v", c)
+	}
+}
+
+// A key comes back as a secret does. A certificate brings its key and its
+// secret with it.
+func TestRecoverKeysAndCertificates(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		v := old(bin())
+		az := fakeazure.New(v)
+		az.Settling = 10 * time.Second
+		// Whoever may bring a key or a certificate back may not always read secrets.
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if !strings.HasPrefix(r.URL.Path, "/secrets/") {
+				return false
+			}
+			w.WriteHeader(http.StatusForbidden)
+			return true
+		}
+		client, _ := connect(az)
+		for _, tt := range []struct {
+			kind Kind
+			name string
+		}{{Key, "old-key"}, {Certificate, "old-cert"}} {
+			if _, err := client.Deleted(t.Context(), "myvault", tt.kind, tt.name); err != nil {
+				t.Fatal(err)
+			}
+			// Azure says yes before it is done. Strongroom waits until the thing
+			// itself is there, and for nothing of another kind.
+			from := time.Now()
+			if err := client.Recover(t.Context(), "myvault", tt.kind, tt.name); err != nil || time.Since(from) < 10*time.Second || time.Since(from) > 12*time.Second {
+				t.Errorf("%s: got %v after %v", tt.kind, err, time.Since(from))
+			}
+		}
+		az.Change(func() { az.Intercept = nil })
+		if c := changes(az); !slices.Equal(c, []string{"POST myvault /deletedkeys/old-key/recover", "POST myvault /deletedcertificates/old-cert/recover"}) {
+			t.Errorf("sent %v", c)
+		}
+		for kind, want := range map[Kind][]string{Secret: {"old-cert"}, Key: {"old-cert", "old-key"}, Certificate: {"old-cert"}} {
+			got := names(all(t, client, "myvault", kind))
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Errorf("%ss: the vault has %v, want %v", kind, got, want)
+			}
+		}
+		for kind, want := range map[Kind]int{Secret: 1, Key: 0, Certificate: 0} {
+			if gone, err := client.DeletedItems(t.Context(), "myvault", kind); err != nil || len(gone) != want {
+				t.Errorf("%ss: still deleted are %+v, %v", kind, gone, err)
+			}
+		}
+		// Azure does not bring back what it does not keep, nor a part of a certificate.
+		for _, kind := range []Kind{Key, Certificate} {
+			if p := Explain(client.Recover(t.Context(), "myvault", kind, "nothing")); p == nil || p.Reason != NotFound {
+				t.Errorf("a %s that is not deleted: got %+v", kind, p)
+			}
+		}
+		az.Change(func() { v.DeleteCertificate("old-cert", time.Now().Add(-time.Hour)) })
+		for _, kind := range []Kind{Secret, Key} {
+			if p := Explain(client.Recover(t.Context(), "myvault", kind, "old-cert")); p == nil || p.Reason != Other || len(v.DeletedCertificates) != 1 {
+				t.Errorf("the certificate's %s: got %+v", kind, p)
+			}
+		}
+	})
+}
+
+// A purged key or certificate is gone for good, and a certificate takes its key
+// and its secret along. The same rules hold as for a secret.
+func TestPurgeKeysAndCertificates(t *testing.T) {
+	v := bin()
+	az := fakeazure.New(v)
+	client, _ := connect(az)
+	if err := purge(t, client, Key, "old-key"); err != nil {
+		t.Fatal(err)
+	}
+	if err := purge(t, client, Certificate, "old-cert"); err != nil {
+		t.Fatal(err)
+	}
+	if c := changes(az); !slices.Equal(c, []string{"DELETE myvault /deletedkeys/old-key", "DELETE myvault /deletedcertificates/old-cert"}) {
+		t.Errorf("sent %v", c)
+	}
+	if len(v.Deleted) != 1 || len(v.DeletedKeys) != 0 || len(v.DeletedCertificates) != 0 {
+		t.Errorf("Azure keeps %d secrets, %d keys and %d certificates", len(v.Deleted), len(v.DeletedKeys), len(v.DeletedCertificates))
+	}
+
+	for kind, name := range map[Kind]string{Key: "old-key", Certificate: "old-cert"} {
+		v := bin()
+		az := fakeazure.New(v)
+		client, _ := connect(az)
+		seen, err := client.Purgeable(t.Context(), "myvault", kind, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Not the one that the user saw, and not where the vault keeps it.
+		if err := client.Purge(t.Context(), "myvault", kind, name, DeletedItem{Name: name, Deleted: t0.Add(time.Hour)}); err == nil || !strings.Contains(err.Error(), "changed") {
+			t.Errorf("%s, deleted once more: got %v", kind, err)
+		}
+		az.Change(func() { v.Protected = true })
+		if err := client.Purge(t.Context(), "myvault", kind, name, seen); err == nil || !strings.Contains(err.Error(), "purge protection") {
+			t.Errorf("%s, protected: got %v", kind, err)
+		}
+		if c := changes(az); len(c) != 0 {
+			t.Errorf("%s: sent %v", kind, c)
+		}
+		// Purging is a right of its own for each kind.
+		az.Change(func() { v.Protected, v.NoPurge, v.RBAC = false, true, new(true) })
+		if p := Explain(client.Purge(t.Context(), "myvault", kind, name, seen)); p == nil || p.Reason != NoRole || !strings.Contains(p.Message, string(kind)+"s/purge/action") {
+			t.Errorf("%s, without the right: got %+v", kind, p)
+		}
+		if len(v.DeletedKeys) != 2 || len(v.DeletedCertificates) != 1 {
+			t.Errorf("%s: Azure keeps %d keys and %d certificates", kind, len(v.DeletedKeys), len(v.DeletedCertificates))
+		}
+	}
+}
+
+// An old vault without soft delete keeps nothing that is deleted, so it has no
+// list of that. That is not a fault, and the user can do nothing about it here.
+func TestAVaultThatKeepsNothing(t *testing.T) {
+	v := vault("myvault")
+	v.Forgets = true
+	client, _ := connect(fakeazure.New(v))
+	for _, kind := range []Kind{Secret, Key, Certificate} {
+		gone, err := client.DeletedItems(t.Context(), "myvault", kind)
+		if p := Explain(err); gone != nil || p == nil || p.Reason != NotKept {
+			t.Errorf("%s: got %+v, %+v", kind, gone, p)
+		}
+	}
 }

@@ -89,9 +89,14 @@ type Vault struct {
 	Keys           []*Object
 	Certificates   []*Object
 	Deleted        []*Deleted // secrets that could be brought back
-	Forgets        bool       // what is deleted is gone for good, as in old vaults
-	Keeps          int        // for how many days what is deleted can come back, if not for 90
-	Protected      bool       // nobody can purge what is deleted, as with purge protection
+	DeletedKeys    []*Deleted // and keys
+	// DeletedCertificates could be brought back as well. The key and the secret
+	// of each are among the deleted keys and secrets, and come and go with it.
+	DeletedCertificates []*Deleted
+	Forgets             bool // what is deleted is gone for good, as in old vaults
+	Keeps               int  // for how many days what is deleted can come back, if not for 90
+	Protected           bool // nobody can purge what is deleted, as with purge protection
+	NoPurge             bool // the user may not purge, whatever else they may do
 
 	changed time.Time // when its roles or its firewall changed
 }
@@ -139,11 +144,12 @@ func New(vaults ...*Vault) *Azure {
 	a.data.HandleFunc("PUT /secrets/{name}", a.setSecret)
 	a.data.HandleFunc("PATCH /secrets/{name}/{version}", a.updateSecret)
 	a.data.HandleFunc("DELETE /secrets/{name}", a.deleteSecret)
-	a.data.HandleFunc("GET /deletedsecrets", a.listDeleted)
-	a.data.HandleFunc("GET /deletedsecrets/{name}", a.getDeleted)
-	a.data.HandleFunc("POST /deletedsecrets/{name}/recover", a.recoverSecret)
 	for _, kind := range []string{"secrets", "keys", "certificates"} {
 		a.data.HandleFunc("GET /"+kind, a.list(kind))
+		a.data.HandleFunc("GET /deleted"+kind, a.listDeleted(kind))
+		a.data.HandleFunc("GET /deleted"+kind+"/{name}", a.getDeleted(kind))
+		a.data.HandleFunc("POST /deleted"+kind+"/{name}/recover", a.recoverDeleted(kind))
+		a.data.HandleFunc("DELETE /deleted"+kind+"/{name}", a.purgeDeleted(kind))
 		a.data.HandleFunc("GET /"+kind+"/{name}/versions", a.versions(kind))
 		a.data.HandleFunc("GET /"+kind+"/{name}/{version}", a.get(kind))
 		a.data.HandleFunc("GET /"+kind+"/{name}/{$}", a.get(kind))
@@ -235,6 +241,16 @@ func (a *Azure) authorize(w http.ResponseWriter, r *http.Request, v *Vault) {
 	}
 	if refuse == "" && v.ReadOnly && r.Method != http.MethodGet {
 		fail(w, http.StatusForbidden, "Forbidden", "Caller is not authorized to perform action on resource.\r\nCaller: "+caller+"\r\nAction: 'Microsoft.KeyVault/vaults/secrets/setSecret/action'\r\nVault: "+at+"\r\n", NoRole)
+		return
+	}
+	// Purging is a right of its own, by a role or by an access policy.
+	if purges := r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/deleted"); refuse == "" && v.NoPurge && purges {
+		what := strings.TrimPrefix(kind, "deleted")
+		if v.RBAC != nil && *v.RBAC {
+			fail(w, http.StatusForbidden, "Forbidden", "Caller is not authorized to perform action on resource.\r\nCaller: "+caller+"\r\nAction: 'Microsoft.KeyVault/vaults/"+what+"/purge/action'\r\nVault: "+at+"\r\n", NoRole)
+		} else {
+			fail(w, http.StatusForbidden, "Forbidden", "The user, group or application '"+caller+"' does not have "+what+" purge permission on key vault '"+at+"'. For help resolving this issue, please see https://go.microsoft.com/fwlink/?linkid=2125287", NoPolicy)
+		}
 		return
 	}
 	switch refuse {
@@ -387,7 +403,7 @@ func (a *Azure) get(kind string) http.HandlerFunc {
 				}
 			}
 		}
-		singular := map[string]string{"secrets": "Secret", "keys": "Key", "certificates": "Certificate"}[kind]
+		singular := one(kind)
 		if ver == nil {
 			fail(w, http.StatusNotFound, singular+"NotFound", fmt.Sprintf("A %s with (name/id) %s was not found in this key vault. If you recently deleted this %[1]s you may be able to recover it using the correct recovery command. For help resolving this issue, please see https://go.microsoft.com/fwlink/?linkid=2125182", strings.ToLower(singular), r.PathValue("name")), "")
 			return
@@ -436,11 +452,14 @@ func describe(v *Vault, kind string, o *Object, ver *Version, withVersion bool) 
 	if withVersion {
 		id += "/" + ver.ID
 	}
-	attributes := map[string]any{"enabled": !ver.Disabled, "recoveryLevel": "Recoverable+Purgeable", "recoverableDays": days}
+	attributes := map[string]any{"enabled": !ver.Disabled, "recoveryLevel": "Recoverable", "recoverableDays": days}
+	if v.Keeps > 0 {
+		attributes["recoveryLevel"], attributes["recoverableDays"] = "CustomizedRecoverable", v.Keeps
+	}
 	if v.Forgets {
 		attributes["recoveryLevel"], attributes["recoverableDays"] = "Purgeable", 0
-	} else if v.Keeps > 0 {
-		attributes["recoveryLevel"], attributes["recoverableDays"] = "CustomizedRecoverable+Purgeable", v.Keeps
+	} else if !v.Protected {
+		attributes["recoveryLevel"] = attributes["recoveryLevel"].(string) + "+Purgeable"
 	}
 	for name, t := range map[string]time.Time{"created": ver.Created, "updated": ver.Updated, "exp": ver.Expires, "nbf": ver.NotBefore} {
 		if !t.IsZero() {

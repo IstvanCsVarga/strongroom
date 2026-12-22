@@ -189,10 +189,10 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     setImporting(true);
   };
   // Nothing that the user was looking for before may hide what they have just made.
-  const present = (secret: string) => {
+  const present = (name: string, of = Kind.Secret) => {
     setQuery("");
-    if (kind !== Kind.Secret) setKind(Kind.$zero);
-    select(`${Kind.Secret}/${secret}`);
+    if (kind !== of) setKind(Kind.$zero);
+    select(`${of}/${name}`);
   };
   const save = (secret?: Item) => {
     const { item, edit, older } = writing!;
@@ -242,11 +242,11 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
       return false;
     }
   };
-  const back = (secret?: string) => {
+  const back = (of?: Kind, thing?: string) => {
     refresh();
-    if (!secret) return;
-    present(secret);
-    setNews({ text: `${secret} is back.` });
+    if (!of || !thing) return;
+    present(thing, of);
+    setNews({ text: of === Kind.Certificate ? `${thing} is back, with its key and its secret.` : `${thing} is back.` });
   };
   // What the list shows can be saved or copied, once it is certain that it shows all.
   const own = shown.filter((i) => i.kind === Kind.Secret && !i.managed).map((i) => i.name);
@@ -329,7 +329,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
             </button>
           )}
           {!nothing && (
-            <button className="quiet" aria-label="Deleted secrets" title="Deleted secrets" onClick={() => look(true)}>
+            <button className="quiet" aria-label="Deleted items" title="Deleted items" onClick={() => look(true)}>
               <Icon.Bin />
             </button>
           )}
@@ -383,7 +383,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
           {news && (
             <p className="partly done">
               <span>{news.text}</span>
-              {news.bin && <button onClick={() => look(true)}>Deleted secrets</button>}
+              {news.bin && <button onClick={() => look(true)}>Deleted items</button>}
             </p>
           )}
           {problem ? <p className="partly">{capital(problem.message)}</p> : found && settled && <p className="unseen">{shown.length || "Nothing"} found</p>}

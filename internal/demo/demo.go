@@ -80,7 +80,8 @@ func Azure() *fakeazure.Azure {
 	}
 
 	a := fakeazure.New(
-		vault("payments-prod", production, "rg-payments-prod", payments),
+		// Production keeps what is deleted until its day.
+		vault("payments-prod", production, "rg-payments-prod", func(v *fakeazure.Vault) { payments(v); v.Protected = true }),
 		vault("web-prod", production, "rg-web-prod", web),
 		vault("identity-prod", production, "rg-identity-prod", web),
 		vault("data-platform-prod", production, "rg-data-prod", large),
@@ -183,6 +184,10 @@ func payments(v *fakeazure.Vault) {
 	}
 	certificate(v, "pay-contoso-example", -340, 25)
 	certificate(v, "bank-mutual-tls", -100, 265)
+	// What was replaced, and deleted once nothing used it any more.
+	v.DeletedKeys = append(v.DeletedKeys, &fakeazure.Deleted{Object: key("receipt-signing-2022", 900), At: days(-12)})
+	certificate(v, "pay-contoso-example-2024", -700, -335)
+	v.DeleteCertificate("pay-contoso-example-2024", days(-20))
 }
 
 // drifted is payments as staging has it: apart from the others in every way

@@ -301,7 +301,7 @@ func (c *connection) copies(ctx context.Context, from string, names []string, to
 		taken[strings.ToLower(i.Name)] = true
 	}
 	// Not every vault has these, and Azure would refuse the names anyway.
-	gone, _ := c.azure.DeletedSecrets(ctx, to)
+	gone, _ := c.azure.DeletedItems(ctx, to, azure.Secret)
 	for _, d := range gone {
 		deleted[strings.ToLower(d.Name)] = true
 	}

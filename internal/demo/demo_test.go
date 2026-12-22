@@ -324,3 +324,95 @@ func TestFoldingInTheDemo(t *testing.T) {
 		t.Errorf("%d subscriptions have more than one vault, and %d are folded away: %v", several, len(folded), in)
 	}
 }
+
+// "A deleted secret has the name that I need." Whoever tries the demo can purge
+// one where a vault lets them, and sees why not where it has purge protection,
+// as production has, and where they may not change anything.
+func TestAPurgeInTheDemo(t *testing.T) {
+	settings, err := store.Open(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := demo.Azure()
+	made.Delay = 0
+	var asked []app.Question
+	s := app.New(app.Options{Auth: &demo.Auth{}, HTTP: egress.New(made), Store: settings, Demo: true, Confirm: func(q app.Question) bool {
+		asked = append(asked, q)
+		return true
+	}})
+	if state := s.Start(t.Context()); !state.SignedIn {
+		t.Fatalf("not signed in: %+v", state)
+	}
+	const name = "fraud-api-token-test"
+	for vault, protected := range map[string]bool{"payments-prod": true, "payments-stg": false, "payments-dev": false} {
+		deleted, err := s.DeletedSecrets(t.Context(), vault)
+		if err != nil || len(deleted) != 2 || deleted[0].Protected != protected || deleted[1].Protected != protected {
+			t.Errorf("%s: got %+v, %v", vault, deleted, err)
+		}
+	}
+	if ok, err := s.PurgeSecret(t.Context(), "payments-prod", name); ok || err == nil || !strings.Contains(err.Error(), "purge protection") || len(asked) != 0 {
+		t.Errorf("with purge protection: got %v, %v after %+v", ok, err, asked)
+	}
+	if ok, err := s.PurgeSecret(t.Context(), "payments-stg", name); ok || err == nil || !strings.Contains(err.Error(), "not authorized") || len(asked) != 1 {
+		t.Errorf("without the right: got %v, %v after %+v", ok, err, asked)
+	}
+	if ok, err := s.PurgeSecret(t.Context(), "payments-dev", name); !ok || err != nil || len(asked) != 2 || asked[1].Title != "Purge "+name+"?" {
+		t.Errorf("got %v, %v after %+v", ok, err, asked)
+	}
+	if deleted, err := s.DeletedSecrets(t.Context(), "payments-dev"); err != nil || len(deleted) != 1 || deleted[0].Name == name {
+		t.Errorf("got %+v, %v", deleted, err)
+	}
+	// Its name is free at once.
+	if _, err := s.SaveSecret(t.Context(), "payments-dev", name, "x", nil, azure.Properties{Enabled: true}); err != nil {
+		t.Errorf("its name is not free: %v", err)
+	}
+}
+
+// "What have we deleted there?" Whoever tries the demo finds a deleted secret,
+// a deleted key and a deleted certificate in one vault, can bring each back and
+// purge it, and sees that production keeps all three until their day.
+func TestWhatIsDeletedInTheDemo(t *testing.T) {
+	settings, err := store.Open(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := demo.Azure()
+	made.Delay = 0
+	s := app.New(app.Options{Auth: &demo.Auth{}, HTTP: egress.New(made), Store: settings, Demo: true, Confirm: func(app.Question) bool { return true }})
+	if state := s.Start(t.Context()); !state.SignedIn {
+		t.Fatalf("not signed in: %+v", state)
+	}
+	const key, certificate = "receipt-signing-2022", "pay-contoso-example-2024"
+	for vault, protected := range map[string]bool{"payments-prod": true, "payments-dev": false} {
+		secrets, err1 := s.DeletedSecrets(t.Context(), vault)
+		keys, err2 := s.DeletedKeys(t.Context(), vault)
+		certificates, err3 := s.DeletedCertificates(t.Context(), vault)
+		if err1 != nil || err2 != nil || err3 != nil || len(secrets) != 2 || len(keys) != 1 || len(certificates) != 1 {
+			t.Fatalf("%s: got %+v, %+v and %+v; %v, %v, %v", vault, secrets, keys, certificates, err1, err2, err3)
+		}
+		if keys[0].Name != key || certificates[0].Name != certificate || keys[0].Protected != protected || certificates[0].Protected != protected {
+			t.Errorf("%s: got %+v and %+v", vault, keys, certificates)
+		}
+	}
+	if ok, err := s.PurgeKey(t.Context(), "payments-prod", key); ok || err == nil || !strings.Contains(err.Error(), "purge protection") {
+		t.Errorf("with purge protection: got %v, %v", ok, err)
+	}
+	// The certificate brings its key and its secret back with it.
+	if ok, err := s.RecoverCertificate(t.Context(), "payments-dev", certificate); !ok || err != nil {
+		t.Fatalf("got %v, %v", ok, err)
+	}
+	for _, kind := range []azure.Kind{azure.Certificate, azure.Key, azure.Secret} {
+		page, err := s.Items(t.Context(), "payments-dev", kind, "")
+		if err != nil || !slices.ContainsFunc(page.Items, func(i azure.Item) bool { return i.Name == certificate }) {
+			t.Errorf("its %s is not back: %v", kind, err)
+		}
+	}
+	if ok, err := s.PurgeKey(t.Context(), "payments-dev", key); !ok || err != nil {
+		t.Errorf("got %v, %v", ok, err)
+	}
+	keys, err1 := s.DeletedKeys(t.Context(), "payments-dev")
+	certificates, err2 := s.DeletedCertificates(t.Context(), "payments-dev")
+	if err1 != nil || err2 != nil || len(keys) != 0 || len(certificates) != 0 {
+		t.Errorf("got %+v and %+v; %v, %v", keys, certificates, err1, err2)
+	}
+}

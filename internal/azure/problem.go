@@ -34,6 +34,7 @@ const (
 	Deleted     Reason = "deleted"     // the name belongs to something that can be brought back
 	NotAllowed  Reason = "not-allowed" // the user may not change who can use the vault
 	Disabled    Reason = "disabled"
+	NotKept     Reason = "not-kept" // the vault keeps nothing that is deleted
 	Throttled   Reason = "throttled"
 	SignIn      Reason = "sign-in"    // Azure wants to hear from the user
 	NoCLI       Reason = "no-cli"     // the Azure CLI is not installed
@@ -154,6 +155,8 @@ func explainResponse(refused *azcore.ResponseError) *Problem {
 		p.Reason = NotAllowed
 	case inner == "ObjectIsDeletedButRecoverable":
 		p.Reason = Deleted
+	case inner == "SoftDeleteNotEnabledForVault":
+		p.Reason = NotKept
 	case strings.HasSuffix(inner, "Disabled"):
 		p.Reason = Disabled
 	case strings.HasPrefix(p.Message, "AKV10032"):

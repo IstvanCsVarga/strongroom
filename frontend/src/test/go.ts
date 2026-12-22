@@ -128,13 +128,26 @@ const company: Service = {
     return true;
   },
   DeletedSecrets: async () => [
-    { name: "old-login", deleted: days(-3), until: days(87) },
-    { name: "older-login", deleted: days(-80), until: null },
+    { name: "old-login", deleted: days(-3), until: days(87), protected: false },
+    { name: "older-login", deleted: days(-80), until: null, protected: false },
   ],
   RecoverSecret: async (vault, name) => {
     contents[vault] = [...contents[vault], item(Kind.Secret, name)];
     return true;
   },
+  PurgeSecret: async () => true,
+  DeletedKeys: async () => [],
+  DeletedCertificates: async () => [],
+  RecoverKey: async (vault, name) => {
+    contents[vault] = [...contents[vault], item(Kind.Key, name)];
+    return true;
+  },
+  RecoverCertificate: async (vault, name) => {
+    contents[vault] = [...contents[vault], item(Kind.Certificate, name)];
+    return true;
+  },
+  PurgeKey: async () => true,
+  PurgeCertificate: async () => true,
   ImportSecrets: async (vault) => {
     const created = ["smtp-login", "smtp-password"];
     contents[vault] = [...contents[vault], ...created.map((name) => item(Kind.Secret, name))];

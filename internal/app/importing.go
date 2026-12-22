@@ -80,7 +80,7 @@ func (s *Service) ImportSecrets(ctx context.Context, vault string) (*Imported, e
 		}
 	}
 	// Not every vault has these, and Azure would refuse the names anyway.
-	gone, _ := c.azure.DeletedSecrets(ctx, vault)
+	gone, _ := c.azure.DeletedItems(ctx, vault, azure.Secret)
 	for _, d := range gone {
 		deleted[strings.ToLower(d.Name)] = true
 	}

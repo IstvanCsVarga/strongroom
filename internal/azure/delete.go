@@ -7,6 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
+	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azcertificates"
+	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets"
 )
 
@@ -93,60 +96,110 @@ func settle(ctx context.Context, finished func() bool) {
 	}
 }
 
-// DeletedSecret can still be brought back.
-type DeletedSecret struct {
+// DeletedItem is a secret, key or certificate that can still be brought back.
+type DeletedItem struct {
 	Name    string     `json:"name"`
 	Deleted time.Time  `json:"deleted"`
 	Until   *time.Time `json:"until"` // when it will be gone for good
+	// Protected says that the vault has purge protection: nobody can remove the
+	// item for good before Until.
+	Protected bool `json:"protected"`
 }
 
-// DeletedSecrets lists the secrets that can be brought back, the last one that
-// was deleted first. What belonged to a certificate only comes back with that.
-func (c *Client) DeletedSecrets(ctx context.Context, vault string) ([]DeletedSecret, error) {
-	v, err := c.open(vault)
-	if err != nil {
-		return nil, err
+// protected tells whether Azure says that nobody can purge what is deleted.
+// Only a level with "Purgeable" in it lets somebody do that. Without a level,
+// nobody knows.
+func protected(level *string) bool {
+	return level != nil && !strings.Contains(*level, "Purgeable")
+}
+
+// deletedItem has no name for what belonged to a certificate, which only comes
+// back with that.
+func deletedItem(id *string, managed *bool, deleted, until *time.Time, level *string) DeletedItem {
+	if value(managed) {
+		return DeletedItem{}
 	}
-	deleted := []DeletedSecret{}
-	ctx = context.WithValue(ctx, pathKey{}, "/deletedsecrets")
-	for pages := v.secrets.NewListDeletedSecretPropertiesPager(nil); pages.More(); {
+	return DeletedItem{newItem("", id, nil).Name, value(deleted), until, protected(level)}
+}
+
+func deletedSecret(p *azsecrets.DeletedSecretProperties) DeletedItem {
+	return deletedItem((*string)(p.ID), p.Managed, p.DeletedDate, p.ScheduledPurgeDate, value(p.Attributes).RecoveryLevel)
+}
+
+func deletedKey(p *azkeys.DeletedKeyProperties) DeletedItem {
+	return deletedItem((*string)(p.KID), p.Managed, p.DeletedDate, p.ScheduledPurgeDate, value(p.Attributes).RecoveryLevel)
+}
+
+func deletedCertificate(p *azcertificates.DeletedCertificateProperties) DeletedItem {
+	return deletedItem((*string)(p.ID), nil, p.DeletedDate, p.ScheduledPurgeDate, value(p.Attributes).RecoveryLevel)
+}
+
+// deleted reads every page of what is deleted.
+func deleted[P, T any](ctx context.Context, path string, pages *runtime.Pager[P], items func(P) []*T, item func(*T) DeletedItem) ([]DeletedItem, error) {
+	all := []DeletedItem{}
+	ctx = context.WithValue(ctx, pathKey{}, path)
+	for pages.More() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
 			return nil, err
 		}
-		for _, s := range page.Value {
-			if s == nil || value(s.Managed) {
+		for _, t := range items(page) {
+			if t == nil {
 				continue
 			}
-			if i := newItem(Secret, (*string)(s.ID), nil); i.Name != "" {
-				deleted = append(deleted, DeletedSecret{i.Name, value(s.DeletedDate), s.ScheduledPurgeDate})
+			if d := item(t); d.Name != "" {
+				all = append(all, d)
 			}
 		}
 	}
-	slices.SortStableFunc(deleted, func(a, b DeletedSecret) int { return b.Deleted.Compare(a.Deleted) })
-	return deleted, nil
+	slices.SortStableFunc(all, func(a, b DeletedItem) int { return b.Deleted.Compare(a.Deleted) })
+	return all, nil
 }
 
-// Deleted returns a secret that can be brought back, or an error if DeletedSecrets
-// does not have it.
-func (c *Client) Deleted(ctx context.Context, vault, name string) (DeletedSecret, error) {
-	if err := CheckItem(name, ""); err != nil {
-		return DeletedSecret{}, err
-	}
-	deleted, err := c.DeletedSecrets(ctx, vault)
+// DeletedItems lists what is deleted of one kind and can be brought back, the
+// last one that was deleted first.
+func (c *Client) DeletedItems(ctx context.Context, vault string, kind Kind) ([]DeletedItem, error) {
+	v, err := c.open(vault)
 	if err != nil {
-		return DeletedSecret{}, err
+		return nil, err
+	}
+	path := "/deleted" + string(kind) + "s"
+	switch kind {
+	case Secret:
+		return deleted(ctx, path, v.secrets.NewListDeletedSecretPropertiesPager(nil), func(p azsecrets.ListDeletedSecretPropertiesResponse) []*azsecrets.DeletedSecretProperties {
+			return p.Value
+		}, deletedSecret)
+	case Key:
+		return deleted(ctx, path, v.keys.NewListDeletedKeyPropertiesPager(nil), func(p azkeys.ListDeletedKeyPropertiesResponse) []*azkeys.DeletedKeyProperties { return p.Value }, deletedKey)
+	case Certificate:
+		return deleted(ctx, path, v.certificates.NewListDeletedCertificatePropertiesPager(nil), func(p azcertificates.ListDeletedCertificatePropertiesResponse) []*azcertificates.DeletedCertificateProperties {
+			return p.Value
+		}, deletedCertificate)
+	}
+	return nil, fmt.Errorf("unknown kind %q", kind)
+}
+
+// Deleted returns something that can be brought back, or an error if
+// DeletedItems does not have it.
+func (c *Client) Deleted(ctx context.Context, vault string, kind Kind, name string) (DeletedItem, error) {
+	if err := CheckItem(name, ""); err != nil {
+		return DeletedItem{}, err
+	}
+	deleted, err := c.DeletedItems(ctx, vault, kind)
+	if err != nil {
+		return DeletedItem{}, err
 	}
 	for _, d := range deleted {
 		if strings.EqualFold(d.Name, name) {
 			return d, nil
 		}
 	}
-	return DeletedSecret{}, &finding{NotFound, name + " is not among the deleted secrets of " + vault + " that can be brought back"}
+	return DeletedItem{}, &finding{NotFound, name + " is not among the deleted " + string(kind) + "s of " + vault + " that can be brought back"}
 }
 
-// RecoverSecret brings a deleted secret back with all its versions.
-func (c *Client) RecoverSecret(ctx context.Context, vault, name string) error {
+// Recover brings something that is deleted back with all its versions. A
+// certificate brings its key and its secret with it.
+func (c *Client) Recover(ctx context.Context, vault string, kind Kind, name string) error {
 	v, err := c.open(vault)
 	if err != nil {
 		return err
@@ -155,16 +208,94 @@ func (c *Client) RecoverSecret(ctx context.Context, vault, name string) error {
 		return err
 	}
 	change := once(ctx)
-	back, err := v.secrets.RecoverDeletedSecret(change, name, nil)
+	var id string
+	switch kind {
+	case Secret:
+		back, e := v.secrets.RecoverDeletedSecret(change, name, nil)
+		id, err = string(value(back.ID)), e
+	case Key:
+		back, e := v.keys.RecoverDeletedKey(change, name, nil)
+		id, err = string(value(value(back.Key).KID)), e
+	case Certificate:
+		back, e := v.certificates.RecoverDeletedCertificate(change, name, nil)
+		id, err = string(value(back.ID)), e
+	default:
+		return fmt.Errorf("unknown kind %q", kind)
+	}
 	if err != nil {
 		return unsure(change, err)
 	}
-	if err := named(string(value(back.ID))); err != nil {
+	if err := named(id); err != nil {
 		return err
 	}
 	settle(ctx, func() bool {
-		versions, err := c.Versions(ctx, vault, Secret, name)
+		versions, err := c.Versions(ctx, vault, kind, name)
 		return err == nil && len(versions) > 0
 	})
+	return nil
+}
+
+// Purgeable returns something deleted that somebody can remove for good. It
+// has an error if DeletedItems does not have it, if the vault keeps what is
+// deleted until its day, or if Azure does not say when it was deleted: only
+// that time tells it from another one of that name.
+func (c *Client) Purgeable(ctx context.Context, vault string, kind Kind, name string) (DeletedItem, error) {
+	d, err := c.Deleted(ctx, vault, kind, name)
+	switch {
+	case err != nil:
+	case d.Protected:
+		err = fmt.Errorf("%s has purge protection, so nobody can purge what is deleted there. Azure removes %s for good when its time is up", vault, name)
+	case d.Deleted.IsZero():
+		err = fmt.Errorf("Azure does not say when %s was deleted, so it cannot be told from another of that name, and it was not purged", name)
+	}
+	return d, err
+}
+
+// Purge removes something deleted for good, with all its versions, if it is
+// still the one that the user has seen: Strongroom cannot bring it back. A
+// certificate takes its key and its secret along.
+func (c *Client) Purge(ctx context.Context, vault string, kind Kind, name string, seen DeletedItem) error {
+	if now, err := c.Purgeable(ctx, vault, kind, name); err != nil {
+		return err
+	} else if !now.Deleted.Equal(seen.Deleted) {
+		return fmt.Errorf("%s has changed meanwhile, so it was not purged. Look at it once more", name)
+	}
+	v, err := c.open(vault)
+	if err != nil {
+		return err
+	}
+	change := once(ctx)
+	switch kind {
+	case Secret:
+		_, err = v.secrets.PurgeDeletedSecret(change, name, nil)
+	case Key:
+		_, err = v.keys.PurgeDeletedKey(change, name, nil)
+	case Certificate:
+		_, err = v.certificates.PurgeDeletedCertificate(change, name, nil)
+	}
+	if err != nil {
+		return unsure(change, err)
+	}
+	// Azure's yes to this has no words, so it cannot say what it is about, and
+	// anything could pass for it. Only the list that the user has read tells
+	// whether the item is gone, and a look that fails says nothing about it.
+	listed, there := false, true
+	settle(ctx, func() bool {
+		now, err := c.DeletedItems(ctx, vault, kind)
+		if err != nil {
+			return false
+		}
+		listed = true
+		there = slices.ContainsFunc(now, func(d DeletedItem) bool {
+			return strings.EqualFold(d.Name, name) && d.Deleted.Equal(seen.Deleted)
+		})
+		return !there
+	})
+	switch {
+	case !listed:
+		return &finding{Unsure, "Azure said yes to the purge, but did not say whether " + name + " is gone. Look at the deleted items once more"}
+	case there:
+		return &finding{Unsure, "Azure said yes, but " + name + " is still among the deleted " + string(kind) + "s of " + vault}
+	}
 	return nil
 }

@@ -11,11 +11,16 @@ type Help = { title: string; text: string; action?: Action };
 export const roleFor = (kind: Kind) => (kind === Kind.Key || kind === Kind.Certificate ? "Key Vault Reader" : "Key Vault Secrets User, or Key Vault Reader if you only need the names");
 
 /** Change is what was to happen to a secret. */
-type Change = "save" | "import" | "copy" | "delete" | "recover" | "restore";
+type Change = "save" | "import" | "copy" | "delete" | "recover" | "purge" | "restore";
 
-/** help says what a problem means, also for a change, and what the user can do about it. */
-export function help(p: Problem, vault: string, app: App, change?: Change, role = roleFor(Kind.Secret)): Help {
+/** officer is the role that it takes to change, bring back and purge things of a kind. */
+const officer = (kind: Kind) => (kind === Kind.Key ? "Key Vault Crypto Officer" : kind === Kind.Certificate ? "Key Vault Certificates Officer" : "Key Vault Secrets Officer");
+export const plural = (kind: Kind) => (kind === Kind.Key ? "keys" : kind === Kind.Certificate ? "certificates" : "secrets");
+
+/** help says what a problem means, also for a change to something of a kind, and what the user can do about it. */
+export function help(p: Problem, vault: string, app: App, change?: Change, role = roleFor(Kind.Secret), kind = Kind.Secret): Help {
   const signIn = (label: string) => ({ label, run: () => app.signIn(p.signIn) });
+  const what = kind === Kind.Key || kind === Kind.Certificate ? kind : "secret";
   switch (p.reason) {
     case Reason.NoRole:
       if (change === "copy")
@@ -25,8 +30,8 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
         };
       if (change)
         return {
-          title: "You may not change secrets here",
-          text: "The vault uses Azure roles, and none of yours allows this. Ask someone who manages it for the role Key Vault Secrets Officer.",
+          title: change === "purge" ? "You may not purge here" : `You may not change ${plural(kind)} here`,
+          text: `The vault uses Azure roles, and none of yours allows this. Ask someone who manages it for the role ${officer(kind)}.`,
         };
       return {
         title: "You don't have access to this",
@@ -40,8 +45,8 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
         };
       if (change)
         return {
-          title: "You may not change secrets here",
-          text: `The vault uses access policies, and they do not allow you this. Ask someone who manages it for the ${{ save: "permission Set", import: "permission Set", delete: "permission Delete", recover: "permission Recover", restore: "permissions Get and Set" }[change]}.`,
+          title: change === "purge" ? "You may not purge here" : `You may not change ${plural(kind)} here`,
+          text: `The vault uses access policies, and they do not allow you this. Ask someone who manages it for the ${{ save: "permission Set", import: "permission Set", delete: "permission Delete", recover: "permission Recover", purge: "permission Purge", restore: "permissions Get and Set" }[change]}${what === "secret" ? "" : ` for ${plural(kind)}`}.`,
         };
       return {
         title: "You don't have access to this",
@@ -79,7 +84,8 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
                 import: "The secret may have been created. To make sure and to go on, import the file once more: what is there by then stays as it is.",
                 copy: `The secret may have been created in ${vault || "the other vault"}. To make sure and to go on, copy once more: what is there by then stays as it is.`,
                 delete: "The secret may be gone. If it is still in the list in a minute, try again.",
-                recover: "The secret may be back. Close this to see what the vault has now, or try again.",
+                recover: `The ${what} may be back. Close this to see what the vault has now, or try again.`,
+                purge: `The ${what} may be purged. If it is still in the list in a minute, try again.`,
                 restore: "A copy of this version may be the current one by now. Look at the versions before you try again.",
               }[change]
             : "Azure may have made the change, or a part of it. You can safely try again."),
@@ -99,7 +105,12 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
     case Reason.NotFound:
       return {
         title: "It is not there any more",
-        text: change === "recover" ? "Somebody may have brought it back. Close this to see what the vault has now." : "Somebody may have deleted it. Refresh the vault to see what is left.",
+        text:
+          change === "recover"
+            ? "Somebody may have brought it back. Close this to see what the vault has now."
+            : change === "purge"
+              ? "Somebody may have purged it or brought it back. The list shows what Azure still keeps."
+              : "Somebody may have deleted it. Refresh the vault to see what is left.",
       };
     case Reason.Exists:
       return {
@@ -107,9 +118,10 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
         text: "Choose another name. To change the one that is there, open it and add a version.",
       };
     case Reason.Deleted:
+      // Azure does not say of what kind: a deleted certificate keeps the name of its secret, too.
       return {
-        title: "A deleted secret has this name",
-        text: "Azure keeps the name for as long as that one can come back. Choose another name, or cancel and bring it back under Deleted secrets.",
+        title: "Something deleted has this name",
+        text: "Azure keeps the name for as long as that one can come back. Choose another name, or cancel and bring it back under Deleted items.",
       };
     case Reason.NotAllowed:
       return {
@@ -143,6 +155,8 @@ type TroubleProps = {
   change?: Change;
   /** role is the one that it takes, if not the one for secrets. */
   role?: string;
+  /** kind is what a change was about, if not a secret. */
+  kind?: Kind;
   /** fix is something that Strongroom can do about it here. */
   fix?: Action;
   retry?: () => void;
@@ -150,8 +164,8 @@ type TroubleProps = {
   says?: Pick<Help, "title" | "text">;
 };
 
-export function Trouble({ problem, vault = "", change, role, fix, retry, says }: TroubleProps) {
-  const { title, text, action = fix } = { ...help(problem, vault, useContext(AppContext), change, role), ...says };
+export function Trouble({ problem, vault = "", change, role, kind, fix, retry, says }: TroubleProps) {
+  const { title, text, action = fix } = { ...help(problem, vault, useContext(AppContext), change, role, kind), ...says };
   return (
     <div className="trouble" role="alert">
       <Icon.Warning />

@@ -20,6 +20,7 @@
 - **Copy secrets to another vault.** One secret, or all that the list shows, goes there with its current value, content type, tags and dates, and no value passes through a file. What the other vault has already stays as it is. Under another name, a copy can stay in its vault.
 - **Compare two vaults.** Strongroom puts their secrets side by side, and marks what only one of them has and where expiry, state, content type or tags differ. When you ask for it, it reads the values and tells you which are the same and which are not, without showing one. What is missing can be copied over.
 - **Delete secrets, and bring them back.** Strongroom only deletes what Azure still keeps for a while.
+- **See everything that is deleted in a vault.** One list has its deleted secrets, keys and certificates, with the day on which Azure removes each for good. Bring one back, or purge it if it holds a name that you need: Strongroom cannot undo that, and a vault with purge protection does not allow it.
 - **Learn why a vault refuses you.** If you manage it, you can give yourself access, or let your address through its firewall, right there.
 
 Your company does not have to register an app for it, though [it can](docs/TROUBLESHOOTING.md#signing-in), and you do not need the Azure CLI.
@@ -91,7 +92,9 @@ What you can do in a vault depends on your roles there:
 |---|---|
 | see a vault in the list | any role that can read it in the Azure portal, such as Reader |
 | read secrets | Key Vault Secrets User |
-| create, change, delete and bring back secrets | Key Vault Secrets Officer |
+| create, change, delete, bring back and purge secrets | Key Vault Secrets Officer |
+| bring back and purge deleted keys | Key Vault Crypto Officer |
+| bring back and purge deleted certificates | Key Vault Certificates Officer |
 | see keys and certificates | Key Vault Reader |
 | save a certificate with its private key | Key Vault Certificate User |
 
