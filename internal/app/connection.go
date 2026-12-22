@@ -170,7 +170,7 @@ func (c *connection) await(ctx context.Context, l *listing) ([]azure.Vault, erro
 func (c *connection) readVaults(l *listing) {
 	for l != nil {
 		if c.ctx.Err() == nil { // Azure is asked for nothing for a session that is over
-			l.vaults, l.err = c.azure.Vaults(c.ctx)
+			l.vaults, l.err = c.ask()
 		}
 		c.mu.Lock()
 		if c.ctx.Err() != nil {
@@ -187,6 +187,22 @@ func (c *connection) readVaults(l *listing) {
 		c.listing, c.wanted = l, nil
 		c.mu.Unlock()
 	}
+}
+
+// errFailed is what a call hears that has waited for a read which a panic
+// has ended. What the panic says can be anything, so it is not passed on.
+var errFailed = errors.New("Strongroom failed while it read Azure's list of your vaults")
+
+// ask asks Azure for its list of vaults. No call of the window runs this, so
+// nothing else would catch a panic in it, and Strongroom would end. Here it
+// ends the read, as it would end the call.
+func (c *connection) ask() (vaults []azure.Vault, err error) {
+	defer func() {
+		if recover() != nil {
+			vaults, err = nil, errFailed
+		}
+	}()
+	return c.azure.Vaults(c.ctx)
 }
 
 // lists tells whether Azure has listed the vault, now or before. A list that

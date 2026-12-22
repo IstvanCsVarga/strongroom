@@ -738,6 +738,40 @@ func TestAChangeToAVaultThatWasOpenedBefore(t *testing.T) {
 	}
 }
 
+// failing is an Azure whose first list of vaults makes what reads it panic.
+type failing struct {
+	http.RoundTripper
+	lists *atomic.Int32
+}
+
+func (f failing) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.Contains(r.URL.Path, "ResourceGraph") && f.lists.Add(1) == 1 {
+		panic("the list has made Strongroom fail")
+	}
+	return f.RoundTripper.RoundTrip(r)
+}
+
+// The session reads Azure's list of vaults, and not the call of the window
+// that asked for it. So a panic in that read is not one in the call, which
+// would end the call and nothing else. It ends the read all the same, and
+// not Strongroom: whoever waited for the list hears that the read failed,
+// without what the panic says, and the session reads again for the next one.
+func TestAPanicInTheReadOfTheListEndsOnlyThatRead(t *testing.T) {
+	f := start(t, "")
+	f.o.HTTP = egress.New(failing{f.azure, new(atomic.Int32)})
+	if s := f.Start(t.Context()); !s.SignedIn {
+		t.Fatalf("not signed in: %+v", s)
+	}
+	const failed = "Strongroom failed while it read Azure's list of your vaults"
+	vaults, err := f.Vaults(t.Context())
+	if told := (failure{}); vaults != nil || !errors.As(err, &told) || told.Reason != azure.Other || told.Message != failed {
+		t.Errorf("got %v, %v", vaults, err)
+	}
+	if vaults, err := f.Vaults(t.Context()); err != nil || len(vaults) != 2 {
+		t.Errorf("the next one: got %v, %v", vaults, err)
+	}
+}
+
 // unplugged is an Azure that cannot be reached for its list of vaults.
 type unplugged struct{ http.RoundTripper }
 
