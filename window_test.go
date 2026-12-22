@@ -23,9 +23,11 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"software.sslmate.com/src/go-pkcs12"
 
+	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
 	"github.com/IstvanCsVarga/strongroom/internal/pressing"
 )
 
@@ -339,6 +341,19 @@ func follow(t *testing.T, page, target string, each func(name string)) (said map
 	}
 }
 
+// tokenStart is how every token of the demo begins. The three letters that any
+// token begins with are not enough to look for: once they were in a file that
+// the web view keeps for itself.
+func tokenStart(t *testing.T) string {
+	t.Helper()
+	token, err := fakeazure.Credential{}.GetToken(context.Background(), policy.TokenRequestOptions{})
+	head, _, found := strings.Cut(token.Token, ".")
+	if err != nil || !found || !strings.HasPrefix(head, "eyJ") {
+		t.Fatalf("the demo's token begins with %q: %v", head, err)
+	}
+	return head + "."
+}
+
 // nothingKept looks for secrets in what the web view has written to the disk.
 func nothingKept(t *testing.T, secrets ...string) {
 	t.Helper()
@@ -409,7 +424,7 @@ func TestTheAppInItsWindow(t *testing.T) {
 		t.Errorf("another app would paste %q, want the copied secret", text)
 	}
 	quit()
-	nothingKept(t, "demo-", "eyJ")
+	nothingKept(t, "demo-", tokenStart(t))
 }
 
 // Only a yes to a question of the system changes something in Azure, and a
