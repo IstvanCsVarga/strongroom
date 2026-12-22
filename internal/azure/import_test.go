@@ -483,9 +483,10 @@ func TestAnImportableDoesNotPrint(t *testing.T) {
 // An import sends what Strongroom has read of the file. Of a PKCS #12 file
 // that is a PKCS #12 file again, with the password, because Azure needs it to
 // open the file: see TestImportSendsWhatWasReadOfAPFX. Of a PEM file it is
-// the key in the form that Key Vault takes, then the certificate that belongs
-// to it, then the others, and nothing else that the file says. Azure is told
-// that such a file is PEM. The certificate is switched on.
+// the certificate that belongs to the key, then the others, then the key in
+// the form that Key Vault takes, and nothing else that the file says:
+// Microsoft shows such a file with the certificate first and the key after
+// it. Azure is told that such a file is PEM. The certificate is switched on.
 func TestImportCertificate(t *testing.T) {
 	root := issue(t, "root", ecKey(elliptic.P256()), nil)
 	leaf := issue(t, "shop.contoso.com", ecKey(elliptic.P256()), &root)
@@ -515,10 +516,10 @@ func TestImportCertificate(t *testing.T) {
 		"a PFX":                      {withPassword, "hunter2", leaf.cert, "EC P-256", asPFX("hunter2")},
 		"a PFX without a password":   {without, "", rsaLeaf.cert, "RSA 2048", asPFX("")},
 		"a PFX with its chain first": {chainFirst, "hunter2", leaf.cert, "EC P-256", asPFX("hunter2")},
-		"PEM":                        {[]byte(asPEM(leaf.key, leaf.cert, root.cert)), "", leaf.cert, "EC P-256", isPEM(asPEM(leaf.key, leaf.cert, root.cert))},
+		"PEM":                        {[]byte(asPEM(leaf.key, leaf.cert, root.cert)), "", leaf.cert, "EC P-256", isPEM(asPEM(nil, leaf.cert, root.cert) + asPEM(leaf.key))},
 		"PEM in another order, with words, a key as OpenSSL made them, and lines as Windows writes them": {
 			[]byte(strings.ReplaceAll("hunter3\n"+asPEM(nil, root.cert)+"subject=hunter3\n"+string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rsaKey)}))+asPEM(nil, rsaLeaf.cert), "\n", "\r\n")),
-			"hunter3", rsaLeaf.cert, "RSA 2048", isPEM(asPEM(rsaKey, rsaLeaf.cert, root.cert)),
+			"hunter3", rsaLeaf.cert, "RSA 2048", isPEM(asPEM(nil, rsaLeaf.cert, root.cert) + asPEM(rsaKey)),
 		},
 	} {
 		file, err := OpenCertificate(t.Context(), tt.file, tt.password)

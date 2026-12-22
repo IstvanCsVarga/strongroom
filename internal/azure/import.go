@@ -214,16 +214,19 @@ func read(file []byte, password string) (Importable, error) {
 	}
 	// Key Vault wants the key in PKCS #8, and nothing in the file but the key
 	// and the certificates. So it gets what was read, and none of the words
-	// that a file can have around that.
+	// that a file can have around that. Microsoft's pages show such a file
+	// with the certificate first and the key after it, and none of them shows
+	// one with a chain. So the certificates come first, the one of the key in
+	// front, and the key comes last.
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		return Importable{}, &finding{Other, "the private key in the file cannot be read"}
 	}
-	text := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
-	text = append(text, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw})...)
+	text := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw})
 	for _, c := range others {
 		text = append(text, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
 	}
+	text = append(text, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})...)
 	got.content = newValue(string(text))
 	return got, nil
 }
