@@ -16,6 +16,7 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
+	azlog "github.com/Azure/azure-sdk-for-go/sdk/azcore/log"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resourcegraph/armresourcegraph"
@@ -45,6 +46,11 @@ type vaultClient struct {
 }
 
 func New(cred azcore.TokenCredential, client *http.Client) *Client {
+	// The SDK writes what Azure answers to the terminal for whoever starts
+	// Strongroom with AZURE_SDK_GO_LOGGING set, before Strongroom has seen the
+	// answer, and Azure's no can repeat what it was sent. What Strongroom logs
+	// is in its own words.
+	azlog.SetListener(nil)
 	return &Client{
 		cred:   cred,
 		client: client,

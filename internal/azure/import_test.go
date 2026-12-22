@@ -25,9 +25,11 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	azlog "github.com/Azure/azure-sdk-for-go/sdk/azcore/log"
 	"software.sslmate.com/src/go-pkcs12"
 
 	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
@@ -820,6 +822,38 @@ func TestImportErrorsDoNotQuoteThePassword(t *testing.T) {
 	_, err := client.ImportCertificate(t.Context(), "myvault", "new", short)
 	if p := Explain(err); p == nil || p.Reason != Unsure || !p.Intercepted || strings.Contains(err.Error(), "Request") || !strings.Contains(p.Message, "is not shown here, because it repeats the password of the file") {
 		t.Errorf("got %+v", p)
+	}
+}
+
+// The SDK can write what Azure answers to the terminal: it does for whoever
+// starts a program with AZURE_SDK_GO_LOGGING set. Azure's no to an import can
+// repeat the password, and that answer would be there before Strongroom has
+// seen it. So Strongroom's client lets the SDK write nothing.
+func TestTheSDKWritesNoAnswerDown(t *testing.T) {
+	var mu sync.Mutex
+	var wrote []string
+	azlog.SetListener(func(_ azlog.Event, text string) {
+		mu.Lock()
+		defer mu.Unlock()
+		wrote = append(wrote, text)
+	})
+	defer azlog.SetListener(nil)
+	az := fakeazure.New(vault("myvault"))
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if writes(r) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"code":"BadParameter","message":"Property pwd has the invalid value hunter2"}}`))
+		}
+		return writes(r)
+	}
+	client, _ := connect(az)
+	if _, err := client.ImportCertificate(t.Context(), "myvault", "new", chosen); err == nil || len(changes(az)) != 1 {
+		t.Fatalf("got %v after %v", err, changes(az))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(wrote) != 0 {
+		t.Errorf("the SDK wrote %q", wrote)
 	}
 }
 
