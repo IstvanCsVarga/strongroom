@@ -2,6 +2,7 @@ package azure
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -333,6 +334,52 @@ func TestOneOfTwoNewestVersionsIsACertificates(t *testing.T) {
 		v.Secrets = []*fakeazure.Object{pair(secret("a", &fakeazure.Version{Created: t0, Updated: t0}, &fakeazure.Version{Created: made, Updated: made}, &fakeazure.Version{Created: made, Updated: made}))}
 		v.Keys = []*fakeazure.Object{pair(key("k", &fakeazure.Version{Created: t0, Updated: t0}, &fakeazure.Version{Created: made, Updated: made}, &fakeazure.Version{Created: made, Updated: made}))}
 		az := fakeazure.New(v)
+		client, _ := connect(az)
+		seen := all(t, client, "myvault", Secret)[0]
+		_, look := client.Deletable(t.Context(), "myvault", "a")
+		_, lookAtKey := client.DeletableKey(t.Context(), "myvault", "k")
+		for what, err := range map[string]error{
+			"the look before a deletion":          look,
+			"one of several that are deleted":     client.DeleteListed(t.Context(), "myvault", seen),
+			"one of several that are switched":    client.Enable(t.Context(), "myvault", seen, false),
+			"the look before a key is deleted":    lookAtKey,
+			"the deletion of a key after the yes": client.DeleteKey(t.Context(), "myvault", "k", Removable{}),
+		} {
+			var stays *NotChanged
+			if !errors.As(err, &stays) || !stays.Managed || !strings.Contains(err.Error(), "belongs to a certificate") {
+				t.Errorf("the certificate's one first %t, %s: got %v", first, what, err)
+			}
+		}
+		if c := changes(az); len(c) != 0 {
+			t.Errorf("the certificate's one first %t: sent %v", first, c)
+		}
+	}
+}
+
+// Nobody knows when a version without a date was made, so it can be the
+// newest one. If it belongs to a certificate, the secret or the key is taken
+// for a certificate's, as with two newest versions from one second.
+func TestACertificatesVersionWithoutADateCounts(t *testing.T) {
+	const one, two = "11111111111111111111111111111111", "22222222222222222222222222222222"
+	dated := map[string]any{"enabled": true, "created": t0.Unix(), "updated": t0.Unix(), "recoveryLevel": "Recoverable", "recoverableDays": 90}
+	for _, first := range []bool{true, false} { // whether Azure lists the certificate's one first
+		v := vault("myvault")
+		v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: one, Created: t0, Updated: t0})}
+		v.Keys = []*fakeazure.Object{key("k", &fakeazure.Version{ID: one, Created: t0, Updated: t0})}
+		az := fakeazure.New(v)
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			id, ok := map[string]string{"/secrets/a/versions": "id", "/keys/k/versions": "kid"}[r.URL.Path]
+			if r.Header.Get("Authorization") == "" || !ok {
+				return false
+			}
+			at := "https://myvault.vault.azure.net" + strings.TrimSuffix(r.URL.Path, "versions")
+			versions := []any{map[string]any{id: at + one, "attributes": dated}, map[string]any{id: at + two, "managed": true}}
+			if first {
+				slices.Reverse(versions)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"value": versions})
+			return true
+		}
 		client, _ := connect(az)
 		seen := all(t, client, "myvault", Secret)[0]
 		_, look := client.Deletable(t.Context(), "myvault", "a")
