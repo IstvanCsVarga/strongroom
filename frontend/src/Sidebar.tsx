@@ -62,9 +62,14 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare
     { id: "", name: "Pinned", vaults: pinned },
     ...subscriptions.map(([id, name]) => ({ id, name, vaults: matches.filter((v) => v.subscriptionId === id).map((v) => v.name).sort() })),
   ].filter((g) => g.vaults.length);
-  const byName = possible(wanted) && !listed(wanted) && !pins.some((p) => p.toLowerCase() === wanted.toLowerCase());
+  const same = (name: string) => name.toLowerCase() === wanted.toLowerCase();
+  const byName = possible(wanted) && !listed(wanted) && !pins.some(same);
   const names = groups.flatMap((g) => g.vaults);
-  const first = wanted && !exact && (names.find((n) => n.toLowerCase() === wanted.toLowerCase()) ?? names[0] ?? (byName ? wanted : ""));
+  // What is typed can be the whole name of a vault that the filter hides. Enter is for that vault then, and not
+  // for the one that the list shows first: nobody has asked for that one.
+  const whole = all.find((v) => same(v.name));
+  const hidden = filter.on.length > 0 && (whole ? !fits(whole, filter.on) : pins.some(same));
+  const first = wanted && !exact && !hidden && (names.find(same) ?? names[0] ?? (byName ? wanted : ""));
   const unfit = !groups.length && named.length + kept.length > 0; // there are vaults to show, and the filter leaves none of them
 
   const go = (name: string, item?: Target) => {
@@ -124,7 +129,11 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare
         {/* Where screen readers listen: how many vaults the filter leaves, each time it changes, or that it leaves none.
             It comes before the vaults. After hundreds of them, the line that nobody sees would lie far below the window. */}
         <div role="status">
-          {unfit ? (
+          {hidden ? (
+            <p className="hint">
+              The filter hides <b>{wanted}</b>.
+            </p>
+          ) : unfit ? (
             <p className="hint">
               {wanted && found ? (
                 <>
@@ -144,7 +153,7 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare
             )
           )}
         </div>
-        {unfit && (
+        {(unfit || hidden) && (
           <button className="clear" onClick={() => setChosen([])}>
             Clear the filter
           </button>

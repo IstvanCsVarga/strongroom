@@ -124,6 +124,33 @@ test("a vault shows if it fits the filter and what is typed", async () => {
   await waitFor(() => expect(listed()).toEqual([["Development", ["people-dev"]], ["Production", ["payments-prod", "web-prod"]]]));
 });
 
+// Enter opens the vault of that name, or else what the list shows first. If the filter hides the vault of that
+// name, the first one in the list is another vault, which nobody has asked for.
+test("the whole name of a vault that the filter hides opens no other vault, and the list says that the filter hides it", async () => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["build-agents"] });
+  const user = await begin([at("payments", "Production", "rg-a", "westeurope"), at("payments-old", "Development", "rg-b", "westeurope"), at("build-agents-old", "Development", "rg-b", "westeurope")]);
+  await choose(user, "Development");
+  await user.type(search(), "Payments{Enter}");
+  await later(500);
+  expect(listed()).toEqual([["Development", ["payments-old"]]]);
+  expect(nav().getByRole("status").textContent).toBe("The filter hides Payments.");
+  expect(nav().queryByText(/^(↩|Enter)$/)).toBeNull(); // nothing is marked as what the key opens
+  // Nor does the name of a pinned vault that Azure does not list, and that fits no filter.
+  await user.clear(search());
+  await user.type(search(), "build-agents{Enter}");
+  await later(500);
+  expect(listed()).toEqual([["Development", ["build-agents-old"]]]);
+  expect(nav().getByRole("status").textContent).toBe("The filter hides build-agents.");
+  expect(screen.queryByRole("tab")).toBeNull();
+  expect(go.AllowVault).not.toHaveBeenCalled();
+  // Without the filter both are there, and Enter opens the vault of that name.
+  await user.click(nav().getByRole("button", { name: "Clear the filter" }));
+  await user.type(search(), "{Enter}");
+  expect(await screen.findByRole("tab", { name: "build-agents", selected: true })).toBeTruthy();
+  await user.type(search(), "payments{Enter}");
+  expect(await screen.findByRole("tab", { name: "payments", selected: true })).toBeTruthy();
+});
+
 test("resource groups are those of the chosen subscriptions", async () => {
   const user = await begin();
   await user.click(button());
@@ -423,8 +450,8 @@ test("a search that finds vaults, but none that fits the filter, says which of t
   const user = await begin();
   await screen.findByRole("button", { name: "build-agents" });
   await choose(user, "Development");
-  await user.type(search(), "web-prod");
-  await waitFor(() => expect(status().textContent).toBe("Nothing that matches web-prod fits the filter."));
+  await user.type(search(), "web-p");
+  await waitFor(() => expect(status().textContent).toBe("Nothing that matches web-p fits the filter."));
   expect(listed()).toEqual([]);
   expect(nav().queryByText("No vault matches.")).toBeNull();
   expect(nav().getByRole("button", { name: "Clear the filter" })).toBeTruthy();
