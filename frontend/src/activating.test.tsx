@@ -667,6 +667,35 @@ test.each([
   expect(go.Items.mock.calls.length).toBe(all);
 });
 
+// What was said of the first role's kinds is not about the second one's, which nobody has looked at yet.
+test("when a second role is active, nobody hears that its kinds are open before they are", async () => {
+  const crypto = role("Key Vault Crypto User", { handle: "Kk55Ll", reads: [Kind.Key] });
+  const user = await asked([narrow, crypto]);
+  go.ActivateRole.mockResolvedValue(became(Outcome.Active, active));
+  go.EligibleRoles.mockResolvedValue({ roles: [crypto], problem: null });
+  await user.click(send());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  keeps({ [Kind.Key]: Reason.NoRole, [Kind.Certificate]: Reason.NoRole });
+  await later(10_100);
+  const told = panel().getByRole("status");
+  expect(told.textContent).toMatch(/^Secrets are open now/);
+  await user.click(panel().getByRole("button", { name: "Details" })); // of the keys
+  await user.click(await offer());
+  const heard: string[] = [];
+  const watch = new MutationObserver(() => heard.push(told.textContent!));
+  watch.observe(told, { subtree: true, childList: true, characterData: true });
+  await user.click(send());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await later(1000);
+  expect(heard).not.toEqual([]);
+  expect(heard.filter((said) => /keys are open now/i.test(said))).toEqual([]);
+  // It is said once they are.
+  keeps({ [Kind.Certificate]: Reason.NoRole });
+  await later(10_100);
+  watch.disconnect();
+  expect(heard.at(-1)).toMatch(/keys are open now/i);
+});
+
 test("waiting for an active role ends after ten minutes, with what there is to activate then", async () => {
   const user = await asked();
   go.ActivateRole.mockResolvedValueOnce(became(Outcome.Active, active));

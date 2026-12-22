@@ -155,10 +155,12 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   };
   const waiting = kinds.some(late);
   const reading = kinds.some((k) => lists[k].busy);
-  const [opened, setOpened] = useState(false);
+  // What has opened is said of the kinds that were looked at for it. Another change, for other kinds, does not
+  // make it a word about those.
+  const [opened, setOpened] = useState<Kind[] | null>(null);
   useEffect(() => {
     if (!allowed || reading) return;
-    setOpened(!waiting && !allowed.kinds.some((k) => lists[k].problem));
+    setOpened(!waiting && !allowed.kinds.some((k) => lists[k].problem) ? allowed.kinds : null);
     if (!waiting) return;
     const timer = setTimeout(() => check(allowed.kinds), pause);
     return () => clearTimeout(timer);
@@ -486,7 +488,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
         </div>
         <div role="status" aria-atomic="false">
           {shut && <p className="unseen">Waiting for Azure to let you in</p>}
-          {opened && <p className="unseen">{allowed!.kinds.length < kinds.length ? `${listed(allowed!.kinds)} are` : `${name} is`} open now</p>}
+          {opened && <p className="unseen">{opened.length < kinds.length ? `${listed(opened)} are` : `${name} is`} open now</p>}
           {saved && (
             <p key={saved.updated} className="unseen">
               {saved.name} was saved
