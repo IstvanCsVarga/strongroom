@@ -260,18 +260,24 @@ func TestTheClipboardUnderARule(t *testing.T) {
 			if s := f.Start(t.Context()); !s.SignedIn {
 				t.Fatalf("not signed in: %+v", s)
 			}
+			// The timer that clears the clipboard writes to it, so this reads it as the timer does.
+			on := func() string {
+				f.board.mu.Lock()
+				defer f.board.mu.Unlock()
+				return f.board.text
+			}
 			seconds, err := f.Copy(t.Context(), "payments-prod", "api-key-03", "", "")
-			if err != nil || seconds != tt.want || f.board.text != "value 03" || f.Settings().ClipboardSeconds != tt.want {
-				t.Errorf("%s: got %d, %v; clipboard %q; the window shows %d", tt.saved, seconds, err, f.board.text, f.Settings().ClipboardSeconds)
+			if err != nil || seconds != tt.want || on() != "value 03" || f.Settings().ClipboardSeconds != tt.want {
+				t.Errorf("%s: got %d, %v; clipboard %q; the window shows %d", tt.saved, seconds, err, on(), f.Settings().ClipboardSeconds)
 			}
 			time.Sleep(time.Duration(tt.want)*time.Second - time.Millisecond)
 			synctest.Wait()
-			if f.board.text == "" {
+			if on() == "" {
 				t.Errorf("%s: gone before %d seconds", tt.saved, tt.want)
 			}
 			time.Sleep(time.Second)
 			synctest.Wait()
-			if f.board.text != "" {
+			if on() != "" {
 				t.Errorf("%s: still there after %d seconds", tt.saved, tt.want)
 			}
 		})
