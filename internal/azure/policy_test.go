@@ -1,0 +1,491 @@
+package azure
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/IstvanCsVarga/strongroom/internal/auth"
+	"github.com/IstvanCsVarga/strongroom/internal/egress"
+	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
+)
+
+const (
+	group = "bbbbbbbb-0000-0000-0000-000000000002"
+	robot = "cccccccc-0000-0000-0000-000000000003"
+	app   = "eeeeeeee-0000-0000-0000-000000000005"
+)
+
+// withPolicies is a vault from before Azure had roles for what is in a vault.
+// It refuses the user until its access policies allow them.
+func withPolicies(policies ...*fakeazure.Policy) *fakeazure.Vault {
+	v := vault("oldvault")
+	v.Refuse, v.Policies = fakeazure.NoPolicy, policies
+	v.Secrets = []*fakeazure.Object{secret("a")}
+	return v
+}
+
+// oldVault is what the list of vaults says about such a vault.
+var oldVault = Vault{Name: "oldvault", SubscriptionID: "00000000-0000-0000-0000-00000000000a", ResourceGroup: "RG-Shared"}
+
+func entry(object string, secrets ...string) *fakeazure.Policy {
+	return &fakeazure.Policy{ObjectID: object, Permissions: map[string][]string{"secrets": secrets}}
+}
+
+// allowMore looks at the user's access policy and adds to it, as the service
+// does once the user has said yes.
+func allowMore(ctx context.Context, c *Client, v Vault, wants ...Want) error {
+	seen, err := c.OwnPolicy(ctx, v, user, wants)
+	if err != nil {
+		return err
+	}
+	return c.AllowMore(ctx, v, user, seen)
+}
+
+// opens tells what keeps the user from reading the secrets of a vault, if
+// anything.
+func opens(t *testing.T, c *Client, vault string) *Problem {
+	t.Helper()
+	for _, err := range pages(t.Context(), c, vault, Secret) {
+		return Explain(err)
+	}
+	return nil
+}
+
+// allowed is what an entry allows, by kind, in small letters and sorted.
+func allowed(p *fakeazure.Policy) map[string]string {
+	all := map[string]string{}
+	for kind, names := range p.Permissions {
+		names = slices.Clone(names)
+		for i, name := range names {
+			names[i] = strings.ToLower(name)
+		}
+		slices.Sort(names)
+		if len(names) > 0 {
+			all[kind] = strings.Join(names, " ")
+		}
+	}
+	return all
+}
+
+// Strongroom writes Azure's permissions itself, and this is every one that it
+// has. Nothing that cannot be undone is among them, and nothing that reaches
+// further than what is in the vault: no purging, no backup or restore, nothing
+// that a key does, no issuers or contacts, no storage accounts.
+func TestWhatATickAllows(t *testing.T) {
+	table := map[Want]string{
+		{Secret, Read}: "secrets: get list", {Secret, Write}: "secrets: set", {Secret, Delete}: "secrets: delete recover",
+		{Key, Read}: "keys: get list", {Key, Write}: "keys: create update import", {Key, Delete}: "keys: delete recover",
+		{Certificate, Read}: "certificates: get list", {Certificate, Write}: "certificates: create update import", {Certificate, Delete}: "certificates: delete recover",
+	}
+	n := 0
+	for kind, levels := range ticks {
+		for level, names := range levels {
+			n++
+			if got := string(kind) + "s: " + strings.Join(names, " "); got != table[Want{kind, level}] {
+				t.Errorf("%s %s is %q, want %q", kind, level, got, table[Want{kind, level}])
+			}
+		}
+	}
+	if n != len(table) {
+		t.Errorf("there are %d ticks, want %d", n, len(table))
+	}
+	// That is what goes to Azure, for the user and for nobody else.
+	everything := map[string]string{}
+	var every []Want
+	for want, says := range table {
+		kind, names, _ := strings.Cut(says, ": ")
+		everything[kind] = strings.TrimSpace(everything[kind] + " " + names)
+		every = append(every, want)
+		v := withPolicies()
+		client, az, known := listed(t, v)
+		if err := allowMore(t.Context(), client, known, want); err != nil {
+			t.Fatalf("%v: %v", want, err)
+		}
+		if len(v.Policies) != 1 || !reflect.DeepEqual(v.Policies[0].Permissions, map[string][]string{"secrets": {}, "keys": {}, "certificates": {}, kind: strings.Fields(names)}) {
+			t.Errorf("%v: now %s", want, must(json.Marshal(v.Policies)))
+		}
+		if c := changes(az); !slices.Equal(c, []string{"PUT management " + known.Path() + "/accessPolicies/add"}) {
+			t.Errorf("%v: sent %v", want, c)
+		}
+	}
+	for kind, names := range everything {
+		all := strings.Fields(names)
+		slices.Sort(all)
+		everything[kind] = strings.Join(all, " ")
+	}
+	v := withPolicies()
+	client, _, known := listed(t, v)
+	if err := allowMore(t.Context(), client, known, every...); err != nil {
+		t.Fatal(err)
+	}
+	if got := allowed(v.Policies[0]); !reflect.DeepEqual(got, everything) || len(got) != 3 {
+		t.Errorf("every tick gives %v, want %v", got, everything)
+	}
+}
+
+// The window sends ticks. It cannot send Azure's words, so it cannot ask for
+// anything that the table does not have.
+func TestOnlyTicksAreTaken(t *testing.T) {
+	v := withPolicies()
+	client, az, known := listed(t, v)
+	before := len(az.Requests())
+	for name, wants := range map[string][]Want{
+		"nothing":                   nil,
+		"an empty list":             {},
+		"a level that is not one":   {{Secret, "purge"}},
+		"Azure's word for a level":  {{Secret, "get"}},
+		"Azure's word for all":      {{Secret, "all"}},
+		"Azure's word for a kind":   {{"secrets", Read}},
+		"a kind that is not one":    {{"storage", Read}},
+		"capitals":                  {{Secret, "Read"}},
+		"an empty tick":             {{}},
+		"one of them is not a tick": {{Secret, Read}, {Key, "sign"}, {Key, Read}},
+	} {
+		if _, err := client.OwnPolicy(t.Context(), known, user, wants); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	if got := az.Requests()[before:]; len(got) != 0 || len(v.Policies) != 0 {
+		t.Errorf("sent %v, now %v", got, v.Policies)
+	}
+	// The same tick twice is one tick.
+	if err := allowMore(t.Context(), client, known, Want{Secret, Read}, Want{Secret, Read}, Want{Secret, Read}); err != nil {
+		t.Fatal(err)
+	}
+	if got := v.Policies[0].Permissions["secrets"]; !slices.Equal(got, []string{"get", "list"}) {
+		t.Errorf("got %v", got)
+	}
+}
+
+// The policy is for whoever is signed in, in the vault's own tenant, and not
+// through an application. Everybody else's entry stays as it is, and so does
+// everything else about the vault: Strongroom only ever adds, and never sends
+// the vault itself or the whole list.
+func TestAnAccessPolicyForTheUserAndNobodyElse(t *testing.T) {
+	others := func() []*fakeazure.Policy {
+		return []*fakeazure.Policy{
+			entry(group, "all"),
+			{ObjectID: fakeazure.ObjectID, Application: app, Permissions: map[string][]string{"secrets": {"purge"}}},
+			{ObjectID: robot, Permissions: map[string][]string{"keys": {"sign"}, "storage": {"get"}}},
+		}
+	}
+	for _, replaces := range []bool{false, true} {
+		v := withPolicies(others()...)
+		v.Network, v.PublicAccess, v.Keeps, v.Protected = network(rule("192.0.2.1/32")), "Enabled", 30, true
+		client, az, known := listed(t, v)
+		az.ReplacesPolicies = replaces
+		var sent []byte
+		az.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+			if r.Method != http.MethodGet {
+				sent = must(io.ReadAll(r.Body))
+				r.Body = io.NopCloser(bytes.NewReader(sent))
+			}
+			return false
+		}
+		if p := opens(t, client, "oldvault"); p == nil || p.Reason != NoPolicy {
+			t.Fatalf("got %+v", p)
+		}
+		if err := allowMore(t.Context(), client, known, Want{Secret, Read}); err != nil {
+			t.Fatal(err)
+		}
+		var got, want any
+		wanted := `{"properties":{"accessPolicies":[{"tenantId":"` + fakeazure.Tenant + `","objectId":"` + fakeazure.ObjectID + `","permissions":{"secrets":["get","list"],"keys":[],"certificates":[]}}]}}`
+		if err := errors.Join(json.Unmarshal(sent, &got), json.Unmarshal([]byte(wanted), &want)); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("sent %s, want %s (%v)", sent, wanted, err)
+		}
+		if c := changes(az); !slices.Equal(c, []string{"PUT management " + known.Path() + "/accessPolicies/add"}) {
+			t.Errorf("sent %v", c)
+		}
+		if len(v.Policies) != 4 || !bytes.Equal(must(json.Marshal(v.Policies[:3])), must(json.Marshal(others()))) {
+			t.Errorf("now %s", must(json.Marshal(v.Policies)))
+		}
+		if !reflect.DeepEqual(v.Network, network(rule("192.0.2.1/32"))) || v.RBAC != nil || v.PublicAccess != "Enabled" || v.Keeps != 30 || !v.Protected {
+			t.Errorf("the vault is now %+v", v)
+		}
+		if p := opens(t, client, "oldvault"); p != nil {
+			t.Errorf("the vault still says %+v", p)
+		}
+	}
+
+	// Without knowing who the user is, there is nobody to write a policy for.
+	v := withPolicies()
+	client, az, known := listed(t, v)
+	before := len(az.Requests())
+	if _, err := client.OwnPolicy(t.Context(), known, auth.Account{Name: "nobody"}, []Want{{Secret, Read}}); err == nil || !strings.Contains(err.Error(), "did not say who you are") {
+		t.Errorf("got %v", err)
+	}
+	if got := az.Requests()[before:]; len(got) != 0 {
+		t.Errorf("sent %v", got)
+	}
+}
+
+// Microsoft does not say whether more for somebody who has an entry is added
+// to it or takes its place. So Strongroom sends what the entry has together
+// with what is new, and the entry is the same either way. The look says what
+// the entry allows then, and what of that is new.
+func TestAnAccessPolicyKeepsWhatItHas(t *testing.T) {
+	for _, replaces := range []bool{false, true} {
+		mine := &fakeazure.Policy{ObjectID: strings.ToUpper(fakeazure.ObjectID), Permissions: map[string][]string{"secrets": {"Get", "purge", "backup"}, "keys": {"sign"}, "storage": {"get"}}}
+		v := withPolicies(entry(group, "get"), mine)
+		client, az, known := listed(t, v)
+		az.ReplacesPolicies = replaces
+		seen, err := client.OwnPolicy(t.Context(), known, user, []Want{{Key, Read}, {Secret, Write}, {Secret, Read}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		after := []Allowed{{"secrets", []Level{Read, Write}, []string{"purge", "backup"}}, {"keys", []Level{Read}, []string{"sign"}}, {"storage", nil, []string{"get"}}}
+		fresh := []Allowed{{"secrets", []Level{Read, Write}, nil}, {"keys", []Level{Read}, nil}}
+		if !seen.Had || !reflect.DeepEqual(seen.After, after) || !reflect.DeepEqual(seen.New, fresh) {
+			t.Errorf("got %+v", seen)
+		}
+		if err := client.AllowMore(t.Context(), known, user, seen); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{"secrets": "backup get list purge set", "keys": "get list sign", "storage": "get"}
+		if got := allowed(v.Policies[1]); len(v.Policies) != 2 || !reflect.DeepEqual(got, want) {
+			t.Errorf("replaces %v: now %s", replaces, must(json.Marshal(v.Policies)))
+		}
+	}
+}
+
+// Somebody who has it all gets no question, and Azure no request.
+func TestAnAccessPolicyThatHasItAll(t *testing.T) {
+	for name, has := range map[string][]string{
+		"by name":                {"GET", "List", "set", "delete", "recover"},
+		"in Azure's word for it": {"All"},
+	} {
+		v := withPolicies(entry(fakeazure.ObjectID, has...))
+		client, az, known := listed(t, v)
+		seen, err := client.OwnPolicy(t.Context(), known, user, []Want{{Secret, Read}, {Secret, Write}, {Secret, Delete}})
+		if err != nil || !seen.Had || len(seen.New) != 0 || len(seen.After) != 1 {
+			t.Fatalf("%s: got %+v, %v", name, seen, err)
+		}
+		if err := client.AllowMore(t.Context(), known, user, seen); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if c := changes(az); len(c) != 0 || !slices.Equal(v.Policies[0].Permissions["secrets"], has) {
+			t.Errorf("%s: sent %v, now %v", name, c, v.Policies[0].Permissions)
+		}
+	}
+}
+
+// Roles decide in a vault that uses them, and a policy would do nothing there.
+// The list of vaults does not say which it is, and the window is not asked.
+func TestAnAccessPolicyNeedsAVaultWithoutRoles(t *testing.T) {
+	v := withPolicies()
+	v.RBAC = new(true)
+	client, az, known := listed(t, v)
+	err := allowMore(t.Context(), client, known, Want{Secret, Read})
+	if p := Explain(err); p == nil || p.Reason != NoRole || !strings.Contains(p.Message, `"Give yourself access"`) {
+		t.Errorf("got %+v", p)
+	}
+	if c := changes(az); len(c) != 0 || len(v.Policies) != 0 {
+		t.Errorf("sent %v", c)
+	}
+	for _, rbac := range []*bool{nil, new(false)} { // nil is what old vaults say
+		v.RBAC, v.Policies = rbac, nil
+		if err := allowMore(t.Context(), client, known, Want{Secret, Read}); err != nil || len(v.Policies) != 1 {
+			t.Errorf("got %v, now %v", err, v.Policies)
+		}
+	}
+}
+
+// The user has said yes to what their entry would allow. If the entry is
+// another one by then, that is not what they were asked about.
+func TestAnAccessPolicyThatChangedMeanwhile(t *testing.T) {
+	for name, tt := range map[string]struct {
+		change func(*fakeazure.Vault)
+		sent   bool
+		want   Reason
+	}{
+		"it got more":           {func(v *fakeazure.Vault) { v.Policies[1] = entry(fakeazure.ObjectID, "get", "set") }, false, Other},
+		"it got less":           {func(v *fakeazure.Vault) { v.Policies[1] = entry(fakeazure.ObjectID) }, false, Other},
+		"it is gone":            {func(v *fakeazure.Vault) { v.Policies = v.Policies[:1] }, false, Other},
+		"the vault has roles":   {func(v *fakeazure.Vault) { v.RBAC = new(true) }, false, NoRole},
+		"somebody else got one": {func(v *fakeazure.Vault) { v.Policies = append(v.Policies, entry(robot, "all")) }, true, ""},
+		"only its letters":      {func(v *fakeazure.Vault) { v.Policies[1] = entry(strings.ToUpper(fakeazure.ObjectID), "GET") }, true, ""},
+	} {
+		v := withPolicies(entry(group, "get"), entry(fakeazure.ObjectID, "get"))
+		client, az, known := listed(t, v)
+		seen, err := client.OwnPolicy(t.Context(), known, user, []Want{{Secret, Read}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		az.Change(func() { tt.change(v) })
+		before := must(json.Marshal(v.Policies))
+		err = client.AllowMore(t.Context(), known, user, seen)
+		switch p := Explain(err); {
+		case tt.sent && (err != nil || len(changes(az)) != 1 || opens(t, client, "oldvault") != nil):
+			t.Errorf("%s: got %v, sent %v", name, err, changes(az))
+		case !tt.sent && (p == nil || p.Reason != tt.want || tt.want == Other && !strings.Contains(p.Message, "changed meanwhile") || len(changes(az)) != 0 || !bytes.Equal(must(json.Marshal(v.Policies)), before)):
+			t.Errorf("%s: got %+v, sent %v", name, p, changes(az))
+		}
+	}
+	// A look is what makes a change. There is none without it.
+	v := withPolicies()
+	client, az, known := listed(t, v)
+	if err := client.AllowMore(t.Context(), known, user, OwnPolicy{}); err == nil || len(changes(az)) != 0 {
+		t.Errorf("got %v, sent %v", err, changes(az))
+	}
+}
+
+// Azure says no in its own words, and they say what the user can do: ask
+// somebody who may change the vault, or make room.
+func TestAccessPoliciesThatAzureDoesNotTake(t *testing.T) {
+	reader, full := withPolicies(), withPolicies()
+	reader.Manages = []string{fakeazure.PlainReader}
+	for i := range 1024 {
+		full.Policies = append(full.Policies, entry(fmt.Sprintf("dddddddd-0000-0000-0000-%012d", i), "get"))
+	}
+	for name, tt := range map[string]struct {
+		v    *fakeazure.Vault
+		want Reason
+		says string
+	}{
+		"no right to change the vault": {reader, NotAllowed, "does not have authorization to perform action 'Microsoft.KeyVault/vaults/accessPolicies/write'"},
+		"no room for another entry":    {full, Other, "A vault can have up to 1024 access policies."},
+	} {
+		client, az, known := listed(t, tt.v)
+		before := len(tt.v.Policies)
+		err := allowMore(t.Context(), client, known, Want{Secret, Read})
+		if p := Explain(err); p == nil || p.Reason != tt.want || !strings.Contains(p.Message, tt.says) || p.Intercepted {
+			t.Errorf("%s: got %+v", name, p)
+		}
+		if c := changes(az); len(c) != 1 || len(tt.v.Policies) != before {
+			t.Errorf("%s: sent %v, now %d entries", name, c, len(tt.v.Policies))
+		}
+	}
+}
+
+// What the vault says about itself decides what is sent, and the question shows
+// what the user's entry has. So an answer that is not all there, or that has
+// something in the entry that nobody could read in a question, changes nothing.
+func TestAnAccessPolicyNeedsAClearLook(t *testing.T) {
+	const named = `"id":"x","name":"oldvault"`
+	tenant := `"tenantId":"` + fakeazure.Tenant + `"`
+	mine := func(permissions string) string {
+		return `{` + named + `,"properties":{` + tenant + `,"accessPolicies":[{"tenantId":"` + fakeazure.Tenant + `","objectId":"` + fakeazure.ObjectID + `","permissions":` + permissions + `}]}}`
+	}
+	for name, body := range map[string]string{
+		"nothing":                           `{}`,
+		"another vault":                     `{"id":"x","name":"other","properties":{` + tenant + `}}`,
+		"no tenant":                         `{` + named + `,"properties":{}}`,
+		"a tenant that is no GUID":          `{` + named + `,"properties":{"tenantId":"contoso.com"}}`,
+		"policies in another form":          `{` + named + `,"properties":{` + tenant + `,"accessPolicies":{"objectId":"x"}}}`,
+		"permissions in another form":       mine(`{"secrets":"get"}`),
+		"a kind that nobody knows":          mine(`{"vaults":["get"]}`),
+		"a permission that turns around":    mine(`{"secrets":["get\u202e"]}`),
+		"a permission that is a sentence":   mine(`{"secrets":["get. Keys: all"]}`),
+		"a permission that is empty":        mine(`{"secrets":[""]}`),
+		"a permission too long for a line":  mine(`{"secrets":["` + strings.Repeat("a", 33) + `"]}`),
+		"a permission that nobody can see":  mine(`{"keys":["\u200b"]}`),
+		"a permission in letters of others": mine(`{"secrets":["gеt"]}`), // its e is Cyrillic
+	} {
+		v := withPolicies()
+		client, az, known := listed(t, v)
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/vaults/oldvault") {
+				return false
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+			return true
+		}
+		err := allowMore(t.Context(), client, known, Want{Secret, Read})
+		if p := Explain(err); p == nil || p.Reason != Other || !strings.Contains(p.Message, "oldvault") {
+			t.Errorf("%s: got %+v", name, p)
+		}
+		if c := changes(az); len(c) != 0 || len(v.Policies) != 0 {
+			t.Errorf("%s: sent %v", name, c)
+		}
+	}
+	// What Microsoft lists is fine, in its letters or in capitals.
+	v := withPolicies(&fakeazure.Policy{ObjectID: fakeazure.ObjectID, Permissions: map[string][]string{"keys": {"wrapKey", "GETROTATIONPOLICY"}, "certificates": nil}})
+	client, _, known := listed(t, v)
+	if err := allowMore(t.Context(), client, known, Want{Secret, Read}); err != nil {
+		t.Error(err)
+	}
+}
+
+// The vault's settings are read twice: for the question, and once more after
+// the yes. A call that is given up after that, or that gets no token for the
+// change, has sent nothing, and is told as what it is.
+func TestAnAccessPolicyThatWasNotSent(t *testing.T) {
+	signIn := errors.New("sign in first")
+	for name, token := range map[string]error{"somebody has to sign in": signIn, "the call was given up": nil} {
+		v := withPolicies()
+		az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
+		cred := &lapsing{fakeCredential: &fakeCredential{short: true}}
+		client := New(cred, egress.New(az))
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		looks := 0
+		az.Intercept = func(http.ResponseWriter, *http.Request) bool {
+			if looks++; looks == 2 { // the change is next
+				cred.err = token
+				if token == nil {
+					cred.end = cancel
+				}
+			}
+			return false
+		}
+		err := allowMore(ctx, client, oldVault, Want{Secret, Read})
+		p := Explain(err)
+		switch {
+		case p == nil || p.Reason == Unsure || p.Intercepted:
+			t.Errorf("%s: got %+v", name, p)
+		case token != nil && !errors.Is(err, token), token == nil && !errors.Is(err, context.Canceled):
+			t.Errorf("%s: got %v", name, err)
+		}
+		if looks != 2 || len(az.wrote) != 0 || len(v.Policies) != 0 {
+			t.Errorf("%s: %d looks, sent %v, now %v", name, looks, az.wrote, v.Policies)
+		}
+	}
+}
+
+// Each look has two minutes, and so has the change. After a look that did not
+// end, nothing was sent. After a change that did not end, nobody knows, and it
+// is not sent again.
+func TestAnAccessPolicyWhoseAnswerNeverEnds(t *testing.T) {
+	settings := func(r *http.Request) bool { return r.Method == http.MethodGet }
+	for name, tt := range map[string]struct {
+		stuck  func(*http.Request) bool
+		stalls bool
+		want   Reason
+		says   string
+		made   int
+	}{
+		"the look":   {settings, false, Unreachable, "did not answer in time, so the change was not sent", 0},
+		"the change": {nil, true, Unsure, "did not end in time", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				v := withPolicies()
+				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }, stuck: tt.stuck, stalls: tt.stalls}
+				client := New(&fakeCredential{}, egress.New(az))
+				start := time.Now()
+				err := allowMore(t.Context(), client, oldVault, Want{Secret, Read})
+				if p := Explain(err); p == nil || p.Reason != tt.want || p.Intercepted || !strings.Contains(p.Message, tt.says) {
+					t.Errorf("got %+v", p)
+				}
+				if took := time.Since(start).Truncate(time.Second); took != 2*time.Minute {
+					t.Errorf("it ended after %v, want 2 minutes", took)
+				}
+				if len(az.wrote) != tt.made || len(v.Policies) != tt.made {
+					t.Errorf("sent %v, now %v", az.wrote, v.Policies)
+				}
+			})
+		})
+	}
+}
