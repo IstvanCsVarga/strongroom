@@ -165,7 +165,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     return awaited.includes(k) && (problem ? problem.reason === waits[k]!.reason || unanswered(problem) : busy && !items.length);
   };
   const waiting = kinds.some(late);
-  const reading = kinds.some((k) => lists[k].busy);
+  const reading = kinds.some((k) => lists[k].busy || lists[k].checking);
   // What has opened is said of the kinds that were looked at for it. Another change, for other kinds, does not
   // make it a word about those.
   const [opened, setOpened] = useState<Kind[] | null>(null);

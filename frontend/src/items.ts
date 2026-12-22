@@ -9,7 +9,8 @@ export const named = (these: Kind[]) => these.map((k) => plural[k].toLowerCase()
 /** An item's name is only unique within its kind. Go's searches return this, too. */
 export const id = (i: Item) => `${i.kind}/${i.name}`;
 
-export type List = { items: Item[]; problem?: Problem; busy: boolean };
+/** List is what there is of a kind. While it is only checked whether Azure answers otherwise by now, it is not busy. */
+export type List = { items: Item[]; problem?: Problem; busy: boolean; checking?: boolean };
 
 /** unanswered tells a problem that is no answer of Azure's about the vault: the network was away, Azure was busy, or something else answered for it. */
 export const unanswered = (p: Problem) => [Reason.Unreachable, Reason.Throttled, Reason.Intercepted].includes(p.reason);
@@ -22,7 +23,8 @@ export const unanswered = (p: Problem) => [Reason.Unreachable, Reason.Throttled,
  *
  * It also reads them again when checks changes. That is only a look at whether
  * Azure answers otherwise by now, so what the list says stays until it does:
- * also a refusal.
+ * also a refusal. A look does not make the list busy. One that Azure has not
+ * answered changes nothing: it says no more than was known before.
  */
 function useList(vault: string, kind: Kind, again: string, checks: number) {
   const [list, setList] = useState<List>({ items: [], busy: true });
@@ -34,16 +36,18 @@ function useList(vault: string, kind: Kind, again: string, checks: number) {
     const stop = new AbortController();
     const show = (l: List) => {
       if (stop.signal.aborted) return;
+      if (look && l.problem && unanswered(l.problem)) return setList((old) => ({ ...old, checking: false }));
       if (!l.busy) whole.current = !l.problem;
       const arrived = new Set(l.items.map((i) => i.name));
       setList((old) => {
         if (!l.busy) return l;
+        if (look && whole.current) return old; // a page of a list that is complete as it is
         return { items: whole.current ? old.items : [...l.items, ...old.items.filter((i) => !arrived.has(i.name))], busy: true };
       });
     };
     const read = async () => {
       let items: Item[] = [];
-      if (look) setList((old) => ({ ...old, busy: true }));
+      if (look) setList((old) => ({ ...old, checking: true }));
       else show({ items, busy: true });
       try {
         let next = "";
