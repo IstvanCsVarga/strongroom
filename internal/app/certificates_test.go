@@ -876,6 +876,63 @@ func TestAChosenFileIsNotKeptForLong(t *testing.T) {
 	})
 }
 
+// The question about an import can stay open for as long as the user likes,
+// and a file is kept for five minutes and for its session. A yes is for the
+// file that is still kept. If its time is over when the yes comes, nothing is
+// sent, and the window hears that Strongroom has no file any more. A yes
+// after the session has ended counts no more than for any other change. And
+// once a file is not kept any more, nothing holds what was in it, not even an
+// import that still waits for its answer.
+func TestAYesToAnImportIsForAFileThatIsStillKept(t *testing.T) {
+	const vault = "payments-prod"
+	for name, tt := range map[string]struct {
+		meanwhile func(*fixture)
+		want      azure.Reason // why nothing is sent
+		sent      bool
+	}{
+		"at once":                      {func(*fixture) {}, "", true},
+		"before the time of the file":  {func(*fixture) { time.Sleep(keepFile - time.Second) }, "", true},
+		"after the time of the file":   {func(*fixture) { time.Sleep(keepFile + time.Second) }, azure.NoFile, false},
+		"hours later":                  {func(*fixture) { time.Sleep(3 * time.Hour) }, azure.NoFile, false},
+		"after signing out":            {func(f *fixture) { f.SignOut(t.Context()) }, "", false},
+		"after signing out and in":     {func(f *fixture) { f.SignOut(t.Context()); _, _ = f.UseCLI(t.Context()) }, "", false},
+		"after going to another place": {func(f *fixture) { _, _ = f.SwitchTenant(t.Context(), string(other)) }, "", false},
+		// No dialog opens while a question is open, so this is as if another
+		// file were chosen between the yes and what follows it.
+		"after another file took its place": {func(f *fixture) {
+			c, _ := f.current()
+			key, cert := signedFile(t, nil)
+			c.keep(&chosenFile{vault: vault, name: "other.pfx", raw: asPFX(t, key, cert, "hunter2")})
+		}, azure.NoFile, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := signedIn(t)
+				key, cert := signedFile(t, nil)
+				f.picks(t, "site.pfx", asPFX(t, key, cert, "hunter2"))
+				if _, err := f.ChooseCertificateFile(t.Context(), vault); err != nil {
+					t.Fatal(err)
+				}
+				file := f.kept()
+				f.answer = func(Question) bool {
+					tt.meanwhile(f)
+					if kept := f.kept() == file; kept != tt.sent || kept != (file.raw != nil) {
+						t.Errorf("when the yes comes, the file is kept: %v, and it holds %d bytes", kept, len(file.raw))
+					}
+					return true
+				}
+				got, err := f.ImportCertificate(t.Context(), vault, "imported", "hunter2")
+				if sent := len(f.changes()) == 1; (got != nil) != tt.sent || sent != tt.sent || !tt.sent && reason(err) != tt.want && (tt.want != "" || err != nil) {
+					t.Errorf("got %+v, %v, and sent %v", got, err, f.changes())
+				}
+				if len(f.questions) != 1 || file.raw != nil {
+					t.Errorf("asked %d times, and the file holds %d bytes afterwards", len(f.questions), len(file.raw))
+				}
+			})
+		})
+	}
+}
+
 // An import whose answer nobody can read may have been made. Strongroom says
 // so, keeps the file no longer, and says nothing of the password.
 func TestAnImportWithoutAnAnswer(t *testing.T) {

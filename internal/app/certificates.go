@@ -98,11 +98,13 @@ const keepFile = 5 * time.Minute
 
 // chosenFile is a file with a certificate that the user has chosen for an
 // import. It holds a private key, so a session keeps one of them, for the
-// vault that it was chosen for, and not for long.
+// vault that it was chosen for, and not for long. Once it is not kept any
+// more, it holds nothing: an import that still waits for its answer has the
+// chosenFile, and not what was in the file.
 type chosenFile struct {
 	vault string // in lower case
 	name  string // what the file is called, or empty if that cannot be shown
-	raw   []byte
+	raw   []byte // what is in the file, while it is kept. Only with the mu of its connection
 	drop  *time.Timer
 }
 
@@ -113,6 +115,7 @@ func (c *connection) keep(f *chosenFile) {
 	defer c.mu.Unlock()
 	if c.file != nil {
 		c.file.drop.Stop()
+		c.file.raw = nil
 	}
 	if c.file = f; f != nil {
 		f.drop = time.AfterFunc(keepFile, func() { c.drop(f) })
@@ -125,20 +128,20 @@ func (c *connection) drop(f *chosenFile) {
 	defer c.mu.Unlock()
 	if c.file == f {
 		f.drop.Stop()
-		c.file = nil
+		c.file, f.raw = nil, nil
 	}
 }
 
-// kept is the file that was chosen for the vault, if c still has it. Using it
-// gives it its time again.
-func (c *connection) kept(vault string) *chosenFile {
+// kept is the file that was chosen for the vault and what is in it, if c
+// still has it. Using it gives it its time again.
+func (c *connection) kept(vault string) (*chosenFile, []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.file == nil || c.file.vault != strings.ToLower(vault) {
-		return nil
+		return nil, nil
 	}
 	c.file.drop.Reset(keepFile)
-	return c.file
+	return c.file, c.file.raw
 }
 
 // CertificateFile is what the window hears about a file that the user has
@@ -226,9 +229,9 @@ func readChosen(path string) ([]byte, error) {
 // into the question, an error or a log, and Strongroom does not keep it.
 //
 // A password that does not open the file is a problem of its own, and so is
-// a file that is not kept any more. The file stays after a no, after a wrong
-// password and after Azure's no. Once Azure has it, or may have it, it is
-// kept no longer.
+// a file that is not kept any more, also one whose time has ended while the
+// question was open. The file stays after a no, after a wrong password and
+// after Azure's no. Once Azure has it, or may have it, it is kept no longer.
 func (s *Service) ImportCertificate(ctx context.Context, vault, name, password string) (*azure.Item, error) {
 	c, err := s.with(ctx, vault)
 	if err != nil {
@@ -237,30 +240,22 @@ func (s *Service) ImportCertificate(ctx context.Context, vault, name, password s
 	if err := azure.CheckItem(name, ""); err != nil {
 		return nil, s.fail(c, err)
 	}
-	f := c.kept(vault)
-	if f == nil {
-		return nil, failure{&Problem{Reason: azure.NoFile, Message: "Strongroom has no file for " + vault + " any more. Choose the file again"}}
-	}
-	file, err := azure.OpenCertificate(ctx, f.raw, password)
+	f, q, err := s.asksToImport(ctx, c, vault, name, password)
 	if err != nil {
-		return nil, s.fail(c, err)
-	}
-	from := "the file that you have chosen"
-	if f.name != "" {
-		from = "the file " + strconv.Quote(f.name)
-	}
-	// Strongroom's own words come first. What the file is called and what it
-	// says stand after them, so that they cannot move them out of sight.
-	// Azure lets the key of an imported certificate be exported unless the
-	// request says otherwise, and this one does not.
-	q := Question{
-		Title: "Import the certificate " + name + "?",
-		Text: "Into " + vault + ", with its private key, which goes to Azure with it. It is switched on at once.\n" +
-			"Its private key can be exported by whoever may read the secrets of " + vault + ".\n" +
-			found(file) + "\nIt comes from " + from + ".\n" + described(file),
-		Action: "Import",
+		return nil, err
 	}
 	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {
+		return nil, s.fail(c, err)
+	}
+	// The yes is for the file that the question was about, if that is still
+	// kept. It is opened once more: what is in it and the password are the
+	// same, and so is what they give.
+	again, raw := c.kept(vault)
+	if again != f {
+		return nil, noFile(vault)
+	}
+	file, err := azure.OpenCertificate(ctx, raw, password)
+	if err != nil {
 		return nil, s.fail(c, err)
 	}
 	i, err := c.azure.ImportCertificate(ctx, vault, name, file)
@@ -275,6 +270,42 @@ func (s *Service) ImportCertificate(ctx context.Context, vault, name, password s
 	c.learn(strings.ToLower(vault), i)
 	c.mu.Unlock()
 	return &i, nil
+}
+
+// noFile is the problem of an import whose file is not kept any more.
+func noFile(vault string) error {
+	return failure{&Problem{Reason: azure.NoFile, Message: "Strongroom has no file for " + vault + " any more. Choose the file again"}}
+}
+
+// asksToImport opens the file that c keeps for the vault with the password, and
+// returns the question about its import and which file it is about. It does
+// not return what the file holds. The question can stay open for as long as
+// the user likes, and meanwhile the time of the file can end, and so can its
+// session: then nothing is to hold what was in it.
+func (s *Service) asksToImport(ctx context.Context, c *connection, vault, name, password string) (*chosenFile, Question, error) {
+	f, raw := c.kept(vault)
+	if f == nil {
+		return nil, Question{}, noFile(vault)
+	}
+	file, err := azure.OpenCertificate(ctx, raw, password)
+	if err != nil {
+		return nil, Question{}, s.fail(c, err)
+	}
+	from := "the file that you have chosen"
+	if f.name != "" {
+		from = "the file " + strconv.Quote(f.name)
+	}
+	// Strongroom's own words come first. What the file is called and what it
+	// says stand after them, so that they cannot move them out of sight.
+	// Azure lets the key of an imported certificate be exported unless the
+	// request says otherwise, and this one does not.
+	return f, Question{
+		Title: "Import the certificate " + name + "?",
+		Text: "Into " + vault + ", with its private key, which goes to Azure with it. It is switched on at once.\n" +
+			"Its private key can be exported by whoever may read the secrets of " + vault + ".\n" +
+			found(file) + "\nIt comes from " + from + ".\n" + described(file),
+		Action: "Import",
+	}, nil
 }
 
 // found says what Strongroom has found in a file, for the question about its
