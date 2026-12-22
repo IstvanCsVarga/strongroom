@@ -119,10 +119,6 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   };
   // The details are about one item, and so are their buttons.
   const item = several ? undefined : shown.find((i) => id(i) === selected);
-  // What takes the details of an item away takes its menu along, and that does not come back with them.
-  // Nor does the menu of several rows, once they are not the same rows any more.
-  const about = !active ? "" : several ? chosen : item ? selected : "";
-  useEffect(() => setMenu((old) => (old?.of === about ? old : null)), [about]);
   const lost = sought && !target && ![sought.kind, Kind.Certificate].some((k) => lists[k].busy || lists[k].problem);
   useEffect(() => {
     if (!goal) return;
@@ -160,6 +156,12 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const reasons = new Set(broken.map((k) => lists[k].problem!.reason));
   // Nothing to show, for one reason: say that instead of an empty table.
   const refused = broken.length === wanted.length && reasons.size === 1 && !wanted.some((k) => lists[k].items.length) && lists[broken[0]].problem;
+  const drawn = !shut && !refused; // the list, and with it the details of an item and the bar of several
+  // What takes the details of an item away takes its menu along, and that does not come back with them.
+  // Nor does the menu of several rows, once they are not the same rows any more. Neither comes back with a
+  // list that was away, as while the vault waits for Azure.
+  const about = !active || !drawn ? "" : several ? chosen : item ? selected : "";
+  useEffect(() => setMenu((old) => (old?.of === about ? old : null)), [about]);
 
   const [allowing, setAllowing] = useState(false);
   const allow = (label: string, reason: Reason, change: (vault: string) => CancellablePromise<boolean>) => ({
@@ -435,7 +437,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
             </p>
           )}
           {problem ? <p className="partly">{capital(problem.message)}</p> : found && settled && <p className="unseen">{shown.length || "Nothing"} found</p>}
-          {several && <p className="unseen">{picks.length.toLocaleString("en")} selected</p>}
+          {several && drawn && <p className="unseen">{picks.length.toLocaleString("en")} selected</p>}
           {lost && (
             <p className="partly">
               <Icon.Warning />

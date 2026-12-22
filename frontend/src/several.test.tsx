@@ -769,6 +769,7 @@ test("the bar goes with the list while the vault waits for Azure, and comes back
   await after(10_100);
   await pick(user, "api-token", "db-password");
   expect(within(bar()!).getByText("2 selected")).toBeTruthy();
+  expect(news()).toMatch(/2 selected/);
   // Each list gets as far as its first page, so the rows are still known.
   go.Items.mockImplementation(async (name, kind, next) => {
     if (next) throw trouble(Reason.NoRole);
@@ -778,8 +779,42 @@ test("the bar goes with the list while the vault waits for Azure, and comes back
   expect(await screen.findByText(/You have the roles now/)).toBeTruthy();
   expect(screen.queryByRole("grid")).toBeNull();
   expect(bar()).toBeNull();
+  // Nor does a screen reader hear of rows that nobody can see.
+  expect(news()).not.toMatch(/selected/);
   go.Items.mockImplementation(whole);
   await after(10_100);
   expect(selected()).toEqual(["api-token", "db-password"]);
   expect(within(bar()!).getByText("2 selected")).toBeTruthy();
+  expect(news()).toMatch(/2 selected/);
+});
+
+// Enter in a menu that is back by itself would do to these rows what was meant a while ago.
+test("the menu of several rows does not come back with the list after the vault has waited for Azure", async () => {
+  const whole = async (name: string, kind: Kind) => ({ items: contents[name].filter((i) => i.kind === kind), next: "" });
+  go.Items.mockRejectedValue(trouble(Reason.NoRole));
+  const user = await open("payments-prod");
+  await user.click(await screen.findByRole("button", { name: "Give yourself access" }));
+  await screen.findByText(/You have the roles now/);
+  // The secrets open first. The rest is still refused, so the window looks again every ten seconds.
+  go.Items.mockReset().mockImplementation(async (name, kind) => {
+    if (kind !== Kind.Secret) throw trouble(Reason.NoRole);
+    return whole(name, kind);
+  });
+  await after(10_100);
+  await pick(user, "api-token", "db-password");
+  await rightClick(user, await row("api-token"));
+  expect(screen.getByRole("menu", { name: "2 selected" })).toBeTruthy();
+  // Azure takes it back for a moment.
+  go.Items.mockImplementation(async (name, kind, next) => {
+    if (next || kind !== Kind.Secret) throw trouble(Reason.NoRole);
+    return { ...(await whole(name, kind)), next: "2" };
+  });
+  await after(10_100);
+  expect(screen.queryByRole("grid")).toBeNull();
+  expect(menu()).toBeNull();
+  go.Items.mockImplementation(whole);
+  await after(10_100);
+  expect(selected()).toEqual(["api-token", "db-password"]);
+  expect(within(bar()!).getByText("2 selected")).toBeTruthy();
+  expect(menu()).toBeNull();
 });
