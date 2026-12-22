@@ -466,7 +466,8 @@ func TestEligibleNeedsRoles(t *testing.T) {
 // such things, and a place whose name could pass for something else is called
 // by its ID.
 func TestEligibleReadsWithCare(t *testing.T) {
-	const role = "/providers/Microsoft.Authorization/roleDefinitions/" + fakeazure.SecretsUser
+	const at = "/providers/Microsoft.Authorization/roleDefinitions/"
+	const role = at + fakeazure.SecretsUser
 	schedule := inGroup + "/providers/Microsoft.Authorization/roleEligibilitySchedules/" + uuid.NewV4().String()
 	for name, tt := range map[string]struct {
 		scope, role, schedule, name, place string
@@ -484,6 +485,10 @@ func TestEligibleReadsWithCare(t *testing.T) {
 		"a role that is no role":           {inGroup, inSubscription + "/providers/Microsoft.Authorization/roleAssignments/" + fakeazure.SecretsUser, schedule, "Key Vault Secrets User", "", nil},
 		"a role that leaves its place":     {inGroup, inSubscription + "/providers/Microsoft.Authorization/roleDefinitions/..", schedule, "Key Vault Secrets User", "", nil},
 		"a role with more to it":           {inGroup, inSubscription + role + "/x", schedule, "Key Vault Secrets User", "", nil},
+		"a role with more before its name": {inGroup, inSubscription + at + "x" + fakeazure.SecretsUser, schedule, "Key Vault Secrets User", "", nil},
+		"a role with more after its name":  {inGroup, inSubscription + role + "x", schedule, "Key Vault Secrets User", "", nil},
+		"a role with a question":           {inGroup, inSubscription + at + "x?y=" + fakeazure.SecretsUser, schedule, "Key Vault Secrets User", "", nil},
+		"a role with an escape":            {inGroup, inSubscription + at + "..%2F" + fakeazure.SecretsUser, schedule, "Key Vault Secrets User", "", nil},
 		"no role":                          {inGroup, "", schedule, "Key Vault Secrets User", "", nil},
 		"an eligibility without a name":    {inGroup, inSubscription + role, "", "Key Vault Secrets User", "", nil},
 		"an eligibility with an odd name":  {inGroup, inSubscription + role, inGroup + "/providers/Microsoft.Authorization/roleEligibilitySchedules/../x", "Key Vault Secrets User", "", nil},
@@ -632,6 +637,24 @@ func TestRolesThatRead(t *testing.T) {
 		d.Properties.Permissions = []permission{{Data: tt.data, Not: tt.not}}
 		if got := d.reads(); got != tt.want {
 			t.Errorf("%q without %q: got %v", tt.data, tt.not, got)
+		}
+	}
+	// A role can have several parts. What one of them takes away, it takes from
+	// what it gives itself, and not from what another part gives.
+	const get = "Microsoft.KeyVault/vaults/secrets/getSecret/action"
+	for _, tt := range []struct {
+		parts []permission
+		want  bool
+	}{
+		{[]permission{{Data: []string{get}}, {Not: []string{"*"}}}, true},
+		{[]permission{{Data: []string{get}, Not: []string{get}}, {Data: []string{get}}}, true},
+		{[]permission{{Data: []string{get}, Not: []string{get}}, {Data: []string{"Microsoft.Storage/*"}}}, false},
+		{[]permission{{}, {Data: []string{"*"}}}, true},
+	} {
+		var d definition
+		d.Properties.Permissions = tt.parts
+		if got := d.reads(); got != tt.want {
+			t.Errorf("%+v: got %v", tt.parts, got)
 		}
 	}
 }
@@ -899,6 +922,39 @@ func TestActivateRefused(t *testing.T) {
 		if p := Explain(err); p == nil || p.Reason != want || p.Message == "" || got != (Activation{}) {
 			t.Errorf("%s: got %+v, %+v", body, got, p)
 		}
+	}
+	// A fault of Azure's is no such no, whatever it calls itself: the role may
+	// be on.
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPut {
+			return false
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":{"code":"RoleAssignmentExists","message":"The Role assignment already exists."}}`))
+		return true
+	}
+	got, err := client.Activate(t.Context(), role, user, time.Hour, "x")
+	if p := Explain(err); p == nil || p.Reason != Unsure || got != (Activation{}) {
+		t.Errorf("got %+v, %+v", got, p)
+	}
+}
+
+// Azure knows a request by the name that Strongroom makes up for it. Every
+// activation has a new one, so none is taken for a request that Azure has had
+// before.
+func TestEveryActivationHasItsOwnName(t *testing.T) {
+	client, az, known := listed(t, refused(eligible(fakeazure.SecretsUser, inGroup), eligible(fakeazure.Administrator, inGroup)))
+	found, why, err := client.Eligible(t.Context(), known)
+	if err != nil || why != nil || len(found) != 2 {
+		t.Fatalf("got %q, %v, %v", roles(found), why, err)
+	}
+	for _, role := range found {
+		if got, err := client.Activate(t.Context(), role, user, time.Hour, "x"); err != nil || got != (Activation{Outcome: Active}) {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+	}
+	if sent := changes(az); len(sent) != 2 || sent[0] == sent[1] {
+		t.Errorf("sent %q", sent)
 	}
 }
 
