@@ -116,7 +116,7 @@ export function Table({ vault, items, busy, asked, columns, choose, order, sort,
     focus: () => box.current!.focus(),
     enter: () => {
       box.current!.focus();
-      if (at < 0) go(0);
+      if (at < 0 && !several.size) go(0); // several rows can be selected without one that the keyboard is on
     },
   }));
 

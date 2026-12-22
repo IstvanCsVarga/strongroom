@@ -229,6 +229,21 @@ test("Ctrl and A are for the list only while it has the keyboard, and for a fiel
   expect(details("signing")).toBeTruthy();
 });
 
+// The way from the search into the list selects the first row, for the arrows to go on from. That is for a list with nothing selected.
+test("going from the search into the list leaves several selected rows as they are", async () => {
+  const user = await open("payments-prod");
+  await row("api-token");
+  act(() => grid().focus());
+  await user.keyboard("{Control>}a{/Control}");
+  expect(selected()).toHaveLength(5);
+  expect(grid().hasAttribute("aria-activedescendant")).toBe(false); // none was selected before, so the keyboard is on no row
+  await user.keyboard("{Control>}f{/Control}");
+  expect(document.activeElement).toBe(search());
+  await user.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(grid());
+  expect(selected()).toHaveLength(5);
+});
+
 // It is still the selected one when it comes back to a list that it has left, which rows that were several are not.
 test("one row that Shift, or Ctrl and A, select alone is selected as one row is", async () => {
   const user = await open("payments-prod", "db-password");
