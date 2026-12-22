@@ -12,7 +12,7 @@ type Props = {
   shown: boolean;
   /** back gets what is back, or nothing if something may be. */
   back: (kind?: Kind, name?: string) => void;
-  /** tell says in the vault what has come of something when this is not on screen. wrong is for what the user has to look at here. */
+  /** tell has the vault say something for this while it is not on screen: what is on its way, and what has come of it. Each takes the place of the one before, and no text takes it away. wrong is for what the user has to look at here. */
   tell: (text: string, wrong?: boolean) => void;
   close: () => void;
 };
@@ -56,6 +56,14 @@ export function DeletedDialog({ vault, shown, back, tell, close }: Props) {
   const now = useRef({ shown, back, tell, close });
   now.current = { shown, back, tell, close };
   const busy = !!coming || !!going;
+  // While this is not on screen, the vault says for it that something is on its way. Once it is, it says everything itself.
+  useEffect(() => {
+    if (shown) tell("");
+    else if (coming) tell(`Bringing ${called(coming)} back…`);
+    else if (going) tell(`Purging ${called(going)}…`);
+  }, [shown, coming, going]);
+  /** outside has the vault say what has come of something, if this is not on screen by then. */
+  const outside = (text: string, wrong?: boolean) => now.current.shown || now.current.tell(text, wrong);
   // The last one that was deleted is first, whatever its kind.
   const left = kinds
     .flatMap((kind) => (read[kind].value ?? []).map((d) => ({ ...d, kind })))
@@ -85,8 +93,9 @@ export function DeletedDialog({ vault, shown, back, tell, close }: Props) {
     recover[row.kind](vault, row.name).then(
       (yes) => {
         setComing(null);
-        if (!yes) return;
+        if (!yes) return outside(""); // it is not on its way any more, and there is nothing to tell
         now.current.back(row.kind, row.name);
+        outside(`${called(row, "The")} is back${row.kind === Kind.Certificate ? ", with its key and its secret" : ""}.`);
         if (now.current.shown) leave();
       },
       (e) => {
@@ -107,16 +116,16 @@ export function DeletedDialog({ vault, shown, back, tell, close }: Props) {
     remove[row.kind](vault, row.name).then(
       (yes) => {
         setGoing(null);
-        if (!yes) return;
+        if (!yes) return outside(""); // it is not on its way any more, and there is nothing to tell
         setPurged((old) => [...old, row]);
-        if (!now.current.shown) now.current.tell(`${called(row, "The")} was purged. Its name is free again.`);
+        outside(`${called(row, "The")} was purged. Its name is free again.`);
       },
       (e) => {
         setGoing(null);
         setTrouble({ problem: problem(e), change: "purge", kind: row.kind });
         // It may be purged all the same, or it is not what the list shows any more.
         read[row.kind].reload();
-        if (!now.current.shown) now.current.tell(unsure(e) ? `It is not clear whether ${called(row)} was purged. The deleted items say more.` : `The purge of ${called(row)} went wrong. The deleted items say why.`, true);
+        outside(unsure(e) ? `It is not clear whether ${called(row)} was purged. The deleted items say more.` : `The purge of ${called(row)} went wrong. The deleted items say why.`, true);
       },
     );
   };

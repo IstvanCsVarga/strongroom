@@ -78,7 +78,10 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const [saved, setSaved] = useState<Item>();
   const [removal, setRemoval] = useState<Removal | null>(null);
   const [restoring, setRestoring] = useState<Restoring | null>(null);
-  const [news, setNews] = useState<{ text: string; bin?: boolean; wrong?: boolean } | null>(null); // what has come of something that the user wanted
+  const [news, setNews] = useState<{ text: string; bin?: boolean } | null>(null); // what has come of something that the user wanted
+  // What the deleted items say while they are not on screen: what is on its way there, or what has come of it. That can
+  // be minutes after it was asked for. It is not news: nothing else takes it away, and it takes nothing else away.
+  const [word, say] = useState<{ text: string; wrong?: boolean } | null>(null);
   const [looking, look] = useState(false); // at what was deleted
   const [guarded, guard] = useState(false); // looking at how the vault is protected
   const [made, setMade] = useState(""); // the last version that the user has added
@@ -304,9 +307,9 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   };
   const back = (of?: Kind, thing?: string) => {
     refresh();
-    if (!of || !thing) return;
-    // Whoever has left the deleted items is at something else by now, and stays there.
-    if (active && looking) present(thing, of);
+    // Whoever has closed the deleted items is at something else by now, and stays there. Those tell in their own line that it is back.
+    if (!of || !thing || !looking) return;
+    if (active) present(thing, of);
     setNews({ text: of === Kind.Certificate ? `${thing} is back, with its key and its secret.` : `${thing} is back.` });
   };
   // What the list shows can be saved or copied, once it is certain that it shows all.
@@ -441,10 +444,16 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
             </p>
           )}
           {news && (
-            <p className={news.wrong ? "partly" : "partly done"}>
-              {news.wrong && <Icon.Warning />}
+            <p className="partly done">
               <span>{news.text}</span>
               {news.bin && <button onClick={() => look(true)}>Deleted items</button>}
+            </p>
+          )}
+          {word && (
+            <p className={word.wrong ? "partly" : "partly done"}>
+              {word.wrong && <Icon.Warning />}
+              <span>{word.text}</span>
+              {word.wrong && <button onClick={() => look(true)}>Deleted items</button>}
             </p>
           )}
           {problem ? <p className="partly">{capital(problem.message)}</p> : found && settled && <p className="unseen">{shown.length || "Nothing"} found</p>}
@@ -537,7 +546,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
         )}
         {/* Not a part of the details, which can go away while the user types. */}
         {active && choosing && <ColumnsDialog close={() => choose(false)} />}
-        <DeletedDialog vault={name} shown={active && looking} back={back} tell={(text, wrong) => setNews({ text, bin: wrong, wrong })} close={() => look(false)} />
+        <DeletedDialog vault={name} shown={active && looking} back={back} tell={(text, wrong) => say(text ? { text, wrong } : null)} close={() => look(false)} />
         {active && guarded && <ProtectionDialog vault={name} close={() => guard(false)} />}
         {active && writing && <SecretDialog vault={name} {...writing} saved={save} many={many} close={() => write(null)} />}
       </section>
