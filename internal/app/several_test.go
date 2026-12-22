@@ -645,7 +645,7 @@ func TestSeveralOnlyAzureSaysWhatIsMissing(t *testing.T) {
 				return true
 			}
 			got, err := change.do(f, t.Context(), names)
-			if err != nil || got == nil || (got.Problem == nil) != (tt.want.Failed == "") || got.Problem != nil && (got.Problem.Reason != azure.Other || got.Problem.Message == "") {
+			if err != nil || got == nil || (got.Problem == nil) != (tt.want.Failed == "") || got.Problem != nil && (got.Problem.Reason != azure.Other || !strings.Contains(got.Problem.Message, "something on the way, such as a proxy, answered 404")) {
 				t.Fatalf("%s, %s: got %+v, %v", name, what, got, err)
 			}
 			if tt.want.Problem = got.Problem; !reflect.DeepEqual(got, &tt.want) || len(f.changes()) != len(tt.want.Done) {

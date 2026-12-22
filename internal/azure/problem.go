@@ -142,7 +142,12 @@ func explainResponse(refused *azcore.ResponseError) *Problem {
 	message.WriteString(body.Error.Message)
 	p := &Problem{Reason: Other, Message: strings.TrimSpace(strings.ReplaceAll(message.String(), "\r\n", "\n"))}
 	if p.Message == "" {
-		p.Message = fmt.Sprintf("Azure answered %d %s", refused.StatusCode, http.StatusText(refused.StatusCode))
+		who := "Azure"
+		// As below: a 404 without a code is not in the form of Azure's errors.
+		if refused.StatusCode == http.StatusNotFound && body.Error.Code == "" {
+			who = "something on the way, such as a proxy,"
+		}
+		p.Message = fmt.Sprintf("%s answered %d %s", who, refused.StatusCode, http.StatusText(refused.StatusCode))
 	}
 	if m := clientAddress.FindStringSubmatch(p.Message); m != nil {
 		if a, err := netip.ParseAddr(m[1]); err == nil {
