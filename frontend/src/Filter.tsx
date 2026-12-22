@@ -5,7 +5,8 @@ import * as Icon from "./icons";
 /** by is what the vaults are filtered by, in the order of the panel. Each tells what a vault has of it. */
 const by = {
   Subscription: (v: Vault) => v.subscriptionId,
-  "Resource group": (v: Vault) => `${v.subscriptionId}/${v.resourceGroup}`, // two subscriptions can have one of the same name
+  // Two subscriptions can have one of the same name. To Azure it is the same name with other capitals.
+  "Resource group": (v: Vault) => `${v.subscriptionId}/${v.resourceGroup.toLowerCase()}`,
   Region: (v: Vault) => v.location,
 };
 type By = keyof typeof by;
@@ -33,12 +34,17 @@ export const key = (c: Choice) => `${c.by}/${c.id}`;
 const called = (c: Choice) => (!c.apart ? c.name : c.by === "Subscription" ? `${c.name} ${c.apart}` : `${c.name} in ${c.apart}`);
 
 /** twins gives each choice whose name another one has as well what tells the two apart. */
-const twins = (all: Choice[], apart: (c: Choice) => string) => all.map((c) => (all.some((other) => other !== c && other.name === c.name) ? { ...c, apart: apart(c) } : c));
+const twins = (all: Choice[], apart: (c: Choice) => string) => all.map((c) => (all.some((other) => other !== c && other.name.toLowerCase() === c.name.toLowerCase()) ? { ...c, apart: apart(c) } : c));
 
-/** lines are the choices of one kind that these vaults have, in the order of the list: by name, and subscriptions without one last. */
+/**
+ * lines are the choices of one kind that these vaults have, in the order of the list: by name, and subscriptions
+ * without one last. Each is called as its first vault has it. A vault that has nothing of the kind adds no line:
+ * nobody could tell what one without a word is for.
+ */
 function lines(kind: By, vaults: Vault[], name: (v: Vault) => string) {
   const found = new Map<string, Choice>();
   for (const v of vaults) {
+    if (!name(v)) continue;
     const id = by[kind](v);
     const line = found.get(id) ?? { by: kind, id, name: name(v), vaults: 0, of: v };
     found.set(id, { ...line, vaults: line.vaults + 1 });

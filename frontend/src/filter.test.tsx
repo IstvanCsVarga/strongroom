@@ -207,6 +207,33 @@ test("a resource group whose name two subscriptions have is a choice in each, an
   expect(listed()).toEqual([["Production", ["payroll-prod"]]]);
 });
 
+// To Azure, RG-People and rg-people are one resource group. It gives the name back as each vault was made with it.
+test("a resource group that is written with other capitals is the same choice", async () => {
+  const user = await begin([
+    at("a-one", "Production", "RG-People", "westeurope"),
+    at("b-two", "Production", "rg-people", "westeurope"),
+    at("c-three", "Production", "rg-web", "westeurope"),
+    at("d-four", "Development", "Rg-People", "westeurope"),
+  ]);
+  await user.click(button());
+  // As the first vault has it. The one of the same name in another subscription is still another one.
+  expect(lines("Resource group")).toEqual(["Rg-People Development 1 vault", "RG-People Production 2 vaults", "rg-web 1 vault"]);
+  await user.click(line("RG-People Production"));
+  expect(listed()).toEqual([["Production", ["a-one", "b-two"]]]);
+  expect(labels()).toEqual(["Remove the filter RG-People in Production"]);
+  await user.click(line("Production"));
+  expect(lines("Resource group")).toEqual(["x RG-People 2 vaults", "rg-web 1 vault"]);
+});
+
+// Nobody could tell what a line without a word is for.
+test("a vault without a resource group or a region adds no line to the filter", async () => {
+  const user = await begin([at("a-one", "Production", "", ""), at("b-two", "Production", "rg-web", "westeurope")]);
+  await user.click(button());
+  expect(["Subscription", "Resource group", "Region"].map(lines)).toEqual([["Production 2 vaults"], ["rg-web 1 vault"], ["westeurope 1 vault"]]);
+  await user.click(line("westeurope"));
+  expect(listed()).toEqual([["Production", ["b-two"]]]);
+});
+
 // Azure lets two subscriptions have one name. Only their IDs tell them apart then, and the start of one is enough.
 test("subscriptions of the same name say the start of their IDs, also behind their resource groups", async () => {
   const [first, second] = ["0b1f6471-1bf0-4dda-aec3-cb9272f09590", "9f3c2a10-5d4e-4b6a-8c7d-1e2f3a4b5c6d"];
