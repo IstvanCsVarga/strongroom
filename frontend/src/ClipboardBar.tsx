@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Kind, problem, service, type Problem } from "./api";
+import { Kind, problem, Reason, service, type Problem } from "./api";
 import type { Place, Secret } from "./context";
 import { Copy } from "./icons";
-import { capital, Trouble } from "./Trouble";
+import { capital, Trouble, type Closed } from "./Trouble";
 
 type Copied = {
   /**
@@ -10,8 +10,8 @@ type Copied = {
    * is Infinity. What is plain is no secret, and nobody has to look after it.
    */
   there?: { what: string; until: number; plain?: boolean };
-  /** last is a try that has not put anything there, or not yet. */
-  last?: { name: string; problem?: Problem };
+  /** last is a try that has not put anything there, or not yet. refused is the vault that has refused a secret for lack of a role, and when. */
+  last?: { name: string; problem?: Problem; refused?: { vault: string; at: number } };
 };
 
 const password = (file: string) => `the password for ${file}`;
@@ -28,20 +28,24 @@ export function useClipboard() {
     const there = { what, until: seconds ? Date.now() + seconds * 1000 : Infinity, plain };
     setCopied(({ last }) => ({ there, last: mine === tries.current.last ? undefined : last }));
   };
-  const take = (name: string, what: string, call: PromiseLike<number>, plain?: boolean) => {
+  const take = (name: string, what: string, call: PromiseLike<number>, plain?: boolean, vault?: string) => {
     const mine = ++tries.current.last;
     setCopied(({ there }) => ({ there, last: { name } }));
     call.then(
       (seconds) => put(mine, what, seconds, plain),
       // Go leaves what is on the clipboard there.
-      (e) => mine === tries.current.last && setCopied(({ there }) => ({ there, last: { name, problem: problem(e) } })),
+      (e) => {
+        if (mine !== tries.current.last) return;
+        const failed = problem(e);
+        setCopied(({ there }) => ({ there, last: { name, problem: failed, refused: vault && failed.reason === Reason.NoRole ? { vault, at: Date.now() } : undefined } }));
+      },
     );
   };
   return {
     copied,
     copy: ({ vault, name, version = "", older, part = "" }: Secret) => {
       const only = [part && "a part", older && "an older version"].filter(Boolean).join(" of ");
-      take(name, `${name} from ${vault}${only && ` (only ${only})`}`, service.Copy(vault, name, version, part));
+      take(name, `${name} from ${vault}${only && ` (only ${only})`}`, service.Copy(vault, name, version, part), false, vault);
     },
     copyAddress: ({ vault, kind = Kind.$zero, name = "", version = "", reference = false }: Place) => {
       // With a version it stays with that version, also when the item gets a new one.
@@ -70,7 +74,8 @@ export function useClipboard() {
   };
 }
 
-export function ClipboardBar({ copied: { there, last }, clear, gone, forget }: Pick<ReturnType<typeof useClipboard>, "copied" | "clear" | "gone" | "forget">) {
+/** ClipboardBar says what has become of a copy. has is what a vault has for a secret that it has refused for lack of a role. */
+export function ClipboardBar({ copied: { there, last }, clear, gone, forget, has }: Pick<ReturnType<typeof useClipboard>, "copied" | "clear" | "gone" | "forget"> & { has?: { vault: string; closed: Closed } }) {
   const [now, setNow] = useState(Date.now());
   const [seen, setSeen] = useState(0); // when Go has last said that it is still there
   // The buttons go away once they have done their job. Then the keyboard goes
@@ -117,7 +122,8 @@ export function ClipboardBar({ copied: { there, last }, clear, gone, forget }: P
         if (!e.currentTarget.contains(e.relatedTarget)) before.current = e.relatedTarget;
       }}
     >
-      {last?.problem && <Trouble problem={last.problem} />}
+      {/* What a vault has is for the copy that it has refused so, and for nothing else that goes wrong here. */}
+      {last?.problem && <Trouble problem={last.problem} {...(has && has.vault === last.refused?.vault ? has.closed : undefined)} />}
       <div>
         {(there || last) && <Copy />}
         {/* The countdown is left out of what screen readers announce. */}

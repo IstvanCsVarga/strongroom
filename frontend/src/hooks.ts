@@ -185,6 +185,33 @@ export function useKeys(keys: Record<string, (e: KeyboardEvent) => void>) {
   }, []);
 }
 
+/**
+ * useOnePress lets one press of Enter be one action in the whole window. Enter presses again and again while it
+ * is held, and the keyboard can have gone on to something else by then, when what had it went away: nobody has
+ * pressed the key for that. So nothing in the page hears of Enter while it is still down, except a field of
+ * several lines, where it makes lines.
+ */
+export function useOnePress() {
+  useEffect(() => {
+    const held = (e: KeyboardEvent) => {
+      if (e.key !== "Enter" || !e.repeat || e.target instanceof HTMLTextAreaElement) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    document.addEventListener("keydown", held, true);
+    return () => document.removeEventListener("keydown", held, true);
+  }, []);
+}
+
+/**
+ * unheld keeps Enter from pressing a button while the key is still down. Enter presses again and again while it is
+ * held, and the keyboard can come to a button meanwhile, when what had it goes away. Nobody has pressed the key
+ * for that button then.
+ */
+export const unheld = (e: Pick<KeyboardEvent, "key" | "repeat" | "preventDefault">) => {
+  if (e.key === "Enter" && e.repeat) e.preventDefault();
+};
+
 /** enter goes to a field, ready to replace what it says. */
 export const enter = (field: HTMLInputElement | null) => {
   field?.focus();

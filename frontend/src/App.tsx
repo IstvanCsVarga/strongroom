@@ -2,9 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { problem, service, until, type Problem, type Settings, type State } from "./api";
 import { ClipboardBar, useClipboard } from "./ClipboardBar";
 import { AppContext, type App as AppState } from "./context";
-import { useLoad, useNearbyFocus } from "./hooks";
+import { useLoad, useNearbyFocus, useOnePress } from "./hooks";
 import { SignIn, Welcome } from "./SignIn";
-import { Notice, Trouble } from "./Trouble";
+import { Notice, Trouble, type Closed } from "./Trouble";
 import { UpdateNotice, useUpdate } from "./Updates";
 import { Workspace } from "./Workspace";
 
@@ -46,10 +46,12 @@ export default function App() {
   const [starts, setStarts] = useState(0);
   const [read, setRead] = useState(false); // the notice
   const { copy, copyAddress, copyName, copyPassword, holdsPassword, ...clipboard } = useClipboard();
+  const [has, setHas] = useState<{ vault: string; closed: Closed }>(); // what a vault has for the copy that it has refused for lack of a role
   const newest = useRef(-1);
   useTheme(settings?.theme);
   useNoGestures();
   useNearbyFocus();
+  useOnePress();
 
   const fail = useCallback((e: unknown) => {
     const shown = { problem: problem(e) };
@@ -102,6 +104,10 @@ export default function App() {
     askingCLI,
     enter,
     copy,
+    // The bar with the clipboard is no part of a vault, and only a vault knows which roles there are for its values.
+    uncopied: clipboard.copied.last?.refused,
+    explain: (vault, closed) => setHas(closed && { vault, closed }),
+    forget: clipboard.forget,
     copyAddress,
     copyName,
     copyPassword,
@@ -126,7 +132,7 @@ export default function App() {
   return (
     <AppContext.Provider value={app}>
       {session.signedIn ? <Workspace key={`${session.tenant} ${session.account}`} notices={notices} /> : <Welcome notices={notices} />}
-      <ClipboardBar {...clipboard} />
+      <ClipboardBar {...clipboard} has={has} />
       {asking !== null && <SignIn ask={asking} close={() => setAsking(null)} />}
     </AppContext.Provider>
   );

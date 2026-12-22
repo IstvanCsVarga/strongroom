@@ -1,6 +1,7 @@
 import { createContext } from "react";
 import type { Kind, Settings, State, Tenant, Update } from "./api";
 import type { Loaded } from "./hooks";
+import type { Closed } from "./Trouble";
 
 /** Secret is what to copy. */
 export type Secret = {
@@ -40,6 +41,12 @@ export type App = {
   /** enter shows the session that Go has changed to, unless there is a newer one. */
   enter: (s: State) => void;
   copy: (s: Secret) => void;
+  /** uncopied is the copy that a vault has refused for lack of a role, while the bar with the clipboard says so: which vault, and when. */
+  uncopied?: { vault: string; at: number };
+  /** explain takes what a vault has for the copy that it has refused so, and with nothing takes that back. */
+  explain: (vault: string, has?: Closed) => void;
+  /** forget takes away what the bar says of the last copy. */
+  forget: () => void;
   /** copyAddress copies where an item is, which is no secret. */
   copyAddress: (p: Place) => void;
   /** copyName copies what an item is called, which is none either. */
