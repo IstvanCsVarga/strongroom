@@ -227,7 +227,7 @@ test("several secrets are deleted after one question of Go, and the window says 
   // Go asks, with the names in the order of the list. The page asks nothing itself.
   expect(go.DeleteSecrets).toHaveBeenCalledExactlyOnceWith("payments-prod", ["api-token", "db-password"]);
   expect(screen.getByRole("dialog", { name: "Delete 2 secrets from payments-prod" })).toBeTruthy();
-  expect(said()).toEqual(["Deleting…"]);
+  expect(said()).toEqual(["Nothing is deleted before you have said yes."]);
   expect(box().queryByText(/so far/)).toBeNull(); // nothing is on its way before the yes
   go.Items.mockImplementation(() => new Promise(() => {})); // it does not take the whole list to see that
   await answer();
@@ -262,7 +262,7 @@ test("several secrets are switched off and on again, and the list shows it", asy
   await user.click(button("Switch off"));
   expect(go.EnableSecrets).toHaveBeenCalledExactlyOnceWith("payments-prod", ["api-token", "db-password", "old-token"], false);
   expect(screen.getByRole("dialog", { name: "Switch off 3 secrets in payments-prod" })).toBeTruthy();
-  expect(said()).toEqual(["Switching off…"]);
+  expect(said()).toEqual(["Nothing is switched before you have said yes."]);
   await answer();
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByText("3 secrets were switched off.").closest("[role=status]")).toBeTruthy();
@@ -309,6 +309,23 @@ test("a no to the question changes nothing, and nothing is said", async () => {
   expect(news()).not.toMatch(/were|was/);
   expect(screen.queryByRole("alert")).toBeNull();
   expect(go.Items.mock.calls.length).toBe(reads);
+});
+
+// Until the yes, Go only reads the list of the vault and asks. Once it has heard the yes, it says how many secrets there are to change.
+test.each([
+  ["Delete…", "Nothing is deleted before you have said yes.", "Deleting…"],
+  ["Switch off", "Nothing is switched before you have said yes.", "Switching off…"],
+  ["Switch on", "Nothing is switched before you have said yes.", "Switching on…"],
+])("%s says that nothing is changed before the yes, and what happens after it", async (name, before, then) => {
+  const user = await some("api-token", "db-password", "old-token");
+  later(name === "Delete…" ? go.DeleteSecrets : go.EnableSecrets);
+  await user.click(button(name));
+  expect(said()).toEqual([before]);
+  await after(600); // Go has said by now how far it is: nowhere
+  expect(said()).toEqual([before]);
+  go.Creating.mockResolvedValue({ done: 0, of: 2 });
+  await after(600);
+  expect(said()).toEqual([then]);
 });
 
 // Whoever closes the dialog would never hear what was done, and a change that is on its way would be cut off.
@@ -599,6 +616,7 @@ test("a change that runs stays in sight when another vault opens meanwhile", asy
   const user = await some("api-token", "db-password");
   await user.click(screen.getByRole("button", { name: "build-agents" }));
   const answer = later(go.DeleteSecrets);
+  go.Creating.mockResolvedValue({ done: 1, of: 2 });
   await user.click(button("Delete…"));
   await act(async () => allow(true));
   expect(screen.getByRole("tab", { name: "build-agents, not looked at yet" })).toBeTruthy();

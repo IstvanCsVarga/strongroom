@@ -11,10 +11,11 @@ export type Report = Changed;
 /** Changing is what the user wants done to several secrets, and what Go says of it once it has ended. */
 export type Changing = { how: "delete" | "on" | "off"; names: string[]; done?: Report };
 
+const switched = "Nothing is switched before you have said yes.";
 const words = {
-  delete: { title: "Delete", where: "from", busy: "Deleting…", done: "deleted", already: "so" },
-  on: { title: "Switch on", where: "in", busy: "Switching on…", done: "switched on", already: "on" },
-  off: { title: "Switch off", where: "in", busy: "Switching off…", done: "switched off", already: "off" },
+  delete: { title: "Delete", where: "from", first: "Nothing is deleted before you have said yes.", busy: "Deleting…", done: "deleted", already: "so" },
+  on: { title: "Switch on", where: "in", first: switched, busy: "Switching on…", done: "switched on", already: "on" },
+  off: { title: "Switch off", where: "in", first: switched, busy: "Switching off…", done: "switched off", already: "off" },
 };
 
 /** count is a number of secrets in words. */
@@ -66,7 +67,8 @@ export function ChangeDialog({ vault, how, names, done, close }: Changing & { va
   return (
     <Dialog title={`${say.title} ${count(names.length)} ${say.where} ${vault}`} close={close} stay={busy}>
       <div role="status" className="outcome">
-        {busy && <p>{waiting ? "Waiting for Azure to finish…" : !stopping ? say.busy : far?.of ? "Stopping after the secret that is on its way…" : "Stopping…"}</p>}
+        {/* Until the yes, Go reads the list of the vault and asks. It only says how many secrets there are to change once it has begun. */}
+        {busy && <p>{waiting ? "Waiting for Azure to finish…" : !stopping ? (far?.of ? say.busy : say.first) : far?.of ? "Stopping after the secret that is on its way…" : "Stopping…"}</p>}
         {done && (
           <>
             {/* The one where it has stopped may have been changed as well, so nobody hears that none was. */}
