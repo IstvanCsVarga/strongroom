@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Outcome, Place, problem, Refusal, service, type Activation, type Eligibility, type EligibleRole, type Problem } from "./api";
 import { Dialog } from "./Dialog";
 import { date } from "./format";
@@ -38,7 +38,17 @@ export function ActivateDialog({ vault, found, active, close }: Props) {
   const [trouble, setTrouble] = useState<Problem | null>(null);
   const [said, setSaid] = useState<Activation | null>(null); // what has become of a request after which the dialog stays
   const submit = useRef<HTMLButtonElement>(null);
+  const time = useRef<HTMLSelectElement>(null);
+  const reason = useRef<HTMLInputElement>(null);
   const label = useId();
+  // Azure's no to something that the user can change here is said at that field, and the keyboard goes there.
+  const tooLong = said?.refusal === Refusal.TooLong;
+  const noReason = said?.refusal === Refusal.NeedsReason;
+  useEffect(() => {
+    if (tooLong) time.current!.focus();
+    if (noReason) reason.current!.focus();
+  }, [said]);
+  const sent = !!said && said.outcome !== Outcome.Refused; // Azure has the request, so there is nothing to cancel
   // What was said is about the choice that it was said for.
   const forget = () => {
     setTrouble(null);
@@ -93,11 +103,12 @@ export function ActivateDialog({ vault, found, active, close }: Props) {
               </label>
             ))}
           </fieldset>
-          <Field label="Active for">
+          <Field label="Active for" hint={tooLong && said.message}>
             {(field) => (
               <span className="select">
                 <select
                   {...field}
+                  ref={time}
                   value={minutes}
                   onChange={(e) => {
                     setMinutes(Number(e.target.value));
@@ -114,11 +125,12 @@ export function ActivateDialog({ vault, found, active, close }: Props) {
               </span>
             )}
           </Field>
-          <Field label="Reason, which Azure keeps with the activation" hint="Not every role wants one.">
+          <Field label="Reason, which Azure keeps with the activation" hint={noReason ? said.message : "Not every role wants one."}>
             {(field) => (
               <input
                 {...field}
                 {...typed}
+                ref={reason}
                 maxLength={500}
                 value={why}
                 onChange={(e) => {
@@ -132,15 +144,22 @@ export function ActivateDialog({ vault, found, active, close }: Props) {
         {found.value?.problem && <p className="hint">{capital(found.value.problem.message)}</p>}
         {trouble && <Trouble problem={trouble} />}
         <div role="status" className="outcome">
-          {said && <p>{said.message}</p>}
+          {said && !tooLong && !noReason && <p>{said.message}</p>}
         </div>
         <div className="buttons">
-          <button type="button" aria-disabled={busy} onClick={leave}>
-            Cancel
-          </button>
-          <button ref={submit} className="primary" aria-disabled={busy}>
+          {!sent && (
+            <button type="button" aria-disabled={busy} onClick={leave}>
+              Cancel
+            </button>
+          )}
+          <button ref={submit} className={sent ? undefined : "primary"} aria-disabled={busy}>
             {busy ? "Activating…" : "Activate…"}
           </button>
+          {sent && (
+            <button type="button" autoFocus className="primary" onClick={leave}>
+              Done
+            </button>
+          )}
         </div>
       </form>
     </Dialog>

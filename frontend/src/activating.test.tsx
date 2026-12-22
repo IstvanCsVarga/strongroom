@@ -338,15 +338,131 @@ test("waiting for an active role ends after ten minutes, with what there is to a
 });
 
 const waits = "Azure has the request, but somebody has to approve it before the role is active. Ask whoever approves this role, then try the vault again.";
+const started = "Azure has the request, but has not said yet that the role is active. Try the vault again in a few minutes.";
+const tooLong = "Azure does not give this role for so long. Choose a shorter time.";
+const noReason = "Azure wants a reason for this role. Say why you need it.";
+const buttons = () => box().getAllByRole("button").map((b) => [b.textContent, b.className]);
 
-test("what else becomes of a request is said in the dialog, in Go's words", async () => {
+test.each([
+  ["somebody has to approve it", became(Outcome.Waiting, waits)],
+  ["Azure has not said yet that the role is active", became(Outcome.Started, started)],
+])("a request that Azure has, while %s, is said in Go's words, and the dialog is done with", async (_, outcome) => {
   const user = await asked();
   const tries = go.Items.mock.calls.length;
+  go.ActivateRole.mockResolvedValueOnce(outcome);
+  await user.click(pick("Key Vault Administrator"));
+  await user.click(send());
+  await waitFor(() => expect(said()).toBe(outcome.message));
+  // The request is with Azure, so there is nothing to cancel. The other role can still be asked for.
+  expect(buttons()).toEqual([["Activate…", ""], ["Done", "primary"]]);
+  expect(document.activeElement).toBe(box().getByRole("button", { name: "Done" }));
+  expect(box().queryByRole("alert")).toBeNull();
+  expect(time().closest("fieldset")!.disabled).toBe(false);
+  expect(chosen()).toEqual(["Key Vault Administrator"]);
+  await user.click(box().getByRole("button", { name: "Done" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  // The vault is as shut as before, and the user tries it when Go's words say so.
+  expect(screen.queryByText(/Waiting for Azure to let you in/)).toBeNull();
+  expect(go.Items.mock.calls.length).toBe(tries);
+  expect(ways()).toEqual(["Activate a role…", "Give yourself access", "Try again"]);
+});
+
+test("what Azure has made of one request says nothing about another", async () => {
+  const user = await asked();
+  for (const change of [() => user.click(pick("Key Vault Administrator")), () => user.selectOptions(time(), "2 hours"), () => user.type(reason(), "x")]) {
+    go.ActivateRole.mockResolvedValueOnce(became(Outcome.Waiting, waits));
+    await user.click(send());
+    await waitFor(() => expect(said()).toBe(waits));
+    await change();
+    expect(said()).toBe("");
+    expect(buttons()).toEqual([["Cancel", ""], ["Activate…", "primary"]]);
+  }
+  // Nor does the next request start with it.
   go.ActivateRole.mockResolvedValueOnce(became(Outcome.Waiting, waits));
   await user.click(send());
   await waitFor(() => expect(said()).toBe(waits));
-  expect(screen.queryByText(/Waiting for Azure to let you in/)).toBeNull();
-  expect(go.Items.mock.calls.length).toBe(tries); // the vault is as shut as before
+  go.ActivateRole.mockImplementationOnce(() => new Promise(() => {}));
+  await user.click(send());
+  expect(said()).toBe("");
+  expect(buttons()).toEqual([["Cancel", ""], ["Activating…", "primary"]]);
+});
+
+test("a time that Azure does not give is said at the time, where the keyboard goes", async () => {
+  const user = await asked();
+  await user.click(pick("Key Vault Administrator"));
+  await user.selectOptions(time(), "8 hours");
+  await user.type(reason(), "on call");
+  go.ActivateRole.mockResolvedValueOnce(became(Outcome.Refused, tooLong, Refusal.TooLong));
+  await user.click(send());
+  await waitFor(() => expect(document.activeElement).toBe(time()));
+  // A screen reader says it with the field that the keyboard is on now.
+  expect(box().getByRole("combobox", { description: tooLong })).toBe(time());
+  expect(box().getAllByText(tooLong)).toHaveLength(1);
+  expect(said()).toBe("");
+  expect(box().queryByRole("alert")).toBeNull();
+  expect(box().getByRole("textbox", { description: "Not every role wants one." })).toBe(reason());
+  // What was entered stays, and nothing was activated: there is still something to cancel.
+  expect([chosen(), time().value, reason().value]).toEqual([["Key Vault Administrator"], "480", "on call"]);
+  expect(buttons()).toEqual([["Cancel", ""], ["Activate…", "primary"]]);
+  await user.selectOptions(time(), "4 hours");
+  expect(box().queryByText(tooLong)).toBeNull();
+  expect(time().getAttribute("aria-describedby")).toBeNull();
+  await user.click(send());
+  expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "p9XuB2", 240, "on call"]);
+});
+
+test("a reason that Azure wants is asked for at the reason, where the keyboard goes", async () => {
+  const user = await asked();
+  await user.selectOptions(time(), "2 hours");
+  go.ActivateRole.mockResolvedValueOnce(became(Outcome.Refused, noReason, Refusal.NeedsReason));
+  await user.click(send());
+  await waitFor(() => expect(document.activeElement).toBe(reason()));
+  expect(box().getByRole("textbox", { description: noReason })).toBe(reason());
+  expect(box().getAllByText(noReason)).toHaveLength(1);
+  expect(said()).toBe("");
+  expect(box().queryByRole("alert")).toBeNull();
+  expect(time().getAttribute("aria-describedby")).toBeNull();
+  expect([chosen(), time().value]).toEqual([["Key Vault Secrets User"], "120"]);
+  expect(buttons()).toEqual([["Cancel", ""], ["Activate…", "primary"]]);
+  // The user types it right there.
+  go.ActivateRole.mockResolvedValueOnce(became(Outcome.Active, active));
+  await user.keyboard("o");
+  expect(box().getByRole("textbox", { description: "Not every role wants one." })).toBe(reason());
+  await user.keyboard("n call{Enter}");
+  expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Zk3vQ7", 120, "on call"]);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+test.each([
+  [Refusal.NeedsTicket, "Azure wants a ticket number for this role, and Strongroom cannot send one. Activate the role in the Azure portal."],
+  [Refusal.SecondFactor, "Azure wants you to sign in again with a second factor for this role. Strongroom cannot do that step, but the Azure portal can: activate the role there."],
+  [Refusal.Denied, "Azure says that the request was denied. Ask whoever approves this role."],
+  [Refusal.NotEligible, "Azure says that you are not eligible for this role any more. Ask whoever gave it to you."],
+  ["invented-later" as Refusal, "Azure said no to the request."],
+])("a no that the user can do nothing about here is said in Go's words, and the form stays as it is: %s", async (refusal, message) => {
+  const user = await asked();
+  const tries = go.Items.mock.calls.length;
+  await user.click(pick("Key Vault Administrator"));
+  await user.selectOptions(time(), "2 hours");
+  await user.type(reason(), "on call");
+  go.ActivateRole.mockResolvedValueOnce(became(Outcome.Refused, message, refusal));
+  await user.click(send());
+  await waitFor(() => expect(said()).toBe(message));
+  expect(box().getAllByText(message)).toHaveLength(1);
+  expect(box().queryByRole("alert")).toBeNull();
+  // The keyboard stays where it was, and so does what was entered. Nothing was activated.
+  expect(document.activeElement).toBe(send());
+  expect([chosen(), time().value, reason().value]).toEqual([["Key Vault Administrator"], "120", "on call"]);
+  expect(time().closest("fieldset")!.disabled).toBe(false);
+  expect(time().getAttribute("aria-describedby")).toBeNull();
+  expect(box().getByRole("textbox", { description: "Not every role wants one." })).toBe(reason());
+  expect(buttons()).toEqual([["Cancel", ""], ["Activate…", "primary"]]);
+  // The other role may do.
+  await user.click(pick("Key Vault Secrets User"));
+  expect(said()).toBe("");
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(go.Items.mock.calls.length).toBe(tries);
 });
 
 test("a request that Go or Azure does not take is explained in the dialog, in their words", async () => {
