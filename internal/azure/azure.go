@@ -16,6 +16,7 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
+	azlog "github.com/Azure/azure-sdk-for-go/sdk/azcore/log"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resourcegraph/armresourcegraph"
@@ -48,6 +49,14 @@ type vaultClient struct {
 	keys         *azkeys.Client
 	certificates *azcertificates.Client
 }
+
+// The SDK writes what Azure answers to the terminal for whoever starts
+// Strongroom with AZURE_SDK_GO_LOGGING set, before Strongroom has seen the
+// answer, and Azure's no can repeat what it was sent. What Strongroom logs is
+// in its own words. The SDK reads that variable as the program starts, and
+// looks at what it has read with every request, without a lock. So this is
+// taken away here, before there is a request, and not when a client is made.
+func init() { azlog.SetListener(nil) }
 
 func New(cred azcore.TokenCredential, client *http.Client) *Client {
 	return &Client{

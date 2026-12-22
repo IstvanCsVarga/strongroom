@@ -35,6 +35,7 @@ type connection struct {
 	count    int                            // names the pages of open lists
 	texts    map[string]map[string][]string // by vault and item: what to search in
 	password azure.Value                    // of the certificate that was exported last
+	file     *chosenFile                    // what was chosen last for the import of a certificate, if it is still kept
 	look     Look                           // into all vaults: the last one, or the one that runs
 	found    []Found                        // what that has found
 	far      Progress                       // of a copy, an import or a change to several secrets: how far that has come

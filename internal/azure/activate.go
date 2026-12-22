@@ -145,16 +145,35 @@ var (
 // itself. That is what Go does not call printable, such as a line break or a
 // mark that turns the text around. Go calls some printable that nobody sees
 // either: the fillers that Unicode lists as ignorable, the marks that only
-// say how the character before them is drawn, and the blank of Braille.
+// say how the character before them is drawn, the blank of Braille, and the
+// two blanks among the Egyptian hieroglyphs, which count as letters.
 func hidden(r rune) bool {
-	return !unicode.IsPrint(r) || r == '\u2800' || unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+	return !unicode.IsPrint(r) || r == '\u2800' || r == '\U00013441' || r == '\U00013442' || unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
 }
 
 // Shown tells whether a text that somebody else has written can be in a
 // question as it is: all of it fits and can be seen, and it is more than
-// spaces. So it cannot pass for anything else, nor for nothing.
+// spaces. So it cannot pass for anything else, nor for nothing. Neither does
+// it cover what stands beside it: see piled.
 func Shown(text string, most int) bool {
-	return strings.Trim(text, " ") != "" && utf8.ValidString(text) && utf8.RuneCountInString(text) <= most && !strings.ContainsFunc(text, hidden)
+	return strings.Trim(text, " ") != "" && utf8.ValidString(text) && utf8.RuneCountInString(text) <= most && !strings.ContainsFunc(text, hidden) && !piled(text)
+}
+
+// piled tells whether a text has more than four marks in a row that are
+// drawn on the character before them, as accents are. A language writes a
+// few on a letter. Many of them stand on top of each other, over the lines
+// above and below.
+func piled(text string) bool {
+	row := 0
+	for _, r := range text {
+		if row++; !unicode.In(r, unicode.Mn, unicode.Me) {
+			row = 0
+		}
+		if row > 4 {
+			return true
+		}
+	}
+	return false
 }
 
 // reach tells how far a role reaches that is for scope, what that place is

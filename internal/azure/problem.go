@@ -44,6 +44,12 @@ const (
 	// vault, or not in this session. Reading the vault's roles again helps.
 	UnknownRole Reason = "unknown-role"
 	Other       Reason = "other"
+	// WrongPassword is for a file with a certificate that its password does
+	// not open, or that needs one.
+	WrongPassword Reason = "wrong-password"
+	// NoFile is for an import without a file: none was chosen for the vault,
+	// or Strongroom does not keep it any more.
+	NoFile Reason = "no-file"
 )
 
 type Problem struct {

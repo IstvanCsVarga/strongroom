@@ -50,7 +50,7 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 	o.OpenTerminal = openTerminal
 	o.Confirm = func(q app.Question) bool { return confirm(wails, window, q) }
 	o.SavePath = func(title, name string) (string, error) { return savePath(wails, window, title, name) }
-	o.OpenPath = func(title, ext string) (string, error) { return openPath(wails, window, title, ext) }
+	o.OpenPath = func(title string, ext ...string) (string, error) { return openPath(wails, window, title, ext...) }
 	// showTheme also says whether it is dark. On Linux it has to ask the desktop.
 	var showing sync.Mutex
 	showTheme := func() (dark bool) {

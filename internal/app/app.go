@@ -61,8 +61,8 @@ type Options struct {
 	// SavePath lets the user choose where to save a file with the given name.
 	// It is empty if they don't want to.
 	SavePath func(title, name string) (string, error)
-	// OpenPath does the same for a file to read, which ends in ext.
-	OpenPath func(title, ext string) (string, error)
+	// OpenPath does the same for a file to read, which ends in one of ext.
+	OpenPath func(title string, ext ...string) (string, error)
 	Version  string
 	Demo     bool
 	Notice   string // something the user should know at the start
@@ -82,6 +82,7 @@ type Service struct {
 	copies  atomic.Int64 // how often something was to be copied
 	copying sync.Mutex   // held while writing to the clipboard
 	asking  sync.Mutex   // held while a dialog is open
+	chosen  time.Time    // when the last dialog for a file to read has closed. Only with asking
 	sending atomic.Int32 // secrets that copies, imports and changes to several have on their way to Azure, of any session
 	leaving atomic.Bool  // quitting or closing the window was let through, by itself or by the user's yes
 	inside  sync.Mutex   // held while a look into all vaults runs
@@ -231,6 +232,9 @@ func (s *Service) refuse(wish int, p *Problem) (State, error) {
 
 // change needs s.mu.
 func (s *Service) change(c *connection) {
+	if s.conn != nil {
+		s.conn.keep(nil) // a file that was chosen for an import goes with its session
+	}
 	s.conn = c
 	s.changes++
 	clear(s.asked)
