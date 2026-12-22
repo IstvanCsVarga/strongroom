@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -234,6 +235,12 @@ func read(file []byte, password string) (Importable, error) {
 	return got, nil
 }
 
+// edges finds what loosely looks like the first or the last line of a part of
+// PEM, anywhere in a file: two or more dashes of any kind, and then BEGIN or
+// END in any capitals, with or without spaces in front of the word. What is
+// in a part has no dashes, so a part that was read has one of each.
+var edges = regexp.MustCompile(`(?i)[\p{Pd}\x{2212}]{2,}[\t\p{Zs}]*(BEGIN|END)`)
+
 // readPEM reads the private key and the certificates of a PEM file, and
 // leaves out the words that it has around them. A key can be in any of the
 // forms that OpenSSL writes. One that is encrypted is not opened: such a file
@@ -241,10 +248,13 @@ func read(file []byte, password string) (Importable, error) {
 // better.
 //
 // Nothing that looks like a part of the file is left out in silence. What
-// reads PEM skips a part that is damaged, and one that does not begin at the
-// start of a line, so the file is refused if it has more beginnings than
-// parts that were read. A part that is neither a certificate nor a private
-// key is refused as well, by what it is called.
+// reads PEM takes a part by its first and its last line, to the letter. It
+// skips a part that is damaged, one that does not begin at the start of a
+// line, and one whose first or last line is a little off, which another
+// program may read all the same. So the file is refused unless everything
+// in it that loosely looks like such a line belongs to a part that was read:
+// one first line and one last line for each. A part that is neither a
+// certificate nor a private key is refused as well, by what it is called.
 func readPEM(file []byte) (crypto.PrivateKey, []*x509.Certificate, error) {
 	// Some editors put a byte order mark in front of a text, and then the
 	// first part does not begin at the start of a line.
@@ -253,7 +263,15 @@ func readPEM(file []byte) (crypto.PrivateKey, []*x509.Certificate, error) {
 	for block, rest := pem.Decode(file); block != nil; block, rest = pem.Decode(rest) {
 		blocks = append(blocks, block)
 	}
-	if bytes.Count(file, []byte("-----BEGIN ")) > len(blocks) {
+	begins, ends := 0, 0
+	for _, line := range edges.FindAllSubmatch(file, -1) {
+		if strings.EqualFold(string(line[1]), "BEGIN") {
+			begins++
+		} else {
+			ends++
+		}
+	}
+	if begins != len(blocks) || ends != len(blocks) {
 		return nil, nil, &finding{Other, "the file has a part that Strongroom cannot read. It begins as a certificate or a key does, and is damaged or is not PEM"}
 	}
 	var key crypto.PrivateKey

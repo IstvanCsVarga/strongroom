@@ -412,6 +412,59 @@ func TestOpenCertificateRefuses(t *testing.T) {
 	}
 }
 
+// What reads PEM takes a part by its first and its last line, to the letter,
+// and passes over everything else. A line that is a little off hides its part
+// from Strongroom: with four dashes, a space too many, other capitals, a tab,
+// or the long dashes that an editor makes of two short ones. Another program
+// may read the part all the same, and Azure would get a file that the
+// question did not tell all of. So a file is refused if anything in it
+// loosely looks like such a line and is not one of a part that was read.
+func TestNoPartOfPEMIsLeftOutForALineThatIsALittleOff(t *testing.T) {
+	key, other := ecKey(elliptic.P256()), ecKey(elliptic.P256())
+	cert, chain := signed(key, nil), signed(other, nil)
+	good, more := asPEM(key, cert), asPEM(nil, chain)
+	whole, err := OpenCertificate(t.Context(), []byte(good+more), "")
+	if err != nil || whole.Others != 1 {
+		t.Fatalf("got %+v, %v", whole, err)
+	}
+	for name, file := range map[string]string{
+		"four dashes":                   good + strings.Replace(more, "-----BEGIN", "----BEGIN", 1),
+		"two dashes":                    good + strings.Replace(more, "-----BEGIN", "--BEGIN", 1),
+		"a space before BEGIN":          good + strings.Replace(more, "-----BEGIN ", "----- BEGIN ", 1),
+		"a no-break space before BEGIN": good + strings.Replace(more, "-----BEGIN ", "-----\u00a0BEGIN ", 1),
+		"Begin":                         good + strings.Replace(more, "-----BEGIN ", "-----Begin ", 1),
+		"begin":                         good + strings.Replace(more, "-----BEGIN ", "-----begin ", 1),
+		"a tab after BEGIN":             good + strings.Replace(more, "-----BEGIN ", "-----BEGIN\t", 1),
+		"a no-break space after BEGIN":  good + strings.Replace(more, "-----BEGIN ", "-----BEGIN\u00a0", 1),
+		"nothing after BEGIN":           good + strings.Replace(more, "-----BEGIN ", "-----BEGIN", 1),
+		"the long dashes of an editor":  good + strings.ReplaceAll(more, "-----", "\u2014\u2014-"),
+		"shorter dashes of an editor":   good + strings.ReplaceAll(more, "-----", "\u2013\u2013-"),
+		"minus signs":                   good + strings.ReplaceAll(more, "-----", "\u2212\u2212\u2212\u2212\u2212"),
+		"the first line is gone":        good + more[strings.Index(more, "\n")+1:],
+		"in front of the others":        strings.Replace(more, "-----BEGIN", "----BEGIN", 1) + good,
+		"in a line with other words":    good + "see " + strings.Replace(more, "-----BEGIN", "----BEGIN", 1),
+		"a second key":                  good + strings.Replace(asPEM(other), "-----BEGIN", "----BEGIN", 1),
+		// These were refused before, and still are.
+		"a last line with four dashes": good + strings.Replace(more, "-----END", "----END", 1),
+		"the last line is gone":        good + strings.Split(more, "-----END")[0],
+		"old line ends":                strings.ReplaceAll(good+more, "\n", "\r"),
+	} {
+		got, err := OpenCertificate(t.Context(), []byte(file), "")
+		if p := Explain(err); p == nil || p.Reason != Other || p.Message != "the file has a part that Strongroom cannot read. It begins as a certificate or a key does, and is damaged or is not PEM" || !reflect.DeepEqual(got, Importable{}) {
+			t.Errorf("%s: got %d others, %v", name, got.Others, err)
+		}
+	}
+	// Words between the parts that look like neither line stay. openssl pkcs12
+	// -nodes writes what it knows about each part in front of it.
+	const id = "    localKeyID: 1A D2 7C 1E C4 88 68 A1 5E D2 E3 EC 03 B3 FE 7D D4 C2 69 17 \n"
+	file := "Bag Attributes\n    friendlyName: shop\n" + id + "subject=/CN=new.example\nissuer=/CN=new.example\n" + asPEM(nil, cert) +
+		"Bag Attributes: <Empty Attributes>\nsubject=CN = new.example\nissuer=CN = new.example\n" + more +
+		"Bag Attributes\n" + id + "Key Attributes: <No Attributes>\n" + asPEM(key) + "\nThat is all - nothing begins or ends after this.\n"
+	if got, err := OpenCertificate(t.Context(), []byte(file), ""); err != nil || got.Others != 1 || got.Thumbprint != whole.Thumbprint {
+		t.Errorf("as openssl writes it: got %+v, %v", got, err)
+	}
+}
+
 // A file says how often its password is to be stirred before it opens, and
 // whoever made it can ask for more than anybody waits for. The library goes by
 // what the file says. So opening has an end, and one file is opened at a time:
