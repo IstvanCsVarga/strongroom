@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"software.sslmate.com/src/go-pkcs12"
@@ -886,6 +887,57 @@ func TestAThingIsFreeOnceItsPurgeOrBringBackHasEnded(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// An answer to a purge or a bring-back can begin and never end. Nobody can give
+// up on those two, and their thing would wait for good. So they end after two
+// minutes, as a secret that is saved does: the window hears that nobody knows
+// what has come of it, nothing is sent again, and the thing is free for
+// whoever looks at it once more.
+func TestAPurgeOrABringBackThatNeverEnds(t *testing.T) {
+	type call func(*fixture, context.Context, string, string) (bool, error)
+	for what, do := range map[string]call{"a purge": (*fixture).PurgeSecret, "a bring-back": (*fixture).RecoverSecret} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := start(t, "")
+				f.o.HTTP = egress.New(stalling{f.azure, func(r *http.Request) bool { return strings.HasPrefix(r.URL.Path, "/deletedsecrets/") }})
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				old := &fakeazure.Object{Name: "old-one", Versions: []*fakeazure.Version{{ID: versionA, Value: "x"}}}
+				f.azure.Change(func() { f.vaults[0].Deleted = []*fakeazure.Deleted{{Object: old, At: time.Now().Add(-time.Hour)}} })
+				ctx, giveUp := context.WithCancel(t.Context())
+				defer giveUp()
+				from, ended := time.Now(), make(chan struct{})
+				var ok bool
+				var err error
+				go func() {
+					ok, err = do(f, ctx, "payments-prod", "old-one")
+					close(ended)
+				}()
+				select {
+				case <-ended:
+					if got := (failure{}); ok || !errors.As(err, &got) || got.Reason != azure.Unsure || got.Intercepted || !strings.Contains(got.Message, "did not end in time") {
+						t.Errorf("got %v and %+v, want that nobody knows", ok, got.Problem)
+					}
+					if took := time.Since(from).Truncate(time.Second); took != 2*time.Minute {
+						t.Errorf("it ended after %v, want 2 minutes", took)
+					}
+				case <-time.After(24 * time.Hour):
+					t.Error("it has not ended after a day")
+					giveUp()
+					<-ended
+				}
+				if sent := f.changes(); len(sent) != 1 || len(f.questions) != 1 {
+					t.Errorf("asked %+v and sent %q", f.questions, sent)
+				}
+				// Azure has made it all the same, and the next look says so.
+				if ok, err := do(f, t.Context(), "payments-prod", "old-one"); ok || reason(err) != azure.NotFound {
+					t.Errorf("the next try: got %v, %v", ok, err)
+				}
+			})
+		})
 	}
 }
 

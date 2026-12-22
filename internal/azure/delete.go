@@ -284,12 +284,14 @@ func (c *Client) DeletedItems(ctx context.Context, vault string, kind Kind) ([]D
 }
 
 // Deleted returns something that can be brought back, or an error if
-// DeletedItems does not have it.
+// DeletedItems does not have it. It is the look before a bring-back or a
+// purge. Nobody can give up on those, so each page of the list has two
+// minutes, as everything has that is read before a change.
 func (c *Client) Deleted(ctx context.Context, vault string, kind Kind, name string) (DeletedItem, error) {
 	if err := CheckItem(name, ""); err != nil {
 		return DeletedItem{}, err
 	}
-	deleted, err := c.DeletedItems(ctx, vault, kind)
+	deleted, err := c.DeletedItems(ForChange(ctx), vault, kind)
 	if err != nil {
 		return DeletedItem{}, err
 	}
@@ -302,7 +304,9 @@ func (c *Client) Deleted(ctx context.Context, vault string, kind Kind, name stri
 }
 
 // Recover brings something that is deleted back with all its versions. A
-// certificate brings its key and its secret with it.
+// certificate brings its key and its secret with it. Nobody can give up on
+// it, so it has two minutes, as a secret that is saved has, and the wait
+// until the thing is there has two as well.
 func (c *Client) Recover(ctx context.Context, vault string, kind Kind, name string) error {
 	v, err := c.open(vault)
 	if err != nil {
@@ -311,7 +315,8 @@ func (c *Client) Recover(ctx context.Context, vault string, kind Kind, name stri
 	if err := CheckItem(name, ""); err != nil {
 		return err
 	}
-	change := once(ctx)
+	change, cancel := context.WithTimeout(once(ctx), patience)
+	defer cancel()
 	var id string
 	switch kind {
 	case Secret:
@@ -332,8 +337,10 @@ func (c *Client) Recover(ctx context.Context, vault string, kind Kind, name stri
 	if err := named(id); err != nil {
 		return err
 	}
-	settle(ctx, func() bool {
-		versions, err := c.Versions(ctx, vault, kind, name)
+	waiting, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	settle(waiting, func() bool {
+		versions, err := c.Versions(waiting, vault, kind, name)
 		return err == nil && len(versions) > 0
 	})
 	return nil
@@ -357,7 +364,9 @@ func (c *Client) Purgeable(ctx context.Context, vault string, kind Kind, name st
 
 // Purge removes something deleted for good, with all its versions, if it is
 // still the one that the user has seen: Strongroom cannot bring it back. A
-// certificate takes its key and its secret along.
+// certificate takes its key and its secret along. Nobody can give up on it,
+// so the look at the thing has two minutes for each page of its list, the
+// purge has two, and so have the looks whether it is gone.
 func (c *Client) Purge(ctx context.Context, vault string, kind Kind, name string, seen DeletedItem) error {
 	if now, err := c.Purgeable(ctx, vault, kind, name); err != nil {
 		return err
@@ -368,7 +377,8 @@ func (c *Client) Purge(ctx context.Context, vault string, kind Kind, name string
 	if err != nil {
 		return err
 	}
-	change := once(ctx)
+	change, cancel := context.WithTimeout(once(ctx), patience)
+	defer cancel()
 	switch kind {
 	case Secret:
 		_, err = v.secrets.PurgeDeletedSecret(change, name, nil)
@@ -383,9 +393,11 @@ func (c *Client) Purge(ctx context.Context, vault string, kind Kind, name string
 	// Azure's yes to this has no words, so it cannot say what it is about, and
 	// anything could pass for it. Only the list that the user has read tells
 	// whether the item is gone, and a look that fails says nothing about it.
+	looking, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
 	listed, there := false, true
-	settle(ctx, func() bool {
-		now, err := c.DeletedItems(ctx, vault, kind)
+	settle(looking, func() bool {
+		now, err := c.DeletedItems(looking, vault, kind)
 		if err != nil {
 			return false
 		}

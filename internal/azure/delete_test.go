@@ -1090,6 +1090,88 @@ func TestPurgeKeysAndCertificates(t *testing.T) {
 	}
 }
 
+// Nobody can give up on a purge or a bring-back: both go on when the deleted
+// items are closed, and a second one of the same thing waits for the first.
+// An answer can begin and never end, so each of them has the two minutes of a
+// secret that is saved, and so has each look that is taken before and after
+// it. A look before it that does not end has changed nothing: Azure did not
+// answer. After the change itself nobody knows whether Azure has made it, and
+// it is not sent again. After a purge that Azure said yes to, only its list
+// tells whether the thing is gone, so without that list nobody knows either.
+// What Azure has said yes to bringing back is back.
+func TestAPurgeOrABringBackWhoseAnswerNeverEnds(t *testing.T) {
+	purged := func(ctx context.Context, c *Client, kind Kind, name string) error {
+		seen, err := c.Purgeable(ctx, "myvault", kind, name)
+		if err != nil {
+			return err
+		}
+		return c.Purge(ctx, "myvault", kind, name, seen) // after the yes
+	}
+	back := func(ctx context.Context, c *Client, kind Kind, name string) error {
+		if _, err := c.Deleted(ctx, "myvault", kind, name); err != nil {
+			return err
+		}
+		return c.Recover(ctx, "myvault", kind, name) // after the yes
+	}
+	// list tells whether it is the nth time that somebody looks at what is deleted.
+	list := func(n int) func(*http.Request, int) bool {
+		return func(r *http.Request, lists int) bool {
+			return r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/deleted") && lists == n
+		}
+	}
+	for what, tt := range map[string]struct {
+		change func(context.Context, *Client, Kind, string) error
+		never  func(r *http.Request, lists int) bool // which answer never ends
+		reason Reason                                // none if it has worked
+		says   string
+		sent   int
+	}{
+		"a purge, the look before the question":      {purged, list(1), Unreachable, "did not answer in time", 0},
+		"a purge, the look after the yes":            {purged, list(2), Unreachable, "did not answer in time", 0},
+		"a purge":                                    {purged, func(r *http.Request, _ int) bool { return r.Method == http.MethodDelete }, Unsure, "did not end in time", 1},
+		"a purge, the look after it":                 {purged, list(3), Unsure, "did not say whether", 1},
+		"a bring-back, the look before the question": {back, list(1), Unreachable, "did not answer in time", 0},
+		"a bring-back":                               {back, func(r *http.Request, _ int) bool { return r.Method == http.MethodPost }, Unsure, "did not end in time", 1},
+		"a bring-back, the look after it":            {back, func(r *http.Request, _ int) bool { return strings.HasSuffix(r.URL.Path, "/versions") }, "", "", 1},
+	} {
+		for kind, name := range map[Kind]string{Secret: "old-secret", Key: "old-key", Certificate: "old-cert"} {
+			t.Run(what+", "+string(kind), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					lists := 0
+					az := &losing{Azure: fakeazure.New(old(bin())), lost: func(*http.Request) bool { return false }}
+					az.stuck = func(r *http.Request) bool {
+						if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/deleted") {
+							lists++
+						}
+						return tt.never(r, lists)
+					}
+					client := New(&fakeCredential{}, egress.New(az))
+					ctx, giveUp := context.WithCancel(t.Context())
+					defer giveUp()
+					start, ended := time.Now(), make(chan error, 1)
+					go func() { ended <- tt.change(ctx, client, kind, name) }()
+					select {
+					case err := <-ended:
+						if p := Explain(err); (p == nil) != (tt.reason == "") || p != nil && (p.Reason != tt.reason || !strings.Contains(p.Message, tt.says) || p.Intercepted) || Late(err) != (tt.reason == Unreachable) {
+							t.Errorf("got %+v, want %q: %s", p, tt.reason, tt.says)
+						}
+						if took := time.Since(start).Truncate(time.Second); took != 2*time.Minute {
+							t.Errorf("it ended after %v, want 2 minutes", took)
+						}
+					case <-time.After(24 * time.Hour):
+						t.Error("it has not ended after a day")
+						giveUp()
+						<-ended
+					}
+					if len(az.wrote) != tt.sent {
+						t.Errorf("sent %v", az.wrote)
+					}
+				})
+			})
+		}
+	}
+}
+
 // An old vault without soft delete keeps nothing that is deleted, so it has no
 // list of that. That is not a fault, and the user can do nothing about it here.
 func TestAVaultThatKeepsNothing(t *testing.T) {
