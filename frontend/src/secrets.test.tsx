@@ -575,6 +575,33 @@ test("asking twice for a value, and after a failure", async () => {
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+// Enter presses a button when it goes down, and again and again while it is held. The keyboard can come to these
+// two buttons by itself, when what had it goes away, and the key may still be down from that.
+test("a key that is still down neither copies a value nor shows it", async () => {
+  await open("payments-prod", "db-password");
+  const enter = (repeat: boolean) => {
+    const on = document.activeElement!;
+    if (fireEvent.keyDown(on, { key: "Enter", code: "Enter", repeat })) fireEvent.click(on);
+  };
+  const copy = await screen.findByRole("button", { name: "Copy value" });
+  const show = screen.getByRole("button", { name: "Show value" });
+  for (const button of [copy, show]) {
+    act(() => button.focus());
+    enter(true);
+    enter(true);
+    // Tab still leads on.
+    expect(fireEvent.keyDown(button, { key: "Tab", code: "Tab", repeat: true })).toBe(true);
+  }
+  expect(go.Copy).not.toHaveBeenCalled();
+  expect(go.Reveal).not.toHaveBeenCalled();
+  // Once the key has come up, it is a new press.
+  enter(false);
+  expect(go.Reveal).toHaveBeenCalledOnce();
+  act(() => copy.focus());
+  enter(false);
+  expect(go.Copy).toHaveBeenCalledOnce();
+});
+
 test("spaces and line breaks at the ends of a value are pointed out", async () => {
   go.Reveal.mockResolvedValue("value of db-password\n");
   const user = await open("payments-prod", "db-password");

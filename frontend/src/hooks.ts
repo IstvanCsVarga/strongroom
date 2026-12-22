@@ -182,6 +182,15 @@ export function useKeys(keys: Record<string, () => void>) {
   }, []);
 }
 
+/**
+ * unheld keeps Enter from pressing a button while the key is still down. Enter presses again and again while it is
+ * held, and the keyboard can come to a button meanwhile, when what had it goes away. Nobody has pressed the key
+ * for that button then.
+ */
+export const unheld = (e: Pick<KeyboardEvent, "key" | "repeat" | "preventDefault">) => {
+  if (e.key === "Enter" && e.repeat) e.preventDefault();
+};
+
 /** enter goes to a field, ready to replace what it says. */
 export const enter = (field: HTMLInputElement | null) => {
   field?.focus();

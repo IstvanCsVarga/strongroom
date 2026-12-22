@@ -3,7 +3,7 @@ import type { CancellablePromise } from "@wailsio/runtime";
 import { Kind, problem, Reason, service, until, type Exported, type Item, type Problem } from "./api";
 import { AppContext, noFiles } from "./context";
 import { away, ends, moment, validity } from "./format";
-import { shortcut, useKeys, useLoad, visible } from "./hooks";
+import { shortcut, unheld, useKeys, useLoad, visible } from "./hooks";
 import * as Icon from "./icons";
 import { Menu, type At, type Entry } from "./Menu";
 import type { Writing } from "./SecretDialog";
@@ -371,12 +371,13 @@ function Value({ vault, name, version, older, offer, closed, unread, due }: { va
       {value && ends(value) && <p className="hint">This value {ends(value)}. Copying keeps that.</p>}
       {value === "" && <p className="hint">This value is empty.</p>}
       {trouble && <Trouble problem={trouble} vault={vault} {...(trouble.reason === Reason.NoRole ? closed : undefined)} />}
+      {/* A value is copied or shown at a press that was made for it, and never because Enter is still down from something else. */}
       <div className="buttons">
-        <button className="primary" title={`Copy (${shortcut("mod", "shift", "C")})`} onClick={copy}>
+        <button className="primary" title={`Copy (${shortcut("mod", "shift", "C")})`} onKeyDown={unheld} onClick={copy}>
           <Icon.Copy />
           Copy value
         </button>
-        <button onClick={value === null ? show : hide}>
+        <button onKeyDown={unheld} onClick={value === null ? show : hide}>
           {value === null ? <Icon.Eye /> : <Icon.EyeOff />}
           {value === null ? "Show value" : "Hide value"}
         </button>
