@@ -21,7 +21,7 @@ type Props = Doubts & {
  * Azure makes anything.
  */
 export function CertificateDialog(props: Props) {
-  const { vault, unread, doubt, made, begun, refresh, close } = props;
+  const { vault, unread, made, begun, refresh, close } = props;
   const { session } = useContext(AppContext);
   const [name, setName] = useState("");
   const [commonName, setCommonName] = useState("");
@@ -85,7 +85,7 @@ export function CertificateDialog(props: Props) {
     );
   };
   const cancel = () => {
-    if (busy) doubt({ kind: Kind.Certificate, name }); // it may be too late, and Azure may be at it
+    if (busy) doubtful.left();
     close();
   };
 

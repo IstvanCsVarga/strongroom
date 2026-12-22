@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { Kind, Making, Reason, type CertificateFile } from "./api";
-import { cancelled, contents, go, item, trouble } from "./test/go";
+import { ada, cancelled, contents, go, item, next, trouble } from "./test/go";
 import { later, open, start } from "./test/setup";
 
 type User = ReturnType<typeof start>;
@@ -1511,6 +1511,139 @@ test("giving up on an import whose certificate the list does not have then says 
   await user.click(button("Choose a file…"));
   await box().findByLabelText("Name");
   expect([field("Name").value, field("Password").value]).toEqual(["", ""]);
+});
+
+// Go looks whether the name is free before it sends anything, and whoever gives up meanwhile may have been in time. What the vault had all along is not what was asked for.
+test("giving up under a name that the vault had before does not say that a certificate was imported or created, and opens nothing", async () => {
+  const user = await open("payments-prod", "db-password");
+  await waitFor(() => expect(rows()).toContain("pay")); // which the vault has had for 300 days
+  const had = "The vault was read again. It has a certificate called pay, and it had one of that name before.";
+  go.ImportCertificate.mockImplementationOnce(never);
+  await bring(user, "pay", secret);
+  await user.click(button("Import…"));
+  const arrive = slowly();
+  await user.click(button("Cancel"));
+  await closed();
+  expect(says()).toEqual(["The certificate pay may have been imported. Strongroom reads the vault again to see whether it is there."]);
+  // A dialog that has the name, in any capitals, stays open with what was chosen in it, and says the same.
+  await bring(user, "PAY", secret);
+  expect([off("Import…"), line()]).toEqual([true, "Reading the vault again, to see whether it has this certificate…"]);
+  await arrive();
+  await waitFor(() => expect(off("Import…")).toBe(false));
+  expect(line()).toBe(had);
+  expect(box().queryByRole("alert")).toBeNull();
+  expect(file()[0]).toBe("tls.pfx");
+  expect([field("Name").value, field("Password").value]).toEqual(["PAY", secret]);
+  await user.click(button("Cancel"));
+  await closed();
+  expect(says()).toEqual([had]);
+  expect(screen.getByText(had).closest("p")!.className).toBe("partly");
+  expect(screen.getByRole("row", { selected: true }).textContent).toContain("db-password");
+  // The same for a new certificate.
+  go.CreateCertificate.mockImplementationOnce(never);
+  await begin(user, "pay");
+  await user.click(button("Create…"));
+  await user.click(button("Cancel"));
+  await closed();
+  expect(says()).toEqual(["The certificate pay may have been created. Strongroom reads the vault again to see whether it is there."]);
+  await arrive();
+  await waitFor(() => expect(says()).toEqual([had]));
+  expect(screen.getByRole("row", { selected: true }).textContent).toContain("db-password");
+  expect(screen.queryByText(/was (imported|created)/)).toBeNull();
+  expect([go.ImportCertificate.mock.calls.length, go.CreateCertificate.mock.calls.length]).toEqual([1, 1]);
+});
+
+// The alert has said that the certificate may have been made. That is over, and the dialog says what the vault has.
+test("after no clear answer under a name that the vault had before, the dialog stays and says that the vault had one of that name", async () => {
+  const user = await open("payments-prod");
+  await waitFor(() => expect(rows()).toContain("pay"));
+  await begin(user, "pay");
+  const arrive = slowly();
+  unsure(false);
+  await user.click(button("Create…"));
+  await box().findByRole("alert");
+  await arrive();
+  await waitFor(() => expect(off("Create…")).toBe(false));
+  expect(box().queryByRole("alert")).toBeNull();
+  expect(line()).toBe("The vault was read again. It has a certificate called pay, and it had one of that name before.");
+  expect(field("Name").value).toBe("pay");
+  expect(screen.queryByRole("row", { selected: true })).toBeNull();
+});
+
+// Without a list from before, nobody knows whether the vault had the name then.
+test("giving up under a name whose list was not there says that Strongroom cannot tell whether the certificate is the one that was asked for", async () => {
+  const unknown = "The vault was read again. It has a certificate called pay. Strongroom cannot tell whether that is the one that was asked for, because it had no list of the vault's certificates before.";
+  const arrive = slowly(); // the certificates are still on their way when the vault is open
+  const user = await open("payments-prod", "db-password");
+  go.ImportCertificate.mockImplementationOnce(never);
+  await bring(user, "pay", secret);
+  await user.click(button("Import…"));
+  await user.click(button("Cancel"));
+  await closed();
+  // A dialog that has the name stays open here as well.
+  await bring(user, "pay", secret);
+  await arrive();
+  await waitFor(() => expect(line()).toBe(unknown));
+  expect(off("Import…")).toBe(false);
+  await user.click(button("Cancel"));
+  await closed();
+  expect(says()).toEqual([unknown]);
+  expect(screen.getByText(unknown).closest("p")!.className).toBe("partly");
+  expect(screen.getByRole("row", { selected: true }).textContent).toContain("db-password");
+  // A list that could not be read is no list either, whatever was read of it.
+  const works = unread(Reason.Unreachable);
+  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  await screen.findByText(/Certificates are missing/);
+  go.CreateCertificate.mockImplementationOnce(never);
+  await begin(user, "pay");
+  await user.click(button("Create…"));
+  await user.click(button("Cancel"));
+  await closed();
+  works();
+  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  await arrive();
+  await waitFor(() => expect(says()).toContain(unknown));
+  expect(screen.queryByText(/was (imported|created)/)).toBeNull();
+});
+
+// A sign-in has the vault read again while Go is still asked. What that reading lists can be what the try has made.
+test("what the vault lists only after a try has begun is not what it had before", async () => {
+  const user = await open("payments-prod");
+  await begin(user);
+  go.CreateCertificate.mockRejectedValueOnce(trouble(Reason.OtherUser, { message: "the Azure CLI is signed in as somebody else" }));
+  await user.click(button("Create…"));
+  let enter!: () => void;
+  go.UseCLI.mockImplementationOnce(() => new Promise((resolve) => (enter = () => resolve(next(ada)))));
+  await user.click(await box().findByRole("button", { name: "Continue with that account" }));
+  // Asked for again while the Azure CLI is asked. Azure makes it, and its answer does not come.
+  go.CreateCertificate.mockImplementationOnce((vault, spec) => {
+    contents[vault] = [...contents[vault], item(Kind.Certificate, spec.name)];
+    return never();
+  });
+  await user.click(button("Create…"));
+  await act(async () => enter());
+  await waitFor(() => expect(rows()).toContain("tls"));
+  await user.click(button("Cancel"));
+  await closed();
+  await waitFor(() => expect(says()).toEqual(["The certificate tls was created."]));
+});
+
+// The list that is there stays while the vault is read again, and it still tells what the vault had.
+test("a certificate that is asked for while the vault is read again is told as made if the list before did not have it", async () => {
+  const user = await open("payments-prod");
+  await begin(user);
+  const arrive = slowly();
+  unsure(false);
+  await user.click(button("Create…"));
+  await box().findByRole("alert");
+  await user.type(field("Name"), "-2");
+  unsure(true);
+  await user.click(button("Create…"));
+  await box().findByRole("alert");
+  await arrive();
+  await closed(); // the second one is there, and its name is in the field
+  expect(screen.getByRole("region", { name: "tls-2" })).toBeTruthy();
+  expect(says()).toEqual(["The certificate tls-2 was created.", notListed]);
 });
 
 // To Azure the name is the certificate, however it gets there.

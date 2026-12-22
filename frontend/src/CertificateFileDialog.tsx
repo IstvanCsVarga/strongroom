@@ -17,7 +17,7 @@ type Props = Doubts & { vault: string };
  * it sends anything to Azure.
  */
 export function CertificateFileDialog(props: Props) {
-  const { vault, unread, doubt, made, refresh, close } = props;
+  const { vault, unread, made, refresh, close } = props;
   const { session } = useContext(AppContext);
   // The file that Go keeps for this vault, as far as the page knows: the one that Go has said last that it has.
   const [file, setFile] = useState<CertificateFile | null>(null);
@@ -82,7 +82,7 @@ export function CertificateFileDialog(props: Props) {
       (imported) => {
         setBusy("");
         if (!imported) return; // the user has said no, and Go keeps the file
-        made(imported, outcome({ kind: Kind.Certificate, name: imported.name, imported: true, item: imported }));
+        made(imported, outcome({ kind: Kind.Certificate, name: imported.name, imported: true, had: false, item: imported }));
         close();
       },
       (e) => {
@@ -100,7 +100,7 @@ export function CertificateFileDialog(props: Props) {
     );
   };
   const cancel = () => {
-    if (busy === "sending") doubt({ kind: Kind.Certificate, name, imported: true }); // it may be too late
+    if (busy === "sending") doubtful.left();
     close();
   };
 

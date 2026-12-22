@@ -15,17 +15,32 @@ const uses = {
 export const sizes = [2048, 3072, 4096];
 export const curves = ["P-256", "P-384", "P-521"];
 
-/** Doubt is a key or a certificate that Azure may have made, by the name that was asked for. One from a file was imported, if it is there. */
-export type Doubt = { kind: Kind; name: string; imported?: boolean };
+/**
+ * Doubt is a key or a certificate that Azure may have made, by the name that was asked for. One from a file was
+ * imported, if it is there. had tells whether the vault's list had one of that name when it was asked for, if there
+ * was a whole list then: what the vault had before is not what was made.
+ */
+export type Doubt = { kind: Kind; name: string; imported?: boolean; had?: boolean };
 
 /** Came is what a reading of the vault has said about one of them: the thing, if its list has one of that name. */
 export type Came = Doubt & { item?: Item };
 
-/** outcome says that in a sentence. Azure takes a while to make a certificate, and lists it when it is done. */
-export const outcome = ({ kind, name, imported, item }: Came) =>
-  item
-    ? `The ${kind} ${item.name} was ${imported ? "imported" : "created"}.`
-    : `The vault was read again, and it lists no ${kind} called ${name}.${kind === Kind.Certificate && !imported ? " Azure may still be making it: look again in a while." : ""}`;
+/**
+ * outcome says that in a sentence. Azure takes a while to make a certificate, and lists it when it is done. A thing
+ * that the list has is the one that was made if the list before did not have it. One that the vault had before is
+ * told as that, and without a list from before nobody can tell.
+ */
+export const outcome = ({ kind, name, imported, had, item }: Came) =>
+  !item
+    ? `The vault was read again, and it lists no ${kind} called ${name}.${kind === Kind.Certificate && !imported ? " Azure may still be making it: look again in a while." : ""}`
+    : had === false
+      ? `The ${kind} ${item.name} was ${imported ? "imported" : "created"}.`
+      : had
+        ? `The vault was read again. It has a ${kind} called ${item.name}, and it had one of that name before.`
+        : `The vault was read again. It has a ${kind} called ${item.name}. Strongroom cannot tell whether that is the one that was asked for, because it had no list of the vault's ${kind}s before.`;
+
+/** ours tells whether what a reading has said is that the thing was made: the list has it, and the list before did not. */
+export const ours = (c: Came) => !!c.item && c.had === false;
 
 /** Doubts is what a dialog that makes something hears from its vault about what Azure may have made, and what it tells the vault. */
 export type Doubts = {
@@ -37,6 +52,8 @@ export type Doubts = {
   came: Came[];
   /** doubt says that Azure may have made something, and has the vault read again. */
   doubt: (of: Doubt) => void;
+  /** has tells whether the vault's list has a thing of that kind and name. Without a whole list it can only tell that it has. */
+  has: (of: Doubt) => boolean | undefined;
   /** made gets what Azure has made, and what the vault says of it if that is not that it was created. */
   made: (item: Item, says?: string) => void;
   /** refresh has the vault read again. */
@@ -49,22 +66,24 @@ export type Doubts = {
  * a clear answer, nobody knows whether Azure has. Only the vault can tell, once it has been read again. Until then
  * the thing is not asked for again, by this dialog or by the next one: to Azure a name is the same key, or the same
  * certificate, in any capitals, whatever else is chosen for it. If the list has no such thing then, it can be asked
- * for: Go looks once more before it makes one.
+ * for: Go looks once more before it makes one. A thing that the list has then was made if the list did not have it
+ * when the try began. One that the vault had before, or may have had, is no reason to close the dialog.
  *
  * trouble says whether the dialog shows what went wrong with its last try, and settle takes that away.
  */
-export function useDoubt(of: Doubt, { doubts, unread, came, doubt, made, close }: Doubts, trouble: boolean, settle: () => void) {
+export function useDoubt(of: Doubt, { doubts, unread, came, doubt, has, made, close }: Doubts, trouble: boolean, settle: () => void) {
   const same = (c: Doubt, name = of.name) => c.kind === of.kind && c.name.toLowerCase() === name.toLowerCase();
   const held = doubts.some((d) => same(d));
   const [asked, setAsked] = useState<{ name: string; absent?: Came } | null>(null); // what got no clear answer here, and what the vault has said if its list has none of that name
   const [said, say] = useState(""); // what has come of the things in doubt that the alert is not about
+  const before = useRef<boolean>(undefined); // whether the vault had the thing when the last try began, if its list could tell
   const heard = useRef(came);
   useEffect(() => {
     if (came === heard.current) return; // that was before this dialog
     heard.current = came;
     // The thing whose name is in the field is the one that was made, whichever dialog has asked for it.
     const mine = came.find((c) => same(c));
-    if (mine?.item) {
+    if (mine?.item && ours(mine)) {
       made(mine.item, outcome(mine));
       return close();
     }
@@ -82,16 +101,19 @@ export function useDoubt(of: Doubt, { doubts, unread, came, doubt, made, close }
     says: asked?.absent && { title: `The list has no such ${of.kind}`, text: `${outcome(asked.absent)} You can try again: Strongroom looks first whether the name is still free.` },
     /** line is what the dialog says while it does nothing else. Where its button does nothing, that is why. An alert that has said so can be gone by then: signing in again takes it away, and another dialog has never had it. */
     line: !held ? said : unread ? `The vault could not be read, so nobody knows whether it has this ${of.kind}.` : `Reading the vault again, to see whether it has this ${of.kind}…`,
-    /** begin is for a new try: what was said about the last one is over. */
+    /** begin is for a new try: what was said about the last one is over. What the vault has before Go is asked is not what the try makes. */
     begin: () => {
       setAsked(null);
       say("");
+      before.current = has(of);
     },
     /** unanswered is for a try that got no clear answer. */
     unanswered: () => {
       setAsked({ name: of.name });
-      doubt(of);
+      doubt({ ...of, had: before.current });
     },
+    /** left is for a try that somebody gives up on while Go is asked. It may be too late, and Azure may be at it. */
+    left: () => doubt({ ...of, had: before.current }),
   };
 }
 
@@ -102,7 +124,7 @@ type Props = Doubts & { vault: string };
  * checks all of it, looks whether the name is free, and asks the user before it makes anything.
  */
 export function KeyDialog(props: Props) {
-  const { vault, unread, doubt, made, refresh, close } = props;
+  const { vault, unread, made, refresh, close } = props;
   const { session } = useContext(AppContext);
   const [name, setName] = useState("");
   const [kind, setKind] = useState<keyof typeof uses>("RSA");
@@ -150,7 +172,7 @@ export function KeyDialog(props: Props) {
     );
   };
   const cancel = () => {
-    if (busy) doubt({ kind: Kind.Key, name }); // it may be too late
+    if (busy) doubtful.left();
     close();
   };
 

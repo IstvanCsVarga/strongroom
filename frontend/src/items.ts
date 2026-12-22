@@ -12,8 +12,9 @@ export const id = (i: Pick<Item, "kind" | "name">) => `${i.kind}/${i.name}`;
 /**
  * List is what there is of a kind. While it is only checked whether Azure answers otherwise by now, it is not busy.
  * read is the reading of the vault that a list is from, as useItems names it. A list that is still busy has none.
+ * whole says that the items are a complete list, also while the vault is read again and the list from before stays.
  */
-export type List = { items: Item[]; problem?: Problem; busy: boolean; checking?: boolean; read?: string };
+export type List = { items: Item[]; problem?: Problem; busy: boolean; checking?: boolean; read?: string; whole?: boolean };
 
 /** unanswered tells a problem that is no answer of Azure's about the vault: the network was away, Azure was busy, or something else answered for it. */
 export const unanswered = (p: Problem) => [Reason.Unreachable, Reason.Throttled, Reason.Intercepted].includes(p.reason);
@@ -43,9 +44,9 @@ function useList(vault: string, kind: Kind, again: string, checks: number) {
       if (!l.busy) whole.current = !l.problem;
       const arrived = new Set(l.items.map((i) => i.name));
       setList((old) => {
-        if (!l.busy) return { ...l, read: again };
+        if (!l.busy) return { ...l, read: again, whole: whole.current };
         if (look && whole.current) return old; // a page of a list that is complete as it is
-        return { items: whole.current ? old.items : [...l.items, ...old.items.filter((i) => !arrived.has(i.name))], busy: true };
+        return { items: whole.current ? old.items : [...l.items, ...old.items.filter((i) => !arrived.has(i.name))], busy: true, whole: whole.current };
       });
     };
     const read = async () => {

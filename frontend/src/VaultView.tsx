@@ -18,7 +18,7 @@ import { enter, shortcut, useKeys, useLoad, useSearch, useWhen, type Loaded } fr
 import * as Icon from "./icons";
 import { ImportDialog, some } from "./ImportDialog";
 import { id, kinds, named, plural, sorted, together, unanswered, useItems, type Column, type Order } from "./items";
-import { KeyDialog, outcome, type Came, type Doubt } from "./KeyDialog";
+import { KeyDialog, ours, outcome, type Came, type Doubt } from "./KeyDialog";
 import type { At } from "./Menu";
 import { NewMenu } from "./NewMenu";
 import { PolicyDialog } from "./PolicyDialog";
@@ -530,7 +530,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
     if (!secret || item) return;
     present(secret.name);
   };
-  const forged = (made: Item, says = outcome({ kind: made.kind, name: made.name, item: made })) => {
+  const forged = (made: Item, says = outcome({ kind: made.kind, name: made.name, had: false, item: made })) => {
     changed(made);
     present(made.name, made.kind);
     setNews({ text: says });
@@ -544,6 +544,10 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
   // vault has said of the one stays when it says what has come of the other.
   const [doubts, setDoubts] = useState<Doubt[]>([]); // by the names that were asked for
   const [came, setCame] = useState<Came[]>([]); // what the last such reading has said about each
+  // A thing that the list has after the reading is the one that was made if the vault did not have it before. The
+  // list tells that when a try begins, if it is whole: one that is still on its way, or that could not be read, can
+  // only tell that the vault has the thing.
+  const holds = ({ kind, name: called }: Doubt) => lists[kind].items.some((i) => i.name.toLowerCase() === called.toLowerCase()) || (lists[kind].whole ? false : undefined);
   const doubt = (of: Doubt) => {
     setDoubts((old) => [...old, of]);
     tell([{ kind: of.kind, name: of.name, text: `${called(of, "The")} may have been ${of.imported ? "imported" : "created"}. Strongroom reads the vault again to see whether it is there.`, wrong: true }]);
@@ -555,7 +559,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
     const now = told.map((d) => ({ ...d, item: lists[d.kind].items.find((i) => i.name.toLowerCase() === d.name.toLowerCase()) }));
     setDoubts((old) => old.filter((d) => !told.includes(d)));
     setCame(now);
-    tell(now.map((c) => ({ kind: c.kind, name: c.name, text: outcome(c), wrong: !c.item, absent: !c.item })));
+    tell(now.map((c) => ({ kind: c.kind, name: c.name, text: outcome(c), wrong: !ours(c), absent: !c.item })));
   }, [again, lists[Kind.Key], lists[Kind.Certificate]]);
   // A line that says that a thing is not there tells the user to look again, and Azure lists a certificate when it
   // has made it. Once a whole list from a later reading has the thing, the line is not true any more. The vault says
@@ -980,9 +984,9 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
         <DeletedDialog vault={name} shown={active && looking} back={back} tell={(text, wrong) => say(text ? { text, wrong } : null)} close={() => look(false)} />
         {active && guarded && <ProtectionDialog vault={name} close={() => guard(false)} />}
         {active && writing && <SecretDialog vault={name} {...writing} saved={save} many={many} close={() => write(null)} />}
-        {active && forging === "key" && <KeyDialog vault={name} doubts={doubts} unread={unlisted(Kind.Key)} came={came} doubt={doubt} made={forged} refresh={refresh} close={() => forge("")} />}
-        {active && forging === "file" && <CertificateFileDialog vault={name} doubts={doubts} unread={unlisted(Kind.Certificate)} came={came} doubt={doubt} made={forged} refresh={refresh} close={() => forge("")} />}
-        {active && forging === "certificate" && <CertificateDialog vault={name} doubts={doubts} unread={unlisted(Kind.Certificate)} came={came} doubt={doubt} made={forged} begun={begun} refresh={refresh} close={() => forge("")} />}
+        {active && forging === "key" && <KeyDialog vault={name} doubts={doubts} unread={unlisted(Kind.Key)} came={came} doubt={doubt} has={holds} made={forged} refresh={refresh} close={() => forge("")} />}
+        {active && forging === "file" && <CertificateFileDialog vault={name} doubts={doubts} unread={unlisted(Kind.Certificate)} came={came} doubt={doubt} has={holds} made={forged} refresh={refresh} close={() => forge("")} />}
+        {active && forging === "certificate" && <CertificateDialog vault={name} doubts={doubts} unread={unlisted(Kind.Certificate)} came={came} doubt={doubt} has={holds} made={forged} begun={begun} refresh={refresh} close={() => forge("")} />}
       </section>
       {/* While Go creates secrets, only these two can stop it and say what it has done. They are not in what is hidden with the tab, so they stay whatever becomes of that. The workspace keeps a vault that opens late from taking over meanwhile. */}
       {importing && <ImportDialog vault={name} changed={refresh} close={() => setImporting(false)} />}
