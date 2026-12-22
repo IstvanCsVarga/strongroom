@@ -147,7 +147,8 @@ func (s *Service) EnableSecrets(ctx context.Context, vault string, names []strin
 // would know what has come of any of them.
 func (s *Service) several(ctx context.Context, vault string, names []string, how several) (*Changed, error) {
 	// Nobody can give up on this. So if the session has to ask Azure for its
-	// list of vaults first, that list has an end of its own.
+	// list of vaults first, each page of that list has two minutes. The list
+	// has an end as well, for whoever reads it: see azure.Vaults.
 	c, err := s.with(azure.ForChange(ctx), vault)
 	if err != nil {
 		return nil, err

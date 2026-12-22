@@ -90,10 +90,16 @@ func (c *Client) List(vault string, kind Kind) (*List, error) {
 	return nil, fmt.Errorf("unknown kind %q", kind)
 }
 
+// Azure sends 25 secrets to a page, so this many pages are a million secrets,
+// which no vault has that somebody changes by hand. The number only keeps a
+// list that goes on and on from keeping the change that waits for it.
+const maxSecretPages = 40000
+
 // Secrets lists all secrets of a vault, for what is about to change some of
 // them. Nobody can give up on that, so each page has two minutes, as
 // everything has that is read before a change: an answer that has begun can
-// stall, and nothing else would end that.
+// stall, and nothing else would end that. The list has maxSecretPages pages
+// at most.
 //
 // What changes goes by what the vault has and what it does not have. A page
 // without a list, or with an entry that says nothing, does not tell that, so
@@ -110,7 +116,10 @@ func (c *Client) Secrets(ctx context.Context, vault string) ([]Item, error) {
 		return items
 	})
 	var all []Item
-	for pages.More() {
+	for n := 0; pages.More(); n++ {
+		if n == maxSecretPages {
+			return nil, fmt.Errorf("the list of the secrets of %s did not end, so nothing was changed", vault)
+		}
 		page, cancel := context.WithTimeout(ctx, patience)
 		items, err := pages.Next(page)
 		err = late(page, err)

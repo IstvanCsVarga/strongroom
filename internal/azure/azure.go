@@ -94,10 +94,15 @@ const vaultQuery = `resources
 | project id, name, location, resourceGroup, subscriptionId, subscription
 | order by id asc`
 
+// Azure sends a hundred vaults to a page, so this many pages are a hundred
+// thousand vaults, which nobody has. The number only keeps a list that goes
+// on and on from keeping Strongroom, and a change that waits for the list.
+const maxVaultPages = 1000
+
 // Vaults lists every vault in the tenant that the user can see, by name. Azure
 // leaves out vaults where the user has only data roles, such as Key Vault
 // Secrets User. With a context from ForChange each page of the list has two
-// minutes.
+// minutes. The list has maxVaultPages pages at most.
 func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 	graph, err := armresourcegraph.NewClient(c.cred, c.armOptions())
 	if err != nil {
@@ -105,7 +110,7 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 	}
 	vaults := []Vault{}
 	options := &armresourcegraph.QueryRequestOptions{ResultFormat: new(armresourcegraph.ResultFormatObjectArray)}
-	for {
+	for pages := 1; ; pages++ {
 		page, err := inTime(ctx, func(ctx context.Context) (armresourcegraph.ClientResourcesResponse, error) {
 			return graph.Resources(ctx, armresourcegraph.QueryRequest{Query: new(vaultQuery), Options: options}, nil)
 		})
@@ -129,6 +134,12 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 		}
 		if page.SkipToken == nil || *page.SkipToken == "" {
 			break
+		}
+		if pages == maxVaultPages {
+			if ctx.Value(forChangeKey{}) != nil {
+				return nil, errors.New("Azure's list of your vaults did not end, so the change was not sent")
+			}
+			return nil, errors.New("Azure's list of your vaults did not end")
 		}
 		options.SkipToken = page.SkipToken
 	}

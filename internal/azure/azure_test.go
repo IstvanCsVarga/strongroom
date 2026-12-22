@@ -136,6 +136,42 @@ func TestVaults(t *testing.T) {
 	}
 }
 
+// Azure says with each page of its list of vaults whether more follow. A list
+// that goes on and on would keep whoever reads it, and a change that waits for
+// it, for as long as pages come. So the list has an end: after more pages than
+// any tenant has vaults for it is an error, which says that the list did not
+// end and, to a change, that nothing was sent.
+func TestAListOfVaultsThatDoesNotEnd(t *testing.T) {
+	for name, tt := range map[string]struct {
+		read func(context.Context) context.Context
+		says string
+	}{
+		"for the window": {func(ctx context.Context) context.Context { return ctx }, "Azure's list of your vaults did not end"},
+		"for a change":   {ForChange, "Azure's list of your vaults did not end, so the change was not sent"},
+	} {
+		az := fakeazure.New(vault("myvault"))
+		ctx, giveUp := context.WithCancel(t.Context())
+		pages := 0
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if !strings.Contains(r.URL.Path, "ResourceGraph") {
+				return false
+			}
+			if pages++; pages > maxVaultPages+10 {
+				giveUp() // or the test would not end either
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"totalRecords":1,"count":1,"data":[{"name":"vault%d"}],"$skipToken":"%d"}`, pages, pages)
+			return true
+		}
+		client, _ := connect(az)
+		vaults, err := client.Vaults(tt.read(ctx))
+		if p := Explain(err); vaults != nil || p == nil || p.Reason != Other || p.Message != tt.says || pages != maxVaultPages {
+			t.Errorf("%s: got %d vaults and %+v after %d pages", name, len(vaults), p, pages)
+		}
+		giveUp()
+	}
+}
+
 func TestNoVaultsIsNotAnError(t *testing.T) {
 	client, _ := connect(fakeazure.New())
 	if got, err := client.Vaults(t.Context()); err != nil || got == nil || len(got) != 0 {

@@ -1068,6 +1068,37 @@ func TestAListForAChangeThatNeverEnds(t *testing.T) {
 	}
 }
 
+// A list of vaults whose pages come in time and never end would keep a change
+// as well. The list has an end for that: after more pages than any tenant has
+// vaults for, the change ends, says that the list did not end, asks nobody and
+// sends nothing.
+func TestAChangeAfterAListOfVaultsThatDoesNotEnd(t *testing.T) {
+	f := signedIn(t)
+	ctx, giveUp := context.WithCancel(t.Context())
+	defer giveUp()
+	pages := 0
+	f.azure.Change(func() {
+		f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if !strings.Contains(r.URL.Path, "ResourceGraph") {
+				return false
+			}
+			if pages++; pages > 5000 {
+				giveUp() // or the test would not end either
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"totalRecords":1,"count":0,"data":[],"$skipToken":"more"}`))
+			return true
+		}
+	})
+	got, err := f.DeleteSecrets(ctx, "payments-prod", []string{"api-key-00"})
+	if told := (failure{}); got != nil || !errors.As(err, &told) || told.Reason != azure.Other || told.Message != "Azure's list of your vaults did not end, so the change was not sent" {
+		t.Errorf("got %+v and %v after %d pages", got, err, pages)
+	}
+	if len(f.questions) != 0 || len(f.changes()) != 0 {
+		t.Errorf("asked %+v, sent %v", f.questions, f.changes())
+	}
+}
+
 // Azure is asked for its list of vaults by one call at a time, and a call
 // that needs the list meanwhile waits for that one. A call that the window
 // gives up on while it waits ends then, and not when Azure answers the other
