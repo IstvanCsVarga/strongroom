@@ -472,6 +472,7 @@ test("a key that got no new version says why, by its versions", async () => {
     expect(alert.textContent).toMatch(what);
     // Where a secret says why an older version could not become the current one.
     expect(alert.previousElementSibling!.querySelector("h3")!.textContent).toBe("Versions");
+    expect(screen.queryByText(/Its details say/)).toBeNull(); // they do, and they are open
     await later(100);
     expect(reads() - read, `${what}`).toBe(looks ? 1 : 0);
     expect(go.NewKeyVersion).toHaveBeenCalledOnce();
@@ -758,6 +759,7 @@ test("a key and a certificate that were not deleted stay, and say why where a se
       const alert = await details(called).findByRole("alert");
       expect(alert.textContent).toMatch(text);
       expect(alert.previousElementSibling!.textContent).toBe(label); // under its button
+      expect(screen.queryByText(/Its details say/)).toBeNull(); // they do, and they are open
       await later(100);
       expect(reads() - read, `${text}`).toBe(looks ? 1 : 0);
       expect(call).toHaveBeenCalledOnce();
@@ -781,6 +783,38 @@ test("a deletion of a key without a clear answer shows what the vault has then",
   await user.click(await details("signing").findByRole("button", { name: "Delete key" }));
   await waitFor(() => expect(rows()).not.toContain("signing"));
   expect(go.DeleteKey).toHaveBeenCalledOnce();
+});
+
+// The answer can come minutes after the yes. The details of the item say what went wrong, and they are not open then.
+test("what goes wrong with a new version or a deletion while something else is open is said in the vault, and then by the item", async () => {
+  const user = await open("payments-prod");
+  for (const [called, label, call, problem, said, why] of [
+    ["signing", "New version", go.NewKeyVersion, trouble(Reason.Unsure), "It is not clear whether the key signing got a new version: it may have one. Its details say more.", /The key may have a new version by now/],
+    ["signing", "New version", go.NewKeyVersion, trouble(Reason.NoRole), "The key signing got no new version. Its details say why.", /^You may not change keys here/],
+    ["signing", "Delete key", go.DeleteKey, trouble(Reason.Unsure), "It is not clear whether the key signing was deleted: it may be gone. Its details say more.", /The key may be gone/],
+    ["signing", "Delete key", go.DeleteKey, trouble(Reason.NotFound), "The key signing is not there any more. Somebody may have deleted it.", /^It is not there any more/],
+    ["pay", "Delete certificate", go.DeleteCertificate, trouble(Reason.NoRole), "The certificate pay was not deleted. Its details say why.", /^You may not change certificates here/],
+    ["db-password", "Delete secret", go.DeleteSecret, trouble(Reason.Throttled), "db-password was not deleted. Its details say why.", /^Azure asks you to slow down/],
+  ] as const) {
+    let answer!: (e: Error) => void;
+    call.mockImplementationOnce(() => new Promise((_, reject) => (answer = reject)) as never);
+    await user.click(await row(called));
+    await user.click(await details(called).findByRole("button", { name: label }));
+    await user.click(await row("api-token"));
+    await act(async () => answer(problem));
+    const line = screen.getByText(said).closest("p")!;
+    expect(line.closest("[role=status]")).toBeTruthy();
+    expect([line.className, line.querySelector("svg") !== null], said).toEqual(["partly", true]); // not as what has worked
+    expect(screen.getByRole("region", { name: "api-token" })).toBeTruthy();
+    // The details say it to whoever opens them then, as to somebody who has stayed.
+    await user.click(await row(called));
+    expect((await details(called).findByRole("alert")).textContent).toMatch(why);
+    expect(screen.queryByText(said)).toBeNull();
+    // It is about now: whoever has seen it there and turns away has done with it.
+    await user.click(await row("api-token"));
+    await user.click(await row(called));
+    expect(details(called).queryByRole("alert")).toBeNull();
+  }
 });
 
 // Go has one question at a time, and a key that is on its way out gets no version.

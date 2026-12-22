@@ -24,7 +24,7 @@ const remove = { [Kind.Secret]: service.PurgeSecret, [Kind.Key]: service.PurgeKe
 
 type Row = { kind: Listed; name: string; deleted: string };
 /** called is how the window names a row. A secret goes by its name alone. */
-const called = ({ kind, name }: Pick<Row, "kind" | "name">, the = "the") => (kind === Kind.Secret ? name : `${the} ${kind} ${name}`);
+export const called = ({ kind, name }: { kind: Kind; name: string }, the = "the") => (kind === Kind.Secret ? name : `${the} ${kind} ${name}`);
 /** same tells a row by the time when it was deleted as well: another one can get its name, and be deleted later. */
 const same = (a: Row, b: Row) => a.kind === b.kind && a.name === b.name && a.deleted === b.deleted;
 /** unsure says whether a change has no clear answer. It may have been made then, so nobody is told that it went wrong. */

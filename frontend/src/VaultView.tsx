@@ -1,13 +1,13 @@
 import type { CancellablePromise } from "@wailsio/runtime";
 import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { Target } from "./address";
-import { Kind, problem as explain, Reason, service, until, type Item, type Saved, type Vault } from "./api";
+import { Kind, problem as explain, Reason, service, until, type Item, type Problem, type Saved, type Vault } from "./api";
 import { ChangeDialog, complete, told, type Changing, type Report } from "./ChangeDialog";
 import { AppContext, noFiles } from "./context";
 import { ColumnsDialog } from "./ColumnsDialog";
 import { CompareDialog } from "./CompareDialog";
 import { CopyDialog, type Copying } from "./CopyDialog";
-import { DeletedDialog } from "./DeletedDialog";
+import { called, DeletedDialog } from "./DeletedDialog";
 import { Details, type Removal, type Renewing, type Restoring } from "./Details";
 import { moment } from "./format";
 import { enter, shortcut, useKeys, useSearch, useWhen } from "./hooks";
@@ -82,7 +82,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const [removal, setRemoval] = useState<Removal | null>(null);
   const [restoring, setRestoring] = useState<Restoring | null>(null);
   const [renewing, setRenewing] = useState<Renewing | null>(null);
-  const [news, setNews] = useState<{ text: string; bin?: boolean } | null>(null); // what has come of something that the user wanted
+  const [news, setNews] = useState<{ text: string; bin?: boolean; wrong?: boolean } | null>(null); // what has come of something that the user wanted
   // What the deleted items say while they are not on screen: what is on its way there, or what has come of it. That can
   // be minutes after it was asked for. It is not news: nothing else takes it away, and it takes nothing else away.
   const [word, say] = useState<{ text: string; wrong?: boolean } | null>(null);
@@ -95,6 +95,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const search = useRef<HTMLInputElement>(null);
   const reload = useRef<HTMLButtonElement>(null);
   const table = useRef<TableHandle>(null);
+  const open = useRef(""); // the item whose details are drawn, for what is called long after it was made
 
   const everything = useMemo(() => together(lists), [lists[Kind.Secret], lists[Kind.Key], lists[Kind.Certificate]]);
   const { found, problem, settled } = useSearch(query, () => service.FindItems(name, query, { regex, caseSensitive }), [regex, caseSensitive, everything]);
@@ -117,22 +118,39 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     pick(one);
   }, [chosen]);
   const selected = sought ? (target ? id(target) : "") : one;
+  const shows = (of: Pick<Item, "kind" | "name">, drawn = open.current) => id(of) === drawn;
   const select = (id: string, all = none) => {
     // Selecting the item that is selected already is not turning to it anew. Its
     // details stay as they are, and they may show the version of an address.
     if (!id || id !== selected || all.size) seek(null);
     pick(id);
     setMore(all);
-    setRemoval((old) => (old?.problem ? null : old));
+    // What went wrong with a change is about now: whoever has seen it in the details of its item and turns to
+    // something has done with it. A deletion or a new version whose item was not open then has not been seen there yet.
+    const seen = open.current;
+    setRemoval((old) => (old?.problem && old.of === seen ? null : old));
     setRestoring((old) => (old?.problem ? null : old));
-    setRenewing((old) => (old?.problem ? null : old));
+    setRenewing((old) => (old?.problem && shows({ kind: Kind.Key, name: old.name }, seen) ? null : old));
     setNews(null);
+  };
+  // The details of an item say what went wrong with a change of it. Whoever has turned to something else by then
+  // hears it from the vault. unclear and refused end the sentence about what may have happened, and about what has not.
+  const apart = (of: Pick<Item, "kind" | "name">, { reason }: Problem, unclear: string, refused: string) => {
+    if (shows(of)) return;
+    const text =
+      reason === Reason.Unsure
+        ? `It is not clear whether ${called(of)} ${unclear} Its details say more.`
+        : reason === Reason.NotFound
+          ? `${called(of, "The")} is not there any more. Somebody may have deleted it.`
+          : `${called(of, "The")} ${refused}. Its details say why.`;
+    setNews({ text, wrong: true });
   };
   // Whoever turns to another version has left the one of an address, and the details that are drawn anew later
   // do not go back to it. The visit stays: they are still the same details.
   const turned = () => seek((old) => old && { ...old, version: "" });
   // The details are about one item, and so are their buttons.
   const item = several ? undefined : shown.find((i) => id(i) === selected);
+  open.current = item ? id(item) : "";
   const lost = sought && !target && ![sought.kind, Kind.Certificate].some((k) => lists[k].busy || lists[k].problem);
   useEffect(() => {
     if (!goal) return;
@@ -274,6 +292,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
         const problem = explain(e);
         setRemoval({ of: id(gone), problem });
         if (problem.reason === Reason.Unsure) refresh();
+        apart(gone, problem, "was deleted: it may be gone.", "was not deleted");
       },
     );
   };
@@ -343,6 +362,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
       setRenewing({ name: key, problem });
       // It may have worked all the same, or the key is not what the window shows any more.
       if ([Reason.Unsure, Reason.NotFound, Reason.Other].includes(problem.reason)) refresh();
+      apart({ kind: Kind.Key, name: key }, problem, "got a new version: it may have one.", "got no new version");
       return false;
     }
   };
@@ -487,7 +507,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
             </p>
           )}
           {news && (
-            <p className="partly done">
+            <p className={news.wrong ? "partly" : "partly done"}>
+              {news.wrong && <Icon.Warning />}
               <span>{news.text}</span>
               {news.bin && <button onClick={() => look(true)}>Deleted items</button>}
             </p>
