@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { Kind, Level, Reason, type PolicyChange, type Want } from "./api";
 import { cancelled, contents, go, item, trouble } from "./test/go";
@@ -854,6 +854,92 @@ test.each<[string, (user: User) => Promise<unknown>]>([
   await later(1000);
   expect(status()).toBe("");
   expect(rows()).toHaveLength(5);
+});
+
+// A policy with List and without Get: the vault lists a thing, and refuses what is in it.
+const unread = "You don't have access to thisThe vault uses access policies, and they do not allow you this. Ask someone who manages it for the permissions Get and List.";
+
+test.each<[string, string, () => { mockRejectedValue: (e: unknown) => unknown }, Kind, string]>([
+  ["the value of a secret", "db-password", () => go.Reveal, Kind.Secret, "Read Secrets"],
+  ["the versions of a secret", "db-password", () => go.Versions, Kind.Secret, "Read Secrets"],
+  ["what a key is like", "signing", () => go.KeyDetails, Kind.Key, "Read Keys"],
+  ["the versions of a key", "signing", () => go.Versions, Kind.Key, "Read Keys"],
+  ["what a certificate is like", "pay", () => go.CertificateDetails, Kind.Certificate, "Read Certificates"],
+  ["the versions of a certificate", "pay", () => go.Versions, Kind.Certificate, "Read Certificates"],
+])("%s that the vault does not let the user read for lack of a permission offers an access policy, with reading of that kind ticked", async (_, name, call, kind, want) => {
+  call().mockRejectedValue(trouble(Reason.NoPolicy));
+  const user = await open("payments-prod", name);
+  const value = call() === go.Reveal; // which is only read when the user asks for it
+  if (value) await user.click(await details(name).findByRole("button", { name: "Show value" }));
+  const alert = await details(name).findByRole("alert");
+  expect(alert.textContent).toBe(`${unread} If you manage it yourself, you can do that here.Give yourself an access policy…${value ? "" : "Try again"}Detailsazure says no-policy`);
+  expect(within(alert).getAllByRole("button").map((b) => [b.textContent, b.className])).toEqual([["Give yourself an access policy…", "primary"], ...(value ? [] : [["Try again", ""]])]);
+  expect(details(name).getAllByRole("alert")).toHaveLength(1);
+  expect(go.AllowMe).not.toHaveBeenCalled();
+  await user.click(within(alert).getByRole("button", { name: "Give yourself an access policy…" }));
+  expect(screen.getByRole("dialog", { name: "Your access policy on payments-prod" })).toBeTruthy();
+  expect(ticked()).toEqual([want]);
+  expect(tick(want).getAttribute("aria-disabled")).toBeNull(); // nothing holds it
+  await user.click(send());
+  expect(go.AllowMe).toHaveBeenCalledExactlyOnceWith("payments-prod", reading(kind));
+});
+
+test("after an access policy for a value, no value is read or copied by itself", async () => {
+  go.Reveal.mockRejectedValueOnce(trouble(Reason.NoPolicy));
+  const user = await open("payments-prod", "db-password");
+  await user.click(await details("db-password").findByRole("button", { name: "Show value" }));
+  await user.click(within(await details("db-password").findByRole("alert")).getByRole("button", { name: "Give yourself an access policy…" }));
+  go.AllowMe.mockResolvedValueOnce({ changed: true, message: changed });
+  await user.click(send());
+  await closed();
+  expect(status()).toBe(changed);
+  await later(30_000);
+  expect(go.Reveal).toHaveBeenCalledOnce();
+  expect(go.Copy).not.toHaveBeenCalled();
+  expect(details("db-password").getByRole("img", { name: "Hidden value" })).toBeTruthy();
+  // The user asks again.
+  await user.click(details("db-password").getByRole("button", { name: "Show value" }));
+  expect(await details("db-password").findByText("value of db-password")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("what the vault does not let the user read for another reason offers no access policy", async () => {
+  for (const reason of [Reason.NoRole, Reason.Firewall, Reason.Throttled, Reason.Other]) {
+    for (const call of [go.Reveal, go.Versions, go.KeyDetails, go.CertificateDetails]) call.mockRejectedValue(trouble(reason));
+    const user = await open("payments-prod", "db-password");
+    await user.click(await details("db-password").findByRole("button", { name: "Show value" }));
+    await waitFor(() => expect(details("db-password").getAllByRole("alert")).toHaveLength(2));
+    await user.click(screen.getByRole("row", { name: /^signing\b/ }));
+    await waitFor(() => expect(details("signing").getAllByRole("alert")).toHaveLength(2));
+    await user.click(screen.getByRole("row", { name: /^pay\b/ }));
+    await waitFor(() => expect(details("pay").getAllByRole("alert")).toHaveLength(2));
+    expect(screen.queryByRole("button", { name: "Give yourself an access policy…" }), reason).toBeNull();
+    expect(screen.getByRole("tabpanel").textContent, reason).not.toMatch(/you can do that here/);
+    cleanup();
+  }
+});
+
+// Go only changes a vault that Azure lists.
+test("a vault that Azure does not list offers no access policy for what it does not let the user read either", async () => {
+  contents["not-listed"] = [item(Kind.Secret, "db-password")];
+  for (const call of [go.Reveal, go.Versions]) call.mockRejectedValue(trouble(Reason.NoPolicy));
+  const user = start();
+  await user.type(await screen.findByRole("searchbox", { name: "Find a vault" }), "not-listed{Enter}");
+  await user.click(await screen.findByRole("row", { name: /^db-password\b/ }));
+  await user.click(await details("db-password").findByRole("button", { name: "Show value" }));
+  await waitFor(() => expect(details("db-password").getAllByRole("alert")).toHaveLength(2));
+  expect(details("db-password").getAllByRole("alert").map((alert) => alert.textContent)).toEqual([`${unread}Detailsazure says no-policy`, `${unread}Try againDetailsazure says no-policy`]);
+});
+
+// What is refused there is said in the bar with the clipboard, which belongs to no vault.
+test("a copy that the vault refuses for lack of a permission offers no access policy in the bar", async () => {
+  go.Copy.mockRejectedValue(trouble(Reason.NoPolicy));
+  const user = await open("payments-prod", "db-password");
+  await user.click(await details("db-password").findByRole("button", { name: "Copy value" }));
+  const alert = await within(screen.getByRole("complementary", { name: "Clipboard" })).findByRole("alert");
+  expect(alert.textContent).toBe(`${unread}Detailsazure says no-policy`);
+  expect(within(alert).queryAllByRole("button")).toEqual([]);
+  expect(screen.queryByRole("button", { name: "Give yourself an access policy…" })).toBeNull();
 });
 
 test("a change that is refused for another reason offers no access policy", async () => {
