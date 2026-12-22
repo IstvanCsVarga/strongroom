@@ -598,6 +598,90 @@ test("a change that ends without an answer of Go's is not clear either", async (
   expect(go.Items.mock.calls.length).toBeGreaterThan(reads);
 });
 
+// No list shows whether the user may delete or write by now, and the vault lists what they wanted to read of it.
+const retry = "Your access policy may have changed. Strongroom does not send the change again by itself.Close this and try once more what the vault refused: that shows whether your policy allows it by now.Close";
+
+test("without a clear answer about a policy for a change, the dialog says to try the change once more, and does not have the vault read again", async () => {
+  const user = await open("payments-prod", "db-password");
+  const refusal = await lacking(user, "db-password", "Delete secret", go.DeleteSecret);
+  await user.click(within(refusal).getByRole("button", { name: "Give yourself an access policy…" }));
+  const reads = go.Items.mock.calls.length;
+  go.AllowMe.mockRejectedValueOnce(trouble(Reason.Unsure, { intercepted: true }));
+  await user.click(send());
+  const alert = await box().findByRole("alert");
+  expect(alert.textContent).toBe(`It is not clear whether that workedSomething on your network answered instead of Azure. ${retry}Detailsazure says unsure`);
+  expect(box().queryByText(/Read the vault again|Reading the vault again/)).toBeNull();
+  expect(within(alert).getAllByRole("button").map((b) => b.textContent)).toEqual(["Close"]);
+  expect(box().getAllByRole("button").filter((b) => b.className === "primary").map((b) => b.textContent)).toEqual(["Close"]);
+  await user.click(within(alert).getByRole("button", { name: "Close" }));
+  await closed();
+  await later(30_000);
+  expect(go.Items.mock.calls.length).toBe(reads);
+  expect(go.AllowMe).toHaveBeenCalledOnce();
+  expect(go.DeleteSecret).toHaveBeenCalledOnce();
+  // Nothing says that the policy allows it now, so what the vault has refused is as it was.
+  expect(details("db-password").getByRole("alert")).toBe(refusal);
+  expect(status()).toBe("");
+});
+
+test.each<[string, (user: User) => Promise<unknown>]>([
+  ["Cancel", (user) => user.click(cancel())],
+  ["Escape", async () => expect(escape()).toBe(true)],
+  ["Cancel after other ticks", async (user) => {
+    await user.click(tick("Write Keys"));
+    await user.click(cancel());
+  }],
+])("after no clear answer about a policy for a change, the vault is not read again when the dialog closes: %s", async (_, leave) => {
+  const user = await open("payments-prod", "db-password");
+  await user.click(within(await lacking(user, "db-password", "Delete secret", go.DeleteSecret)).getByRole("button", { name: "Give yourself an access policy…" }));
+  const reads = go.Items.mock.calls.length;
+  go.AllowMe.mockRejectedValueOnce(new Error("the call did not come back"));
+  await user.click(send());
+  expect((await box().findByRole("alert")).textContent).toBe(`It is not clear whether that worked${retry}Detailsthe call did not come back`);
+  await leave(user);
+  await closed();
+  await later(30_000);
+  expect(go.Items.mock.calls.length).toBe(reads);
+});
+
+// The vault shows what the policy lets the user read, and nothing else of it.
+test("the dialog only offers to read the vault again where the vault keeps back what the ticks let the user read", async () => {
+  keeps({ [Kind.Key]: Reason.NoPolicy });
+  const user = await open("payments-prod", "db-password");
+  await user.click(within(await lacking(user, "db-password", "Delete secret", go.DeleteSecret)).getByRole("button", { name: "Give yourself an access policy…" }));
+  go.AllowMe.mockRejectedValue(trouble(Reason.Unsure));
+  await user.click(send());
+  expect((await box().findByRole("alert")).textContent).toBe(`It is not clear whether that worked${retry}Detailsazure says unsure`);
+  await user.click(tick("Write Keys")); // and reading with it
+  expect(box().queryByRole("alert")).toBeNull();
+  const reads = go.Items.mock.calls.length;
+  await user.click(send());
+  expect((await box().findByRole("alert")).textContent).toBe(`It is not clear whether that worked${unclear}Detailsazure says unsure`);
+  await user.click(box().getByRole("button", { name: "Read the vault again" }));
+  await closed();
+  expect(go.Items.mock.calls.length).toBeGreaterThan(reads);
+  expect(go.AllowMe).toHaveBeenCalledTimes(2);
+});
+
+// The policy may let the user read the keys since the earlier change, whatever the later one was for.
+test("the vault is read again when the dialog closes after any change without a clear answer that the vault may open for", async () => {
+  keeps({ [Kind.Key]: Reason.NoPolicy });
+  const user = await open("payments-prod", "db-password");
+  await user.click(within(await lacking(user, "db-password", "Delete secret", go.DeleteSecret)).getByRole("button", { name: "Give yourself an access policy…" }));
+  go.AllowMe.mockRejectedValue(trouble(Reason.Unsure));
+  await user.click(tick("Read Keys"));
+  await user.click(send());
+  expect((await box().findByRole("alert")).textContent).toBe(`It is not clear whether that worked${unclear}Detailsazure says unsure`);
+  await user.click(tick("Read Keys"));
+  await user.click(send());
+  expect((await box().findByRole("alert")).textContent).toBe(`It is not clear whether that worked${retry}Detailsazure says unsure`);
+  const reads = go.Items.mock.calls.length;
+  await user.click(box().getByRole("button", { name: "Close" }));
+  await closed();
+  expect(go.Items.mock.calls.length).toBeGreaterThan(reads);
+  expect(go.AllowMe).toHaveBeenCalledTimes(2);
+});
+
 // Enter on the button sends the form, again and again while it is held.
 test("a key that is still down when a change gets no clear answer does not send the change again", async () => {
   await asked();

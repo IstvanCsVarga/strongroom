@@ -18,6 +18,8 @@ type Props = {
    * refuses what its policy allows does not go by that policy yet.
    */
   changed: (says: string, wants: Want[]) => void;
+  /** kept is what the vault keeps back as it is now: a policy that lets the user read one of these shows in the vault. */
+  kept: Kind[];
   /** refresh has the vault read again. */
   refresh: () => void;
   close: () => void;
@@ -44,12 +46,12 @@ const says = (p: Problem) =>
  * Azure's words, and asks the user before it changes anything. While it does,
  * the dialog stays: whoever left would never hear what Azure has made of it.
  */
-export function PolicyDialog({ vault, ticked, changed, refresh, close }: Props) {
+export function PolicyDialog({ vault, ticked, changed, kept, refresh, close }: Props) {
   const { session } = useContext(AppContext);
   const [wants, setWants] = useState(ticked);
   const [busy, setBusy] = useState(false);
   const [trouble, setTrouble] = useState<Problem | null>(null);
-  const unsure = useRef(false); // whether a change has got no clear answer here, so that the policy may have changed
+  const unsure = useRef<Kind[]>([]); // what the changes that got no clear answer here were to let the user read: the policy may allow it by now
   const submit = useRef<HTMLButtonElement>(null);
   const id = useId();
   const title = `Your access policy on ${vault}`;
@@ -93,16 +95,22 @@ export function PolicyDialog({ vault, ticked, changed, refresh, close }: Props) 
         // sent the change.
         const why = tried(e);
         setTrouble(why);
-        if (why.reason === Reason.Unsure) unsure.current = true;
+        if (why.reason === Reason.Unsure) unsure.current = [...unsure.current, ...kinds.filter((kind) => has(kind, Level.Read))];
       },
     );
   };
+  // After no clear answer only the vault knows, where it shows what the policy allows: it keeps something back
+  // that the change was to let the user read. Where it does not, reading it again shows nothing new: what the
+  // user can do with a thing, they only find out by trying.
   const leave = () => {
     if (busy) return;
-    if (unsure.current) refresh(); // only the vault knows
+    if (unsure.current.some((kind) => kept.includes(kind))) refresh();
     close();
   };
   const unclear = trouble?.reason === Reason.Unsure;
+  const next = kept.some((kind) => has(kind, Level.Read))
+    ? { label: "Read the vault again", text: "Reading the vault again closes this, and shows what the vault lets you see by now.", run: leave }
+    : { label: "Close", text: "Close this and try once more what the vault refused: that shows whether your policy allows it by now.", run: leave };
 
   return (
     <Dialog title={title} close={leave} stay={busy}>
@@ -139,7 +147,7 @@ export function PolicyDialog({ vault, ticked, changed, refresh, close }: Props) 
         {/* The dialog can be longer than the window, and its buttons stay in view over what comes here. */}
         {trouble && (
           <div ref={reveal}>
-            <Trouble problem={trouble} says={says(trouble)} first={unclear ? { label: "Read the vault again", text: "Reading the vault again closes this, and shows what the vault lets you see by now.", run: leave } : undefined} />
+            <Trouble problem={trouble} says={says(trouble)} first={unclear ? next : undefined} />
           </div>
         )}
         <div className="buttons">
@@ -148,7 +156,7 @@ export function PolicyDialog({ vault, ticked, changed, refresh, close }: Props) 
           <button type="button" aria-disabled={busy} onClick={leave}>
             Cancel
           </button>
-          {/* After no clear answer, the next thing to do is to look at the vault. */}
+          {/* After no clear answer, the next thing to do is to look at the vault or to try, and not to ask once more. */}
           <button ref={submit} className={unclear ? undefined : "primary"} aria-disabled={busy || !wants.length}>
             Change policy…
           </button>

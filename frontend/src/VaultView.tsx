@@ -932,7 +932,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
       {/* Nor this one, which waits for what Azure makes of a request. */}
       {activating && <ActivateDialog vault={name} found={roles} secrets={wanted.includes(Kind.Secret)} values={reader} unasked={unasked} hold={(on) => activate(on ? "sent" : "choosing")} active={activated} close={() => activate("")} />}
       {/* Nor this one, which waits for Go's question and for what Azure makes of the change. */}
-      {granting && <PolicyDialog vault={name} ticked={granting} changed={granted} refresh={refresh} close={() => grant(null)} />}
+      {granting && <PolicyDialog vault={name} ticked={granting} changed={granted} kept={kinds.filter((k) => lists[k].problem)} refresh={refresh} close={() => grant(null)} />}
     </>
   );
 }
