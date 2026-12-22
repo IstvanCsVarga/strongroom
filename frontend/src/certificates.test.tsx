@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { Kind, Making, Reason, type CertificateFile } from "./api";
 import { ada, cancelled, contents, days, go, item, next, trouble } from "./test/go";
@@ -938,6 +938,34 @@ test("a key is told as created under a name that only the key of a certificate h
   await closed(); // the key is there, and the dialog has its name
   expect(said("The key web was created.")).toBeTruthy();
   expect(screen.getByRole("region", { name: "web" })).toBeTruthy();
+});
+
+// What the vault has said of a thing is not true of one that is gone.
+test("a deletion takes away what the vault has said of the key or the certificate that is deleted, and nothing that it has said of another", async () => {
+  for (const [kind, called, label, gone] of [
+    [Kind.Certificate, "pay", "Delete certificate", /^The certificate pay was deleted, with its key and its secret\. For a while it can be brought back\./],
+    [Kind.Key, "signing", "Delete key", /^The key signing was deleted\. For a while it can be brought back\./],
+  ] as const) {
+    const user = await open("payments-prod", called);
+    const had = `The vault was read again. It has a ${kind} called ${called}, and it had one of that name before.`;
+    const other = `The vault was read again, and it lists no ${kind === Kind.Key ? Kind.Certificate : Kind.Key} called ${called}.`;
+    // Somebody gives up on a key and on a certificate under that name. The vault has one of the two.
+    go.CreateKey.mockImplementationOnce(never);
+    await key(user, called);
+    await user.click(button("Create"));
+    await user.click(button("Cancel"));
+    await closed();
+    go.ImportCertificate.mockImplementationOnce(never);
+    await bring(user, called, secret);
+    await user.click(button("Import…"));
+    await user.click(button("Cancel"));
+    await closed();
+    await waitFor(() => expect(says().sort()).toEqual([had, other].sort()));
+    await user.click(within(screen.getByRole("region", { name: called })).getByRole("button", { name: label }));
+    await waitFor(() => expect(rows()).not.toContain(called));
+    expect(says()).toEqual([expect.stringMatching(gone), other]);
+    cleanup();
+  }
 });
 
 // Each list is there when it is there, and what the vault has said of one kind is not over when the other one is told.

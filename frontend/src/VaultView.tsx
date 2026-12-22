@@ -606,6 +606,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
     setRemoval(null);
     setNews({ text: `${called({ kind, name: thing }, "The")} was deleted${kind === Kind.Certificate ? ", with its key and its secret" : ""}. For a while it can be brought back.`, bin: true });
     removed([thing], kind);
+    setLines((old) => old.filter((t) => t.kind !== kind || t.name.toLowerCase() !== thing.toLowerCase())); // what was said of it is not true of a thing that is gone
     // It is not missing. The address of a certificate's key or secret has led to the certificate.
     seek((old) => (old && (old.kind === kind || kind === Kind.Certificate) && old.name.toLowerCase() === thing.toLowerCase() ? null : old));
   };
