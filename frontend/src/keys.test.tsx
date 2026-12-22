@@ -560,6 +560,44 @@ test("after no clear answer and a new sign-in, the dialog still says what has co
   expect(box().getByRole("status").textContent).toBe("The vault was read again, and it lists no key called tls-signing.");
 });
 
+// A button of an alert goes away with it. Without a mouse, somebody would be nowhere in the dialog then.
+test("when an alert of the key dialog goes away with the button that was pressed, the keyboard is at Create", async () => {
+  const user = await open("payments-prod");
+  // Whoever is at a field when the alert goes stays there.
+  for (const [reason, label, at] of [
+    [Reason.Unreachable, "Try again", create],
+    [Reason.OtherUser, "Continue with that account", create],
+    [Reason.Unreachable, "Try again", name],
+  ] as const) {
+    await begin(user);
+    const real = go.Items.getMockImplementation()!;
+    go.Items.mockImplementation(async (...args) => {
+      if (args[1] === Kind.Key) throw trouble(reason);
+      return real(...args);
+    });
+    unsure(false);
+    await user.click(create());
+    const button = await box().findByRole("button", { name: label });
+    go.Items.mockImplementation(real);
+    const arrive = slowly();
+    if (at === create) {
+      button.focus();
+      await user.keyboard("{Enter}");
+    } else {
+      name().focus();
+      fireEvent.click(button);
+    }
+    await waitFor(() => expect(box().queryByRole("button", { name: label })).toBeNull());
+    expect(document.activeElement, label).toBe(at());
+    await arrive();
+    await waitFor(() => expect(create().getAttribute("aria-disabled")).toBe("false"));
+    expect(document.activeElement, label).toBe(at());
+    go.Items.mockImplementation(real);
+    await user.click(box().getByRole("button", { name: "Cancel" }));
+    await closed();
+  }
+});
+
 // The alert that said so can be gone: signing in again takes it away, and another dialog has never had it.
 test("while a key is in doubt, the dialog says why Create does nothing for its name", async () => {
   const user = await open("payments-prod");

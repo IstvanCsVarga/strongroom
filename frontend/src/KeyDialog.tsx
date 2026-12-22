@@ -82,6 +82,12 @@ export function KeyDialog({ vault, doubts, unread, came, doubt, made, refresh, c
     say(came.filter((c) => c.key || c !== its).map(outcome).join(" "));
   }, [came]);
 
+  // An alert that goes away takes its buttons along, and with them the keyboard if one of them had it. A dialog does
+  // not get it back by itself.
+  useEffect(() => {
+    if (document.activeElement === document.body) submit.current!.focus();
+  }, [!!trouble, !!unread]);
+
   const create = (e: FormEvent) => {
     e.preventDefault();
     if (busy || held) return;
