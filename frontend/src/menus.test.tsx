@@ -22,6 +22,21 @@ const details = (name: string) => screen.queryByRole("region", { name });
 const grid = () => screen.getByRole("grid", { name: "Contents of payments-prod" });
 const older = "1".repeat(32);
 
+/**
+ * ctrlClick is the other way to a right click on a Mac, as WebKit tells the page
+ * about it: the menu is asked for when the button goes down, and a click follows
+ * when it comes up, because the system has shown no menu of its own.
+ */
+function ctrlClick(target: Element) {
+  const held = { ctrlKey: true };
+  fireEvent.pointerDown(target, held);
+  fireEvent.mouseDown(target, held);
+  fireEvent.contextMenu(target, held);
+  fireEvent.pointerUp(target, held);
+  fireEvent.mouseUp(target, held);
+  fireEvent.click(target, held);
+}
+
 /** slowly holds the versions of the first item back until it is called. */
 function slowly() {
   let arrive!: () => void;
@@ -238,6 +253,43 @@ test("a right click in a menu does nothing, and the system shows no menu of its 
   expect(fireEvent.contextMenu(screen.getByRole("menu"))).toBe(false);
   expect(screen.getByRole("menu", { name: "web-prod" })).toBeTruthy();
   expect(tabs()).toEqual(["payments-prod", "web-prod", "sandbox (open)"]);
+});
+
+// That click is the end of the press that has asked for the menu. It is not for what is under the pointer.
+test("Ctrl and a click on a Mac open the menu and press nothing", async () => {
+  const user = await open("payments-prod");
+  ctrlClick(within(vault("web-prod")).getByText("web-prod"));
+  expect(screen.getByRole("menu", { name: "web-prod" })).toBeTruthy();
+  expect(focused()).toBe(entry("Open"));
+  expect(tabs()).toEqual(["payments-prod (open)"]);
+  // The next click is one as ever, also with the key still down.
+  fireEvent.click(entry("Open"), { ctrlKey: true });
+  expect(menu()).toBeNull();
+  expect(tabs()).toEqual(["payments-prod", "web-prod (open)"]);
+  ctrlClick(tab("payments-prod"));
+  expect(screen.getByRole("menu", { name: "payments-prod" })).toBeTruthy();
+  expect(tabs()).toEqual(["payments-prod", "web-prod (open)"]);
+  await user.click(entry("Close"));
+  expect(tabs()).toEqual(["web-prod (open)"]);
+});
+
+// Elsewhere the key changes nothing about a click, and no menu is asked for.
+test("Ctrl and a click on Windows and Linux are a click", async () => {
+  const user = start();
+  await screen.findByRole("button", { name: "payments-prod" });
+  await rightClick(user, vault("web-prod"));
+  expect(menu()).toBeTruthy();
+  await user.keyboard("{Control>}");
+  await user.click(vault("sandbox"));
+  await user.keyboard("{/Control}");
+  expect(menu()).toBeNull();
+  expect(tabs()).toEqual(["sandbox (open)"]);
+  // Nor is it anything else when a key does the clicking, in a menu that the keyboard has asked for.
+  vault("web-prod").focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}{Control>}");
+  fireEvent.click(entry("Open"), { ctrlKey: true }); // as Enter does on a button
+  await user.keyboard("{/Control}");
+  expect(tabs()).toEqual(["sandbox", "web-prod (open)"]);
 });
 
 test("a right click on a vault offers what the buttons do, and does not open the vault", async () => {

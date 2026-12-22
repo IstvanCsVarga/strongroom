@@ -49,6 +49,7 @@ export function Menu({ label, at, entries, close }: Props) {
   const [place, setPlace] = useState(at);
   const latest = useRef(close);
   latest.current = close;
+  const fresh = useRef(false); // nothing has been pressed since it was asked for
   const lines = () => [...menu.current!.querySelectorAll<HTMLElement>("[role=menuitem]")];
 
   // Closing gives the keyboard back to what had it, unless it has gone elsewhere since.
@@ -65,13 +66,29 @@ export function Menu({ label, at, entries, close }: Props) {
     const fit = (wanted: number, size: number, room: number) => Math.max(edge, Math.min(wanted, room - size - edge));
     setPlace({ x: fit(at.x, width, innerWidth), y: fit(at.y, height, innerHeight) });
     lines()[0]?.focus({ preventScroll: true });
+    fresh.current = true;
   }, [at]);
   useEffect(() => {
     const here = menu.current!;
     const shut = () => latest.current();
     const elsewhere = (e: Event) => here.contains(e.target as Node) || shut();
+    // On a Mac, Ctrl and a click are the other button of the mouse. WebKit asks
+    // for the menu when the button goes down. The system shows none of its own,
+    // so a click follows when the button comes up. That one is the end of the
+    // press that has asked for the menu, and not for what is under the pointer:
+    // it would open the vault whose menu this is.
+    const pressed = () => (fresh.current = false);
+    const late = (e: MouseEvent) => {
+      if (!fresh.current || !e.ctrlKey) return;
+      fresh.current = false;
+      e.preventDefault();
+      e.stopPropagation();
+    };
     const dialogs = new MutationObserver(() => document.querySelector("dialog[open]") && shut());
     dialogs.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["open"] });
+    document.addEventListener("pointerdown", pressed, true);
+    document.addEventListener("keydown", pressed, true);
+    document.addEventListener("click", late, true);
     document.addEventListener("pointerdown", elsewhere, true);
     document.addEventListener("contextmenu", elsewhere, true);
     window.addEventListener("blur", shut);
@@ -81,6 +98,9 @@ export function Menu({ label, at, entries, close }: Props) {
     const drawn = requestAnimationFrame(() => document.addEventListener("scroll", shut, true));
     return () => {
       dialogs.disconnect();
+      document.removeEventListener("pointerdown", pressed, true);
+      document.removeEventListener("keydown", pressed, true);
+      document.removeEventListener("click", late, true);
       document.removeEventListener("pointerdown", elsewhere, true);
       document.removeEventListener("contextmenu", elsewhere, true);
       window.removeEventListener("blur", shut);
