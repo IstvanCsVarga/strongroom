@@ -146,8 +146,18 @@ func (s *Service) EnableSecrets(ctx context.Context, vault string, names []strin
 // answer that is not clear: the next one could go the same way, and nobody
 // would know what has come of any of them.
 func (s *Service) several(ctx context.Context, vault string, names []string, how several) (*Changed, error) {
-	c, err := s.with(ctx, vault)
+	c, err := s.current()
 	if err != nil {
+		return nil, err
+	}
+	if err := c.begin(how.doing, how.doing); err != nil {
+		return nil, s.fail(c, err)
+	}
+	defer c.end()
+	// Nobody can give up on this. So if the session has to ask Azure for its
+	// list of vaults first, each page of that list has two minutes. The list
+	// has an end as well, for whoever reads it: see azure.Vaults.
+	if err := s.may(azure.ForChange(ctx), c, vault); err != nil {
 		return nil, err
 	}
 	for _, name := range names {
@@ -155,10 +165,6 @@ func (s *Service) several(ctx context.Context, vault string, names []string, how
 			return nil, s.fail(c, err)
 		}
 	}
-	if err := c.begin(how.doing, how.doing); err != nil {
-		return nil, s.fail(c, err)
-	}
-	defer c.end()
 
 	left, can, err := c.sorted(ctx, vault, names, how.stays)
 	if err != nil {

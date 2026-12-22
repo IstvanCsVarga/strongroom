@@ -465,6 +465,127 @@ func TestAYesThatCameTooLate(t *testing.T) {
 	}
 }
 
+// Whatever changes something may have to ask Azure for its list of vaults
+// first, to know whether the window may reach the vault. That answer can stall
+// like any other, and the window does not give up on every change. So each
+// page of that list has two minutes there, as before a copy. Then the window
+// hears that Azure did not answer and that nothing was sent: nobody was asked,
+// and nothing has left.
+func TestEveryChangeHasAnEndForTheFirstListOfVaults(t *testing.T) {
+	const vault = "payments-prod"
+	item := func(_ *azure.Item, err error) error { return err }
+	done := func(_ bool, err error) error { return err }
+	for what, run := range map[string]func(*fixture, context.Context) error{
+		"a new secret or version": func(f *fixture, ctx context.Context) error {
+			return item(f.SaveSecret(ctx, vault, "new-one", "hunter2", nil, azure.Properties{Enabled: true}))
+		},
+		"other properties": func(f *fixture, ctx context.Context) error {
+			return item(f.SaveProperties(ctx, vault, "api-key-00", versionA, azure.Properties{Enabled: true}, azure.Properties{}))
+		},
+		"an older version": func(f *fixture, ctx context.Context) error {
+			return item(f.MakeCurrent(ctx, vault, "api-key-00", versionA))
+		},
+		"a deletion":                  func(f *fixture, ctx context.Context) error { return done(f.DeleteSecret(ctx, vault, "api-key-00")) },
+		"a deletion of a key":         func(f *fixture, ctx context.Context) error { return done(f.DeleteKey(ctx, vault, "signing")) },
+		"a deletion of a certificate": func(f *fixture, ctx context.Context) error { return done(f.DeleteCertificate(ctx, vault, "web")) },
+		"bringing a secret back":      func(f *fixture, ctx context.Context) error { return done(f.RecoverSecret(ctx, vault, "old-key")) },
+		"bringing a key back":         func(f *fixture, ctx context.Context) error { return done(f.RecoverKey(ctx, vault, "old-key")) },
+		"bringing a certificate back": func(f *fixture, ctx context.Context) error { return done(f.RecoverCertificate(ctx, vault, "old-cert")) },
+		"a purge":                     func(f *fixture, ctx context.Context) error { return done(f.PurgeSecret(ctx, vault, "old-key")) },
+		"a purge of a key":            func(f *fixture, ctx context.Context) error { return done(f.PurgeKey(ctx, vault, "old-key")) },
+		"a purge of a certificate":    func(f *fixture, ctx context.Context) error { return done(f.PurgeCertificate(ctx, vault, "old-cert")) },
+		"access":                      func(f *fixture, ctx context.Context) error { return done(f.GrantAccess(ctx, vault)) },
+		"the firewall":                func(f *fixture, ctx context.Context) error { return done(f.AllowAddress(ctx, vault)) },
+		"an access policy": func(f *fixture, ctx context.Context) error {
+			_, err := f.AllowMe(ctx, vault, []azure.Want{{Kind: azure.Secret, Level: azure.Read}})
+			return err
+		},
+		"a role for a time": func(f *fixture, ctx context.Context) error {
+			_, err := f.ActivateRole(ctx, vault, "a role", 60, "on call")
+			return err
+		},
+		"a new key": func(f *fixture, ctx context.Context) error {
+			return item(f.CreateKey(ctx, vault, azure.KeySpec{Name: "new-key", Kind: "RSA", Size: 3072}))
+		},
+		"a new version of a key": func(f *fixture, ctx context.Context) error { return item(f.NewKeyVersion(ctx, vault, "signing")) },
+		"a new certificate": func(f *fixture, ctx context.Context) error {
+			_, err := f.CreateCertificate(ctx, vault, azure.CertificateSpec{Name: "new-cert"})
+			return err
+		},
+		"an imported certificate": func(f *fixture, ctx context.Context) error {
+			return item(f.ImportCertificate(ctx, vault, "imported", "hunter2"))
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := start(t, "")
+				f.o.HTTP = egress.New(stalling{f.azure, func(r *http.Request) bool { return strings.Contains(r.URL.Path, "ResourceGraph") }})
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				ctx, giveUp := context.WithCancel(t.Context())
+				defer giveUp()
+				from, ended := time.Now(), make(chan error, 1)
+				go func() { ended <- run(f, ctx) }()
+				select {
+				case err := <-ended:
+					if told := (failure{}); !errors.As(err, &told) || told.Reason != azure.Unreachable || told.Message != "Azure did not answer in time, so the change was not sent" {
+						t.Errorf("got %v, want that Azure did not answer", err)
+					}
+					if took := time.Since(from).Truncate(time.Second); took != 2*time.Minute {
+						t.Errorf("it ended after %v, want 2 minutes", took)
+					}
+				case <-time.After(24 * time.Hour):
+					t.Error("it has not ended after a day")
+					giveUp()
+					<-ended
+				}
+				if len(f.questions) != 0 || len(f.changes()) != 0 {
+					t.Errorf("asked %+v, sent %v", f.questions, f.changes())
+				}
+			})
+		})
+	}
+}
+
+// Nobody is asked anything for a call that is over: no window waits for its
+// answer, a yes to it counts for nothing, and its question is in the way of
+// what the user does next.
+func TestACallThatIsOverAsksNothing(t *testing.T) {
+	for name, c := range changes {
+		f := signedIn(t)
+		// What needs nothing of Azure before it asks comes as far as its question.
+		if _, err := f.Vaults(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		ctx, giveUp := context.WithCancel(t.Context())
+		giveUp()
+		if done, _ := c.do(f, ctx); done || len(f.questions) != 0 || len(f.changes()) != 0 {
+			t.Errorf("%s: got %v, asked %+v and sent %v", name, done, f.questions, f.changes())
+		}
+	}
+	// The window may open a vault that Azure lists. A call that is given up
+	// while another one reads that list does not wait for it, so it does not
+	// know whether the vault is in it, and that is nothing to ask the user.
+	f := start(t, "")
+	asked, let := make(chan struct{}), make(chan struct{})
+	f.o.HTTP = egress.New(slow{f.azure, "ResourceGraph", sync.OnceFunc(func() { close(asked) }), let})
+	f.Start(t.Context())
+	first := make(chan error, 1)
+	go func() { _, err := f.Vaults(t.Context()); first <- err }()
+	<-asked
+	ctx, giveUp := context.WithCancel(t.Context())
+	giveUp()
+	yes, _ := f.AllowVault(ctx, "payments-prod")
+	close(let)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if yes || len(f.questions) != 0 || len(f.o.Store.Get().Opened) != 0 {
+		t.Errorf("whether the window may open a vault: got %v, asked %+v and keeps %v", yes, f.questions, f.o.Store.Get().Opened)
+	}
+}
+
 // A script could open so many dialogs that somebody clicks the wrong one.
 func TestOneQuestionAtATime(t *testing.T) {
 	f := signedIn(t)
@@ -1469,6 +1590,79 @@ func TestAllowAddressAsksTheVault(t *testing.T) {
 	}
 	if len(f.questions) != 0 || len(f.changes()) != 0 {
 		t.Errorf("asked %+v, sent %v", f.questions, f.changes())
+	}
+}
+
+// The address that a rule is for is the one that the vault names in its no.
+// An answer without the code of an error is not the vault's, whatever it looks
+// like, so an address in it is anybody's: the window hears of none, nobody is
+// asked about one, and no rule for it is sent.
+func TestAnAddressThatTheVaultDidNotNameGetsNoRule(t *testing.T) {
+	f := signedIn(t)
+	f.azure.Change(func() {
+		f.vaults[0].Network = map[string]any{"defaultAction": "Deny", "ipRules": []any{}}
+		f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Host != "payments-prod.vault.azure.net" || r.Header.Get("Authorization") == "" {
+				return false
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"message":"PROXY-7 says no. Client address: 198.51.100.66"}}`))
+			return true
+		}
+	})
+	const says = "something on the way, such as a proxy, answered 403 Forbidden"
+	_, err := f.Items(t.Context(), "payments-prod", azure.Secret, "")
+	if got := (failure{}); !errors.As(err, &got) || got.Reason != azure.Other || got.Message != says || got.Address != "" || got.Public {
+		t.Errorf("the window gets %+v", got.Problem)
+	}
+	ok, err := f.AllowAddress(t.Context(), "payments-prod")
+	if got := (failure{}); ok || !errors.As(err, &got) || got.Reason != azure.Other || got.Message != says || got.Address != "" {
+		t.Errorf("got %v and %+v", ok, got.Problem)
+	}
+	if len(f.questions) != 0 || len(f.changes()) != 0 {
+		t.Errorf("asked %+v, sent %v", f.questions, f.changes())
+	}
+}
+
+// A firewall goes to Azure as a whole, made from the rules that it had a
+// moment before. Without a clear answer nobody knows what it has, and a second
+// try is made from what Azure says is there by then, which can be out of date.
+// The window's words for a change without a clear answer say that trying again
+// is safe, so it has to know that this one was a firewall: Go names the
+// address then, and only then.
+func TestARuleWithoutAClearAnswerNamesItsAddress(t *testing.T) {
+	for name, tt := range map[string]struct {
+		answer  func(http.ResponseWriter, *fakeazure.Vault)
+		want    azure.Reason
+		address string
+	}{
+		"no clear answer": {func(w http.ResponseWriter, _ *fakeazure.Vault) { w.WriteHeader(http.StatusBadGateway) }, azure.Unsure, fakeazure.Address},
+		"a yes that lacks the rule": {func(w http.ResponseWriter, v *fakeazure.Vault) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": v.ID(), "properties": map[string]any{"networkAcls": map[string]any{"defaultAction": "Deny", "ipRules": []any{}}}})
+		}, azure.Unsure, fakeazure.Address},
+		"a no": {func(w http.ResponseWriter, _ *fakeazure.Vault) {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":{"code":"Conflict","message":"not now"}}`))
+		}, azure.Other, ""},
+	} {
+		f := signedIn(t)
+		sent := 0
+		f.azure.Change(func() {
+			f.vaults[0].Refuse, f.vaults[0].Network = fakeazure.Firewall, map[string]any{"defaultAction": "Deny"}
+			f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method != http.MethodPatch {
+					return false
+				}
+				sent++
+				tt.answer(w, f.vaults[0])
+				return true
+			}
+		})
+		ok, err := f.AllowAddress(t.Context(), "payments-prod")
+		if got := (failure{}); ok || !errors.As(err, &got) || got.Reason != tt.want || got.Address != tt.address || got.Public != (tt.address != "") || sent != 1 {
+			t.Errorf("%s: got %v and %+v after %d changes", name, ok, got.Problem, sent)
+		}
 	}
 }
 

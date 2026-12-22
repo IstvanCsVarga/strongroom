@@ -22,7 +22,9 @@ type connection struct {
 	session *auth.Session
 	azure   *azure.Client
 
-	listing    sync.Mutex // held while Azure is asked for its list of vaults
+	// listing is full while Azure is asked for its list of vaults: see turn.
+	listing chan struct{}
+
 	creating   sync.Mutex // held while secrets are copied to another vault or imported from a file, and while several are deleted or switched
 	comparing  sync.Mutex // held while the values of two vaults are compared
 	activating sync.Mutex // held while the user is asked about a role, and while Azure is asked to activate it
@@ -54,7 +56,7 @@ type openList struct {
 
 func newConnection(s *auth.Session, client *http.Client) *connection {
 	c := &connection{
-		session: s, azure: azure.New(s.Credential(), client),
+		session: s, azure: azure.New(s.Credential(), client), listing: make(chan struct{}, 1),
 		seen: map[string]bool{}, open: map[string]*openList{}, texts: map[string]map[string][]string{}, roles: map[string]offered{},
 	}
 	c.azure.Tenant = s.Tenant
@@ -79,9 +81,27 @@ func (c *connection) remember(old *connection) {
 }
 
 func (c *connection) listVaults(ctx context.Context) ([]azure.Vault, error) {
-	c.listing.Lock()
-	defer c.listing.Unlock()
+	if err := c.turn(ctx); err != nil {
+		return nil, err
+	}
+	defer func() { <-c.listing }()
 	return c.updateVaults(ctx)
+}
+
+// turn waits until no other call asks Azure for its list of vaults, and takes
+// c.listing. Whoever has it gives it back when Azure has answered. That can
+// take as long as the other call waits, so this one waits no longer than it
+// would for the list itself: until it is given up, and with a context from
+// azure.ForChange for two minutes. The other call goes on reading.
+func (c *connection) turn(ctx context.Context) error {
+	return azure.Wait(ctx, func(ctx context.Context) error {
+		select {
+		case c.listing <- struct{}{}:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
 }
 
 // updateVaults needs c.listing.
@@ -110,8 +130,10 @@ func (c *connection) lists(ctx context.Context, vault string) (bool, error) {
 	if seen() {
 		return true, nil
 	}
-	c.listing.Lock()
-	defer c.listing.Unlock()
+	if err := c.turn(ctx); err != nil {
+		return false, err
+	}
+	defer func() { <-c.listing }()
 	if seen() {
 		return true, nil
 	}

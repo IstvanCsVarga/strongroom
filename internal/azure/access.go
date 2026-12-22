@@ -32,6 +32,7 @@ func (v Vault) Path() string {
 
 // settings are what Azure says about a vault itself.
 type settings struct {
+	ID         string `json:"id"`
 	Name       string `json:"name"`
 	Properties struct {
 		RBAC       bool                       `json:"enableRbacAuthorization"` // old vaults leave it out, and use access policies
@@ -52,13 +53,26 @@ func (c *Client) settings(ctx context.Context, v Vault) (is settings, err error)
 	return is, c.manage(ctx, http.MethodGet, v.Path(), settingsVersion, nil, &is)
 }
 
+// settingsFor is settings for a change of who can use the vault, which goes
+// by them: a role is only given where roles count, and a firewall goes back as
+// a whole with the rules that it had. Azure's answer names the vault, as its
+// yes to the change does. One that names another vault, or none, is not
+// Azure's or not about this vault, and nothing is sent after it.
+func (c *Client) settingsFor(ctx context.Context, v Vault) (settings, error) {
+	is, err := c.settings(ctx, v)
+	if err == nil && !answers(is.ID, v.Path()) {
+		err = fmt.Errorf("what came back for the settings of %s is not about that vault, so nothing was changed", v.Name)
+	}
+	return is, err
+}
+
 // GrantReading gives who the roles for reading everything in the vault. Azure
 // can take ten minutes until they work.
 func (c *Client) GrantReading(ctx context.Context, v Vault, who auth.Account) error {
 	if who.ObjectID == "" {
 		return errors.New("Azure did not say who you are")
 	}
-	is, err := c.settings(ctx, v)
+	is, err := c.settingsFor(ctx, v)
 	if err != nil {
 		return err
 	}
@@ -157,7 +171,7 @@ func (c *Client) AllowAddress(ctx context.Context, v Vault, address string) erro
 	if err := CheckAddress(address); err != nil {
 		return err
 	}
-	is, err := c.settings(ctx, v)
+	is, err := c.settingsFor(ctx, v)
 	if err != nil {
 		return err
 	}

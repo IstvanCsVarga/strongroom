@@ -58,8 +58,18 @@ type copies struct {
 // Giving up on this call would cut off a change that is on its way, and lose
 // what was done. So the window asks for an end with StopCreating instead.
 func (s *Service) CopySecrets(ctx context.Context, from string, names []string, to, as string) (*Copied, error) {
-	c, err := s.with(ctx, from)
+	c, err := s.current()
 	if err != nil {
+		return nil, err
+	}
+	if err := c.begin("copied", "created"); err != nil {
+		return nil, s.fail(c, err)
+	}
+	defer c.end()
+	// Nobody can give up on a copy. So if the session has to ask Azure for its
+	// list of vaults first, each page of that list has two minutes. The list
+	// has an end as well, for whoever reads it: see azure.Vaults.
+	if err := s.may(azure.ForChange(ctx), c, from); err != nil {
 		return nil, err
 	}
 	for _, name := range names {
@@ -77,19 +87,15 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 	if err == nil && strings.EqualFold(from, to) && (as == "" || strings.EqualFold(as, names[0])) {
 		err = errors.New("a copy in the same vault needs another name")
 	}
-	if err == nil {
-		err = c.begin("copied", "created")
-	}
 	if err != nil {
 		return nil, s.fail(c, err)
 	}
-	defer c.end()
 
 	// The window says where the values go, and whoever runs that vault gets
 	// them. So it has to be one that Azure lists for the user now, and the
 	// question names it as Azure does. What Azure has listed before is not
 	// enough, and neither is a yes to open a vault. Nobody can give up on a
-	// copy, so that list has an end of its own.
+	// copy, so each page of that list has two minutes.
 	vaults, err := c.listVaults(azure.ForChange(ctx))
 	if err != nil {
 		return nil, s.fail(c, err)
@@ -205,6 +211,9 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 // session, and what still runs in the old one ends before its next secret.
 // Without an error, end has to follow. doing is what happens to the secrets,
 // and each what one of them is then, for whoever wants to quit meanwhile.
+//
+// It comes before Azure is asked for anything. The window shows its stop from
+// the moment it asks for one of them, and a stop is for the one that has begun.
 func (c *connection) begin(doing, each string) error {
 	if !c.creating.TryLock() {
 		return errors.New("Strongroom is already copying, importing or changing secrets")

@@ -64,9 +64,10 @@ func (s *Service) openPath(title string, ext ...string) (path string, err error)
 }
 
 // confirmed asks the user. A yes only counts if the page still waits for it and
-// nobody has signed out meanwhile.
+// nobody has signed out meanwhile. A call that is over already asks nothing:
+// no yes to it would count.
 func (s *Service) confirmed(ctx context.Context, c *connection, q Question) (yes bool, err error) {
-	if s.o.Confirm == nil {
+	if s.o.Confirm == nil || ctx.Err() != nil {
 		return false, nil
 	}
 	err = s.alone(func() error { yes = s.o.Confirm(q); return nil })
@@ -111,22 +112,32 @@ func (s *Service) allowed(ctx context.Context, c *connection, vault string) (boo
 // with returns the session for something that contacts a vault, if the window
 // may do that. The vault's log tells its owner the names of what was asked for,
 // so a script could otherwise send a secret to a vault of its own.
+//
+// Whether the window may can take Azure's list of vaults, if the session has
+// none yet. The window does not give up on every change, so what changes
+// something asks with a context from azure.ForChange: each page of that list
+// has two minutes then, and the change ends if they are over.
 func (s *Service) with(ctx context.Context, vault string) (*connection, error) {
 	c, err := s.current()
 	if err != nil {
 		return nil, err
 	}
+	if err := s.may(ctx, c, vault); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// may is the rest of with, for whoever has the session already.
+func (s *Service) may(ctx context.Context, c *connection, vault string) error {
 	if err := azure.CheckVault(vault); err != nil {
-		return nil, s.fail(c, err)
+		return s.fail(c, err)
 	}
 	ok, err := s.allowed(ctx, c, vault)
 	if !ok && err == nil {
 		err = fmt.Errorf("you have not opened %s yet", vault)
 	}
-	if err != nil {
-		return nil, s.fail(c, err)
-	}
-	return c, nil
+	return s.fail(c, err)
 }
 
 // withListed is for changes to the vault itself, which need to know where it is.
@@ -146,7 +157,7 @@ func (s *Service) withListed(ctx context.Context, vault string) (*connection, az
 // the user says yes. It returns nil if not. A new version starts with the content
 // type and the tags that the user saw, which are in from, but without dates.
 func (s *Service) SaveSecret(ctx context.Context, vault, name, value string, from *azure.Properties, to azure.Properties) (*azure.Item, error) {
-	c, err := s.with(ctx, vault)
+	c, err := s.with(azure.ForChange(ctx), vault)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +213,7 @@ func (s *Service) SaveSecret(ctx context.Context, vault, name, value string, fro
 // SaveProperties changes what differs between from, which the user saw, and to.
 // It returns nil if the user says no.
 func (s *Service) SaveProperties(ctx context.Context, vault, name, version string, from, to azure.Properties) (*azure.Item, error) {
-	c, err := s.with(ctx, vault)
+	c, err := s.with(azure.ForChange(ctx), vault)
 	if err != nil {
 		return nil, err
 	}
@@ -231,7 +242,7 @@ func (s *Service) SaveProperties(ctx context.Context, vault, name, version strin
 // yes, so that everything gets its value again. It returns nil if not. Go reads
 // the value and sends it on, and only after the yes: the window never gets it.
 func (s *Service) MakeCurrent(ctx context.Context, vault, name, version string) (*azure.Item, error) {
-	c, err := s.with(ctx, vault)
+	c, err := s.with(azure.ForChange(ctx), vault)
 	if err != nil {
 		return nil, err
 	}
@@ -283,7 +294,7 @@ func properties(i azure.Item) azure.Properties {
 // DeleteSecret deletes a secret with all its versions, if the user says yes and
 // it can be brought back.
 func (s *Service) DeleteSecret(ctx context.Context, vault, name string) (bool, error) {
-	c, err := s.with(ctx, vault)
+	c, err := s.with(azure.ForChange(ctx), vault)
 	if err != nil {
 		return false, err
 	}
@@ -385,7 +396,7 @@ func (s *Service) only(vault string, kind azure.Kind, name, doing string) (done 
 }
 
 func (s *Service) recoverDeleted(ctx context.Context, vault string, kind azure.Kind, name string) (bool, error) {
-	c, err := s.with(ctx, vault)
+	c, err := s.with(azure.ForChange(ctx), vault)
 	if err != nil {
 		return false, err
 	}
@@ -434,7 +445,7 @@ func (s *Service) PurgeCertificate(ctx context.Context, vault, name string) (boo
 }
 
 func (s *Service) purge(ctx context.Context, vault string, kind azure.Kind, name string) (bool, error) {
-	c, err := s.with(ctx, vault)
+	c, err := s.with(azure.ForChange(ctx), vault)
 	if err != nil {
 		return false, err
 	}
@@ -523,7 +534,7 @@ func describe(from, to azure.Properties) string {
 // GrantAccess gives the user the roles for reading everything in a listed
 // vault, if they say yes.
 func (s *Service) GrantAccess(ctx context.Context, vault string) (bool, error) {
-	c, v, err := s.withListed(ctx, vault)
+	c, v, err := s.withListed(azure.ForChange(ctx), vault)
 	if err != nil {
 		return false, err
 	}
@@ -544,7 +555,7 @@ func (s *Service) GrantAccess(ctx context.Context, vault string) (bool, error) {
 // AllowAddress lets the user's address through the firewall of a listed vault,
 // if they say yes.
 func (s *Service) AllowAddress(ctx context.Context, vault string) (bool, error) {
-	c, v, err := s.withListed(ctx, vault)
+	c, v, err := s.withListed(azure.ForChange(ctx), vault)
 	if err != nil {
 		return false, err
 	}
@@ -571,7 +582,15 @@ func (s *Service) AllowAddress(ctx context.Context, vault string) (bool, error) 
 		return false, s.fail(c, err)
 	}
 	if err := c.azure.AllowAddress(ctx, v, p.Address); err != nil {
-		return false, s.fail(c, err)
+		told := s.explain(c, err, "")
+		// A firewall goes to Azure as a whole, made from what it had a moment
+		// before. So after no clear answer the window does not say that it is
+		// safe to try again, as it does of a role: the address tells it that this
+		// was a rule of a firewall.
+		if told.Reason == azure.Unsure {
+			told.Address, told.Public = p.Address, p.Public
+		}
+		return false, failure{told}
 	}
 	return true, nil
 }

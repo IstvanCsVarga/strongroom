@@ -136,6 +136,42 @@ func TestVaults(t *testing.T) {
 	}
 }
 
+// Azure says with each page of its list of vaults whether more follow. A list
+// that goes on and on would keep whoever reads it, and a change that waits for
+// it, for as long as pages come. So the list has an end: after more pages than
+// any tenant has vaults for it is an error, which says that the list did not
+// end and, to a change, that nothing was sent.
+func TestAListOfVaultsThatDoesNotEnd(t *testing.T) {
+	for name, tt := range map[string]struct {
+		read func(context.Context) context.Context
+		says string
+	}{
+		"for the window": {func(ctx context.Context) context.Context { return ctx }, "Azure's list of your vaults did not end"},
+		"for a change":   {ForChange, "Azure's list of your vaults did not end, so the change was not sent"},
+	} {
+		az := fakeazure.New(vault("myvault"))
+		ctx, giveUp := context.WithCancel(t.Context())
+		pages := 0
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if !strings.Contains(r.URL.Path, "ResourceGraph") {
+				return false
+			}
+			if pages++; pages > maxVaultPages+10 {
+				giveUp() // or the test would not end either
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"totalRecords":1,"count":1,"data":[{"name":"vault%d"}],"$skipToken":"%d"}`, pages, pages)
+			return true
+		}
+		client, _ := connect(az)
+		vaults, err := client.Vaults(tt.read(ctx))
+		if p := Explain(err); vaults != nil || p == nil || p.Reason != Other || p.Message != tt.says || pages != maxVaultPages {
+			t.Errorf("%s: got %d vaults and %+v after %d pages", name, len(vaults), p, pages)
+		}
+		giveUp()
+	}
+}
+
 func TestNoVaultsIsNotAnError(t *testing.T) {
 	client, _ := connect(fakeazure.New())
 	if got, err := client.Vaults(t.Context()); err != nil || got == nil || len(got) != 0 {
@@ -820,7 +856,7 @@ func TestProblems(t *testing.T) {
 		{"some other refusal", refused("ForbiddenByPolicy"), "myvault", Problem{Reason: Other}, "Refused"},
 		{"no such vault", nil, "gone", Problem{Reason: Unreachable}, "no such host"},
 		{"throttled", answer(429, `{"error":{"code":"Throttled","message":"Too many"}}`), "myvault", Problem{Reason: Throttled}, "Too many"},
-		{"a gateway in trouble", answer(502, `<html><body>Bad gateway</body></html>`), "myvault", Problem{Reason: Other}, "Azure answered 502"},
+		{"a gateway in trouble", answer(502, `<html><body>Bad gateway</body></html>`), "myvault", Problem{Reason: Other}, "something on the way, such as a proxy, answered 502"},
 		{"a proxy in the way", func(az *fakeazure.Azure, _ *fakeazure.Vault) {
 			az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
 				w.Header().Set("Content-Type", "text/html")
@@ -828,7 +864,7 @@ func TestProblems(t *testing.T) {
 				return true
 			}
 		}, "myvault", Problem{Reason: Intercepted}, "instead of myvault.vault.azure.net"},
-		{"empty answer", answer(403, ``), "myvault", Problem{Reason: Other}, "Azure answered 403"},
+		{"empty answer", answer(403, ``), "myvault", Problem{Reason: Other}, "something on the way, such as a proxy, answered 403"},
 		// Only Azure knows what a vault does not have, and it says so in the form of its errors.
 		{"not there", answer(404, `{"error":{"code":"SecretNotFound","message":"A secret with (name/id) a was not found in this key vault."}}`), "myvault", Problem{Reason: NotFound}, "was not found"},
 		{"not there, without words", answer(404, `{"error":{"code":"SecretNotFound"}}`), "myvault", Problem{Reason: NotFound}, "Azure answered 404 Not Found"},
@@ -860,6 +896,165 @@ func TestProblems(t *testing.T) {
 				t.Errorf("message is not fit to show: %q", got.Message)
 			}
 		})
+	}
+}
+
+// Azure's errors have a code. An answer without one is not in their form, and
+// nobody knows who has sent it: a proxy, a gateway in trouble, a network that
+// wants a sign-in first. So its message does not say that it was Azure, and
+// has nothing of what came back, which a stranger can have made up: no words,
+// no code from inside it and no address. What the window offers goes by the
+// reason, and the reason of such an answer goes by its status alone. That is
+// never a role that the user lacks or a firewall's no, whatever a page or JSON
+// without a code says, so nobody is offered a change to a vault for a proxy's
+// no. If Azure itself sends an error without words, the message says that it
+// was Azure.
+func TestAnAnswerThatIsNotInTheFormOfAzuresErrors(t *testing.T) {
+	const page = `<html><body><h1>Access denied by PROXY-7</h1><p>Client address: 203.0.113.7</p><a href="https://example.com/ForbiddenByRbac">Sign in</a></body></html>`
+	const onTheWay = "something on the way, such as a proxy, answered "
+	for name, tt := range map[string]struct {
+		status int
+		kind   string // what the answer says that it is, if it does
+		body   string
+		want   Problem
+	}{
+		"a no without any words":             {403, "", ``, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"a no with a page":                   {403, "", page, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"a no with a page in plain text":     {403, "text/plain", page, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"a no in a form that is not Azure's": {403, "application/json", `{"code":"Forbidden","message":"Blocked by PROXY-7"}`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"a no with a web page":               {403, "text/html", page, Problem{Reason: Intercepted, Message: "something answered instead of myvault.vault.azure.net: a web page came back"}},
+		"a gateway in trouble":               {502, "", page, Problem{Reason: Other, Message: onTheWay + "502 Bad Gateway"}},
+		"a gateway with a web page":          {502, "text/html", page, Problem{Reason: Other, Message: onTheWay + "502 Bad Gateway"}},
+		"a gateway that is busy":             {503, "text/html", page, Problem{Reason: Other, Message: onTheWay + "503 Service Unavailable"}},
+		"a gateway that waits":               {504, "text/html", page, Problem{Reason: Other, Message: onTheWay + "504 Gateway Timeout"}},
+		"a fault without any words":          {500, "", ``, Problem{Reason: Other, Message: onTheWay + "500 Internal Server Error"}},
+		"too much, as a proxy says it":       {429, "text/plain", page, Problem{Reason: Throttled, Message: onTheWay + "429 Too Many Requests"}},
+		"Azure's no without words":           {403, "application/json", `{"error":{"code":"Forbidden"}}`, Problem{Reason: Other, Message: "Azure answered 403 Forbidden"}},
+		"Azure's fault without words":        {503, "application/json", `{"error":{"code":"ServiceUnavailable"}}`, Problem{Reason: Other, Message: "Azure answered 503 Service Unavailable"}},
+		// JSON that looks like an error of Azure's and has no code is not one either.
+		"words without a code":                {403, "application/json", `{"error":{"message":"Blocked by PROXY-7, call 555-0100"}}`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"an address without a code":           {403, "application/json", `{"error":{"message":"PROXY-7 says no. Client address: 198.51.100.66"}}`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"details without a code":              {403, "application/json", `{"error":{"details":[{"message":"Details by PROXY-7"}]}}`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"a number for the code":               {403, "application/json", `{"error":{"code":403,"message":"Blocked by PROXY-7"}}`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"an empty code":                       {403, "application/json", `{"error":{"code":"","message":"Blocked by PROXY-7","innererror":{"code":"ForbiddenByRbac"}}}`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"a role's code inside and none":       {403, "application/json", `{"error":{"innererror":{"code":"ForbiddenByRbac"}}}`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"a policy's code inside and none":     {403, "application/json", `{"error":{"innererror":{"code":"AccessDenied"}}}`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"a firewall's code inside and none":   {403, "application/json", `{"error":{"innererror":{"code":"ForbiddenByFirewall"}}}`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"a deleted thing's code inside":       {409, "application/json", `{"error":{"innererror":{"code":"ObjectIsDeletedButRecoverable"}}}`, Problem{Reason: Other, Message: onTheWay + "409 Conflict"}},
+		"another tenant's words without code": {401, "application/json", `{"error":{"message":"AKV10032: Invalid issuer."}}`, Problem{Reason: Other, Message: onTheWay + "401 Unauthorized"}},
+		"Azure's no with its words":           {403, "application/json", `{"error":{"code":"Forbidden","message":"Caller is not authorized.\r\nClient address: 203.0.113.7","innererror":{"code":"ForbiddenByRbac"}}}`, Problem{Reason: NoRole, Message: "Caller is not authorized.\nClient address: 203.0.113.7", Address: "203.0.113.7", Public: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			az := fakeazure.New(vault("myvault"))
+			az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Header.Get("Authorization") == "" {
+					return false // the vault says first how to sign in
+				}
+				if tt.kind != "" {
+					w.Header().Set("Content-Type", tt.kind)
+				}
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+				return true
+			}
+			client, _ := connect(az)
+			client.options.Retry.RetryDelay = time.Millisecond
+			var failed error
+			for _, err := range pages(t.Context(), client, "myvault", Secret) {
+				failed = err
+			}
+			if got := Explain(failed); got == nil || *got != tt.want {
+				t.Errorf("got %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// The SDK takes more for the code of an error than Azure's errors have: what a
+// header calls it, and what XML or JSON in another form calls it. A proxy's
+// page can name any code there. Only the code in Azure's own form counts, so
+// such an answer is never taken for something that the user may not do.
+func TestOnlyTheCodeInAzuresFormCounts(t *testing.T) {
+	const onTheWay = "something on the way, such as a proxy, answered "
+	for name, tt := range map[string]struct {
+		status int
+		header string // what the header x-ms-error-code calls the error, if the answer has it
+		kind   string
+		body   string
+		want   Problem
+	}{
+		"XML in plain text":           {403, "", "text/plain", `<Error><Code>AuthorizationFailed</Code></Error>`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"a gateway's web page":        {502, "", "text/html", `<html><code>AuthorizationFailed</code></html>`, Problem{Reason: Other, Message: onTheWay + "502 Bad Gateway"}},
+		"a header and nothing else":   {403, "AuthorizationFailed", "", ``, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"a header and a page":         {403, "AuthorizationFailed", "text/plain", `no`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"JSON with the code on top":   {403, "", "application/json", `{"code":"AuthorizationFailed","message":"Blocked by PROXY-7"}`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"Azure's no":                  {403, "", "application/json", `{"error":{"code":"AuthorizationFailed","message":"not you"}}`, Problem{Reason: NotAllowed, Message: "not you"}},
+		"Azure's no with its header":  {403, "AuthorizationFailed", "application/json", `{"error":{"code":"AuthorizationFailed","message":"not you"}}`, Problem{Reason: NotAllowed, Message: "not you"}},
+		"Azure's no to what is meant": {403, "", "application/json", `{"error":{"code":"LinkedAuthorizationFailed","message":"not that"}}`, Problem{Reason: NotAllowed, Message: "not that"}},
+		"another no with that header": {403, "AuthorizationFailed", "application/json", `{"error":{"code":"Forbidden","message":"not so"}}`, Problem{Reason: Other, Message: "not so"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			az := fakeazure.New(vault("myvault"))
+			az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Header.Get("Authorization") == "" {
+					return false // the vault says first how to sign in
+				}
+				if tt.header != "" {
+					w.Header().Set("x-ms-error-code", tt.header)
+				}
+				if tt.kind != "" {
+					w.Header().Set("Content-Type", tt.kind)
+				}
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+				return true
+			}
+			client, _ := connect(az)
+			client.options.Retry.RetryDelay = time.Millisecond
+			var failed error
+			for _, err := range pages(t.Context(), client, "myvault", Secret) {
+				failed = err
+			}
+			if got := Explain(failed); got == nil || *got != tt.want {
+				t.Errorf("got %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// Go has no words for some statuses. What Strongroom says of such an answer
+// ends with the number then, and not with a space after it.
+func TestAStatusThatHasNoWords(t *testing.T) {
+	for name, tt := range map[string]struct {
+		body         string
+		read, change string // what is said if it answers something that is read, and a change
+	}{
+		"of something on the way": {``, "something on the way, such as a proxy, answered 599", "the answer was 599"},
+		"of Azure's":              {`{"error":{"code":"Odd"}}`, "Azure answered 599", "Azure answered 599"},
+	} {
+		az := fakeazure.New(vault("myvault"))
+		changing := false
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" || changing && !writes(r) {
+				return false
+			}
+			w.WriteHeader(599)
+			_, _ = w.Write([]byte(tt.body))
+			return true
+		}
+		client, _ := connect(az)
+		var failed error
+		for _, err := range pages(t.Context(), client, "myvault", Secret) {
+			failed = err
+		}
+		if got := Explain(failed); got == nil || got.Reason != Other || got.Message != tt.read {
+			t.Errorf("%s, read: got %+v", name, got)
+		}
+		changing = true
+		_, err := client.CreateSecret(t.Context(), "myvault", "b", "hunter2", Properties{Enabled: true})
+		if got := Explain(err); got == nil || got.Reason != Unsure || got.Message != tt.change {
+			t.Errorf("%s, changed: got %+v", name, got)
+		}
 	}
 }
 

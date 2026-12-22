@@ -156,8 +156,14 @@ func busy(err error) bool {
 	return errors.As(err, &refused) && (refused.StatusCode == http.StatusTooManyRequests || refused.StatusCode >= 500)
 }
 
+// inWords is the status of an answer: its number, and Go's words for it if
+// Go has any.
+func inWords(status int) string {
+	return strings.TrimSpace(fmt.Sprintf("%d %s", status, http.StatusText(status)))
+}
+
 func explainResponse(refused *azcore.ResponseError) *Problem {
-	var body struct {
+	var body, none struct {
 		Error struct {
 			Code    string `json:"code"`
 			Message string `json:"message"`
@@ -174,6 +180,12 @@ func explainResponse(refused *azcore.ResponseError) *Problem {
 			_ = json.Unmarshal(raw, &body) // not JSON if a proxy answered
 		}
 	}
+	// Azure's errors have a code. Nobody knows who has sent an answer without
+	// one, so nothing of it is read: a stranger can have made up its words,
+	// the code inside it and the address that it names.
+	if body.Error.Code == "" {
+		body = none
+	}
 	var message strings.Builder
 	for _, d := range body.Error.Details {
 		message.WriteString(d.Message + "\n")
@@ -182,11 +194,10 @@ func explainResponse(refused *azcore.ResponseError) *Problem {
 	p := &Problem{Reason: Other, Message: strings.TrimSpace(strings.ReplaceAll(message.String(), "\r\n", "\n"))}
 	if p.Message == "" {
 		who := "Azure"
-		// As below: a 404 without a code is not in the form of Azure's errors.
-		if refused.StatusCode == http.StatusNotFound && body.Error.Code == "" {
+		if body.Error.Code == "" {
 			who = "something on the way, such as a proxy,"
 		}
-		p.Message = fmt.Sprintf("%s answered %d %s", who, refused.StatusCode, http.StatusText(refused.StatusCode))
+		p.Message = who + " answered " + inWords(refused.StatusCode)
 	}
 	if m := clientAddress.FindStringSubmatch(p.Message); m != nil {
 		if a, err := netip.ParseAddr(m[1]); err == nil {
@@ -203,7 +214,9 @@ func explainResponse(refused *azcore.ResponseError) *Problem {
 		p.Reason = PrivateOnly
 	case inner == "ForbiddenByFirewall", p.Address != "":
 		p.Reason = Firewall
-	case strings.HasSuffix(refused.ErrorCode, "AuthorizationFailed"): // also for what a rule refers to
+	// The code is the one in Azure's error. The SDK has one of its own, which
+	// can also be from a header or from a page that something else has sent.
+	case strings.HasSuffix(body.Error.Code, "AuthorizationFailed"): // also for what a rule refers to
 		p.Reason = NotAllowed
 	case inner == "ObjectIsDeletedButRecoverable":
 		p.Reason = Deleted

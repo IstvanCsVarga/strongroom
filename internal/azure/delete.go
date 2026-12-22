@@ -88,12 +88,24 @@ func (c *Client) deletable(ctx context.Context, vault string, kind Kind, name st
 		return nil, err
 	case len(versions) == 0:
 		return nil, gone(vault, name)
-	case versions[0].Managed:
+	case managed(versions):
 		return nil, &NotChanged{Err: fmt.Errorf("%s belongs to a certificate, and goes when that is deleted", name), Managed: true}
 	case !versions[0].recovery.Possible:
 		return nil, lost(vault, name)
 	}
 	return versions, nil
+}
+
+// managed tells whether a secret or a key with these versions, the newest
+// first, belongs to a certificate. Its newest version says so. Azure only
+// tells the second in which a version was made, and lists those from the same
+// one in an order of its own, so any of the newest can be the current one. So
+// can a version that does not say when it was made. If one of them belongs to
+// a certificate, the thing is taken for a certificate's.
+func managed(versions []Item) bool {
+	return slices.ContainsFunc(versions, func(v Item) bool {
+		return v.Managed && (v.Created.IsZero() || v.Created.Equal(versions[0].Created))
+	})
 }
 
 // lost is the error for what Azure would not keep once it is deleted.

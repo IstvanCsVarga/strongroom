@@ -263,6 +263,33 @@ func TestAListForAChangeNeedsToBeAList(t *testing.T) {
 	}
 }
 
+// Each page of that list has two minutes, and says whether more follow. A list
+// that goes on and on would keep the change that waits for it for as long as
+// pages come, and nobody can give up on such a change. So the list has an end:
+// after more pages than any vault has secrets for, nothing is changed.
+func TestAListOfSecretsThatDoesNotEnd(t *testing.T) {
+	az := fakeazure.New(vault("myvault"))
+	ctx, giveUp := context.WithCancel(t.Context())
+	defer giveUp()
+	pages := 0
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Authorization") == "" || r.URL.Path != "/secrets" {
+			return false
+		}
+		if pages++; pages > maxSecretPages+10 {
+			giveUp() // or the test would not end either
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"value":[{"id":"https://myvault.vault.azure.net/secrets/s","attributes":{"enabled":true}}],"nextLink":"https://myvault.vault.azure.net/secrets?api-version=7.5&$skiptoken=1"}`))
+		return true
+	}
+	client, _ := connect(az)
+	got, err := client.Secrets(ctx, "myvault")
+	if p := Explain(err); got != nil || p == nil || p.Reason != Other || p.Message != "the list of the secrets of myvault did not end, so nothing was changed" || pages != maxSecretPages {
+		t.Errorf("got %d secrets and %+v after %d pages", len(got), p, pages)
+	}
+}
+
 // What changes or deletes a secret, a key or a certificate looks at its
 // versions first, and what brings something back or purges it looks at the
 // deleted things of its kind. Each goes by what the list has and by what it

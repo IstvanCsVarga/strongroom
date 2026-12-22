@@ -269,12 +269,13 @@ func Late(err error) bool { return errors.Is(err, errLate) }
 // forChangeKey marks the context of a list that is read before a change.
 type forChangeKey struct{}
 
-// ForChange returns the context for the other lists that a copy and an import
-// read before they change anything: the deleted secrets of a vault, and the
-// vaults that Azure lists. Nobody can give up on those either, so each page of
-// a list that is read with it has two minutes, as in Secrets. The window's
-// own lists are read without it: the window can give up on them, and no
-// change waits for them.
+// ForChange returns the context for the other lists that are read before
+// something changes: the vaults that Azure lists, which whatever changes
+// something may have to read first, and for a copy and an import the deleted
+// secrets of a vault. Nobody can give up on those either, so each page of a
+// list that is read with it has two minutes, as in Secrets. The window's own
+// lists are read without it: the window can give up on them, and no change
+// waits for them.
 func ForChange(ctx context.Context) context.Context {
 	return context.WithValue(ctx, forChangeKey{}, true)
 }
@@ -384,7 +385,7 @@ func (c *Client) Enable(ctx context.Context, vault string, listed Item, enabled 
 		return late(looking, err)
 	case len(versions) == 0:
 		return gone(vault, name)
-	case versions[0].Managed:
+	case managed(versions):
 		return &NotChanged{Err: fmt.Errorf("%s belongs to a certificate, and Strongroom leaves those as they are", name), Managed: true}
 	// As for older: Azure lists versions from the same second in an order of its own.
 	case len(versions) > 1 && versions[0].Created.Equal(versions[1].Created):
@@ -522,7 +523,7 @@ func unsure(ctx context.Context, err error) error {
 	case errors.Is(err, egress.ErrWebPage):
 		message, network = p.Message, true
 	case errors.As(err, &answer) && errorCode(err) == "":
-		message, network = fmt.Sprintf("the answer was %d %s", answer.StatusCode, http.StatusText(answer.StatusCode)), answer.StatusCode/100 == 4
+		message, network = "the answer was "+inWords(answer.StatusCode), answer.StatusCode/100 == 4
 	case answer != nil && answer.StatusCode/100 == 4:
 		return err // Azure's no
 	case answer != nil, p.Reason == Unreachable:
