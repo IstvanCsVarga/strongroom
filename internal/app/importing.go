@@ -45,17 +45,24 @@ type Imported struct {
 // Giving up on this call would cut off a change that is on its way, and lose
 // what was done. So the window asks for an end with StopCreating instead.
 func (s *Service) ImportSecrets(ctx context.Context, vault string) (*Imported, error) {
-	// Nobody can give up on an import. So if the session has to ask Azure for
-	// its list of vaults first, each page of that list has two minutes. The
-	// list has an end as well, for whoever reads it: see azure.Vaults.
-	c, err := s.with(azure.ForChange(ctx), vault)
-	if err != nil || s.o.OpenPath == nil {
+	c, err := s.current()
+	if err != nil {
 		return nil, err
 	}
 	if err := c.begin("imported", "created"); err != nil {
 		return nil, s.fail(c, err)
 	}
 	defer c.end()
+	// Nobody can give up on an import. So if the session has to ask Azure for
+	// its list of vaults first, each page of that list has two minutes. The
+	// list has an end as well, for whoever reads it: see azure.Vaults.
+	if err := s.may(azure.ForChange(ctx), c, vault); err != nil || s.o.OpenPath == nil {
+		return nil, err
+	}
+	// Whoever has stopped it meanwhile is not asked for a file either.
+	if c.ends(0, 0) {
+		return nil, nil
+	}
 	path, err := s.openPath("Import secrets into "+vault, ".csv")
 	if now, _ := s.current(); err != nil || path == "" || ctx.Err() != nil || now != c {
 		return nil, s.fail(c, err)

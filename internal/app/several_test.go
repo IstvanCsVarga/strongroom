@@ -1099,6 +1099,64 @@ func TestAChangeAfterAListOfVaultsThatDoesNotEnd(t *testing.T) {
 	}
 }
 
+// The window shows its stop from the moment it asks for a copy, an import or a
+// change of several secrets, and the session may have to ask Azure for its
+// list of vaults first. Whoever stops it meanwhile is asked nothing
+// afterwards: no question comes, no file is to be chosen, and nothing is sent.
+// That stop was for this one, and the next one is asked as ever.
+func TestAStopWhileTheFirstListOfVaultsIsRead(t *testing.T) {
+	names := []string{"api-key-00", "api-key-01"}
+	for what, run := range map[string]func(*fixture, context.Context) (nothing bool, err error){
+		"a deletion": func(f *fixture, ctx context.Context) (bool, error) {
+			got, err := f.DeleteSecrets(ctx, "payments-prod", names)
+			return got == nil, err
+		},
+		"switching off": func(f *fixture, ctx context.Context) (bool, error) {
+			got, err := f.EnableSecrets(ctx, "payments-prod", names, false)
+			return got == nil, err
+		},
+		"a copy": func(f *fixture, ctx context.Context) (bool, error) {
+			got, err := f.CopySecrets(ctx, "payments-prod", names, "payments-dev", "")
+			return got == nil, err
+		},
+		"an import": func(f *fixture, ctx context.Context) (bool, error) {
+			got, err := f.ImportSecrets(ctx, "payments-prod")
+			return got == nil, err
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			f := start(t, "")
+			f.opens(t, "name,value\nnew-one,hunter2\n")
+			files := 0
+			f.o.OpenPath = func(string, ...string) (string, error) { files++; return f.pick, nil }
+			asked, let := make(chan struct{}), make(chan struct{})
+			f.o.HTTP = egress.New(slow{f.azure, "ResourceGraph", sync.OnceFunc(func() { close(asked) }), let})
+			if s := f.Start(t.Context()); !s.SignedIn {
+				t.Fatalf("not signed in: %+v", s)
+			}
+			f.answer = func(Question) bool { return false }
+			var nothing bool
+			var err error
+			ended := make(chan struct{})
+			go func() {
+				nothing, err = run(f, t.Context())
+				close(ended)
+			}()
+			<-asked
+			f.StopCreating()
+			close(let)
+			<-ended
+			if !nothing || err != nil || len(f.questions) != 0 || files != 0 || len(f.changes()) != 0 {
+				t.Errorf("stopped: got nothing %v, %v, asked %+v and for %d files, sent %q", nothing, err, f.questions, files, f.changes())
+			}
+			f.questions, files = nil, 0
+			if nothing, err := run(f, t.Context()); !nothing || err != nil || len(f.questions) != 1 || files != map[bool]int{true: 1}[what == "an import"] || len(f.changes()) != 0 {
+				t.Errorf("the next one: got nothing %v, %v, asked %+v and for %d files, sent %q", nothing, err, f.questions, files, f.changes())
+			}
+		})
+	}
+}
+
 // Azure is asked for its list of vaults by one call at a time, and a call
 // that needs the list meanwhile waits for that one. A call that the window
 // gives up on while it waits ends then, and not when Azure answers the other

@@ -115,17 +115,22 @@ func (s *Service) with(ctx context.Context, vault string) (*connection, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := s.may(ctx, c, vault); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// may is the rest of with, for whoever has the session already.
+func (s *Service) may(ctx context.Context, c *connection, vault string) error {
 	if err := azure.CheckVault(vault); err != nil {
-		return nil, s.fail(c, err)
+		return s.fail(c, err)
 	}
 	ok, err := s.allowed(ctx, c, vault)
 	if !ok && err == nil {
 		err = fmt.Errorf("you have not opened %s yet", vault)
 	}
-	if err != nil {
-		return nil, s.fail(c, err)
-	}
-	return c, nil
+	return s.fail(c, err)
 }
 
 // withListed is for changes to the vault itself, which need to know where it is.
