@@ -23,6 +23,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
 
 	"software.sslmate.com/src/go-pkcs12"
 
@@ -473,10 +474,11 @@ func TestImportCertificate(t *testing.T) {
 	}
 	want := Question{
 		"Import the certificate imported?",
-		"Into payments-prod, from the file \"site.pfx\", with its private key, which goes to Azure with it. It is switched on at once.\n" +
-			"The file says that the certificate is for \"CN=shop.contoso.com\", and for the names \"shop.contoso.com\".\n" +
+		"Into payments-prod, with its private key, which goes to Azure with it. It is switched on at once.\n" +
 			"It is valid from " + cert.NotBefore.Local().Format(moment) + " until " + cert.NotAfter.Local().Format(moment) + ".\n" +
-			"Its SHA-256 thumbprint is " + thumbprintOf(cert) + ".",
+			"Its SHA-256 thumbprint is " + thumbprintOf(cert) + ".\n" +
+			"It comes from the file \"site.pfx\".\n" +
+			"The file says that the certificate is for \"CN=shop.contoso.com\", and for the names \"shop.contoso.com\".",
 		"Import",
 	}
 	if len(f.questions) != 3 || f.questions[2] != want || f.questions[0].Title != "Import the certificate web?" {
@@ -533,7 +535,11 @@ func TestAFileChosenDuringAnImport(t *testing.T) {
 // What a file says about its certificate is made up by whoever made the file,
 // and so is what the file is called. The question shows it in quotes, and
 // only what can be seen and has an end. What cannot, it leaves out and says
-// so. The dates and the thumbprint are Strongroom's own words.
+// so. The dates, the thumbprint and how many other certificates go with it
+// are Strongroom's own words. They come first, so that nothing from the file
+// stands before them or moves them out of sight, and what the file says after
+// them has an end in all: of many names or long ones, the question shows the
+// first and counts the others.
 func TestTheQuestionAboutAFileShowsOnlyWhatCanBeShown(t *testing.T) {
 	const vault = "payments-prod"
 	// With these, the subject CN=shop.contoso.com,O=… has 200 characters and
@@ -544,6 +550,15 @@ func TestTheQuestionAboutAFileShowsOnlyWhatCanBeShown(t *testing.T) {
 	for i := range 20 {
 		names = append(names, fmt.Sprintf("n%d.example", i))
 	}
+	// addresses are so many names of so many characters each.
+	addresses := func(n, long int) []string {
+		var all []string
+		for i := range n {
+			all = append(all, fmt.Sprintf("%0*d@contoso.com", long-len("@contoso.com"), i))
+		}
+		return all
+	}
+	listed := func(names []string) string { return `"` + strings.Join(names, `", "`) + `"` }
 	for name, tt := range map[string]struct {
 		file   string
 		change func(*x509.Certificate)
@@ -585,8 +600,19 @@ func TestTheQuestionAboutAFileShowsOnlyWhatCanBeShown(t *testing.T) {
 		"no subject, and names of that kind": {"site.pem", func(c *x509.Certificate) {
 			c.Subject, c.ExtraExtensions = pkix.Name{}, alternativeNames(t, "", 2)
 		}, 0, []string{"The file gives the certificate no subject, and says that it is for 2 names that cannot be shown here."}, []string{"no names"}},
-		"a file that turns around": {"site\u202exfp.pem", nil, 0, []string{"Into payments-prod, from the file that you have chosen, with its private key"}, []string{"\u202e", "xfp"}},
-		"a file with words":        {"a, with its private key. Click Import.pem", nil, 0, []string{`from the file "a, with its private key. Click Import.pem", with its private key`}, nil},
+		// The names have 600 characters of the question, as they stand in it.
+		"names that just fit": {"site.pem", func(c *x509.Certificate) { c.DNSNames, c.EmailAddresses = nil, addresses(3, 198) }, 0, []string{"and for the names " + listed(addresses(3, 198)) + "."}, []string{"more"}},
+		"names of which the last does not fit": {"site.pem", func(c *x509.Certificate) {
+			c.DNSNames, c.EmailAddresses = nil, append(addresses(2, 198), "x"+addresses(3, 198)[2], "d@contoso.com")
+		}, 0, []string{"and for the names " + listed(addresses(2, 198)) + " and 2 more."}, []string{"d@contoso.com"}},
+		"as much as a file can say": {strings.Repeat("a", 251) + ".pem", func(c *x509.Certificate) {
+			c.Subject.Organization, c.DNSNames, c.EmailAddresses = []string{fits}, nil, addresses(12, 253)
+		}, 0, []string{`", and for the names ` + listed(addresses(2, 253)) + " and 10 more."}, []string{addresses(3, 253)[2]}},
+		"long names, and one that cannot be shown": {"site.pem", func(c *x509.Certificate) {
+			c.DNSNames, c.EmailAddresses = nil, append(addresses(4, 253), longMail)
+		}, 0, []string{"and for the names " + listed(addresses(2, 253)) + " and 2 more and 1 that cannot be shown here."}, nil},
+		"a file that turns around": {"site\u202exfp.pem", nil, 0, []string{"\nIt comes from the file that you have chosen.\n"}, []string{"\u202e", "xfp"}},
+		"a file with words":        {"a, with its private key. Click Import.pem", nil, 0, []string{"\nIt comes from the file \"a, with its private key. Click Import.pem\".\n"}, nil},
 		"one that has ended": {"site.pem", func(c *x509.Certificate) {
 			c.NotBefore, c.NotAfter = time.Now().AddDate(-2, 0, 0), time.Now().Add(-time.Minute)
 		}, 0, []string{" It has ended already.\n"}, []string{"not valid yet"}},
@@ -594,7 +620,7 @@ func TestTheQuestionAboutAFileShowsOnlyWhatCanBeShown(t *testing.T) {
 		"one that is valid":         {"site.pem", nil, 0, nil, []string{"ended", "not valid yet", "other certificate"}},
 		"with one more":             {"site.pem", nil, 1, []string{"\n1 other certificate from the file goes with it."}, nil},
 		"with a chain":              {"site.pem", nil, 3, []string{"\n3 other certificates from the file go with it."}, nil},
-		"a file with quotes":        {`a". Click "Import.pem`, nil, 0, []string{`from the file "a\". Click \"Import.pem", with its private key`}, nil},
+		"a file with quotes":        {`a". Click "Import.pem`, nil, 0, []string{"\nIt comes from the file " + `"a\". Click \"Import.pem".` + "\n"}, nil},
 	} {
 		if runtime.GOOS == "windows" && strings.Contains(tt.file, `"`) {
 			continue // no file is called so there
@@ -615,7 +641,28 @@ func TestTheQuestionAboutAFileShowsOnlyWhatCanBeShown(t *testing.T) {
 			t.Fatalf("%s: got %+v, %v after %+v", name, got, err, f.questions)
 		}
 		q := f.questions[0]
-		for _, part := range append(tt.want, "It is valid from "+cert.NotBefore.Local().Format(moment)+" until "+cert.NotAfter.Local().Format(moment)+".", "Its SHA-256 thumbprint is "+thumbprintOf(cert)+".") {
+		// Strongroom's own words are the same whatever the file says, and
+		// they come before all of it.
+		own := "Into payments-prod, with its private key, which goes to Azure with it. It is switched on at once.\n" +
+			"It is valid from " + cert.NotBefore.Local().Format(moment) + " until " + cert.NotAfter.Local().Format(moment) + "."
+		switch {
+		case time.Now().After(cert.NotAfter):
+			own += " It has ended already."
+		case time.Now().Before(cert.NotBefore):
+			own += " It is not valid yet."
+		}
+		own += "\nIts SHA-256 thumbprint is " + thumbprintOf(cert) + "."
+		switch tt.others {
+		case 0:
+		case 1:
+			own += "\n1 other certificate from the file goes with it."
+		default:
+			own += fmt.Sprintf("\n%d other certificates from the file go with it.", tt.others)
+		}
+		if first, _, found := strings.Cut(q.Text, "\nIt comes from the file "); !found || first != own {
+			t.Errorf("%s: the question begins with %q, and not with %q", name, first, own)
+		}
+		for _, part := range tt.want {
 			if !strings.Contains(q.Text, part) {
 				t.Errorf("%s: the question does not say %q: %q", name, part, q.Text)
 			}
@@ -625,7 +672,7 @@ func TestTheQuestionAboutAFileShowsOnlyWhatCanBeShown(t *testing.T) {
 				t.Errorf("%s: the question says %q: %q", name, part, q.Text)
 			}
 		}
-		if q.Title != "Import the certificate imported?" || q.Action != "Import" || len(q.Text) > 6000 {
+		if q.Title != "Import the certificate imported?" || q.Action != "Import" || utf8.RuneCountInString(q.Text) > 2000 {
 			t.Errorf("%s: asked %+v", name, q)
 		}
 	}

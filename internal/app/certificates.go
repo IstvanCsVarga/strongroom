@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/IstvanCsVarga/strongroom/internal/azure"
 )
@@ -252,9 +253,11 @@ func (s *Service) ImportCertificate(ctx context.Context, vault, name, password s
 	if f.name != "" {
 		from = "the file " + strconv.Quote(f.name)
 	}
+	// Strongroom's own words come first. What the file is called and what it
+	// says stand after them, so that they cannot move them out of sight.
 	q := Question{
 		Title:  "Import the certificate " + name + "?",
-		Text:   "Into " + vault + ", from " + from + ", with its private key, which goes to Azure with it. It is switched on at once.\n" + described(file),
+		Text:   "Into " + vault + ", with its private key, which goes to Azure with it. It is switched on at once.\n" + found(file) + "\nIt comes from " + from + ".\n" + described(file),
 		Action: "Import",
 	}
 	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {
@@ -274,43 +277,12 @@ func (s *Service) ImportCertificate(ctx context.Context, vault, name, password s
 	return &i, nil
 }
 
-// described says what a file holds, for the question about its import. What
-// the certificate says about itself is made up by whoever made the file. So
-// it stands in quotes that it cannot end, and only where all of it can be
-// seen and has an end: see azure.Shown. What cannot be shown is left out, and
-// the question says that, so it never says that a certificate has no names
-// when it has some. When the certificate is valid and its thumbprint are
-// Strongroom's own words.
-func described(file azure.Importable) string {
-	var shown []string
-	for _, name := range file.Names {
-		if azure.Shown(name, 253) {
-			shown = append(shown, strconv.Quote(name))
-		}
-	}
-	// A name of a kind that Strongroom does not read cannot be shown either.
-	names := "no other names"
-	switch hidden := len(file.Names) - len(shown) + file.Unread; {
-	case len(shown) > 0 && hidden > 0:
-		names = fmt.Sprintf("the names %s and %d that cannot be shown here", some(shown), hidden)
-	case len(shown) > 0:
-		names = "the names " + some(shown)
-	case hidden > 0:
-		names = fmt.Sprintf("%d names that cannot be shown here", hidden)
-	}
-	var text string
-	switch {
-	case file.Subject == "" && len(file.Names)+file.Unread == 0:
-		text = "The file gives the certificate no subject and no names."
-	case file.Subject == "":
-		text = "The file gives the certificate no subject, and says that it is for " + names + "."
-	case azure.Shown(file.Subject, 200):
-		// A subject is written so that a quote in it has a backslash in front.
-		text = `The file says that the certificate is for "` + file.Subject + `", and for ` + names + "."
-	default:
-		text = "The certificate in the file has a subject that cannot be shown here, and the file says that it is for " + names + "."
-	}
-	text += "\nIt is valid from " + file.NotBefore.Local().Format(moment) + " until " + file.NotAfter.Local().Format(moment) + "."
+// found says what Strongroom has found in a file, for the question about its
+// import: when the certificate is valid, its thumbprint, and how many other
+// certificates go with it. These are Strongroom's own words, and nobody who
+// makes a file can make them up.
+func found(file azure.Importable) string {
+	text := "It is valid from " + file.NotBefore.Local().Format(moment) + " until " + file.NotAfter.Local().Format(moment) + "."
 	switch now := time.Now(); {
 	case now.After(file.NotAfter):
 		text += " It has ended already."
@@ -326,4 +298,55 @@ func described(file azure.Importable) string {
 		text += fmt.Sprintf("\n%d other certificates from the file go with it.", file.Others)
 	}
 	return text
+}
+
+// described says whom a file says its certificate is for, for the question
+// about its import. That is made up by whoever made the file. So it stands
+// in quotes that it cannot end, and only where all of it can be seen and has
+// an end: see azure.Shown. What cannot be shown is left out, and the question
+// says that, so it never says that a certificate has no names when it has
+// some.
+//
+// All of it has an end too. Of the names, the question shows the first
+// twelve, or fewer if they are long: as they stand in it, they have 600
+// characters, which is room for the longest name that can be shown. It
+// counts the others.
+func described(file azure.Importable) string {
+	var shown []string
+	room, more, hidden := 600, 0, file.Unread // a name of a kind that Strongroom does not read cannot be shown either
+	for _, name := range file.Names {
+		quoted := strconv.Quote(name)
+		long := utf8.RuneCountInString(quoted)
+		switch {
+		case !azure.Shown(name, 253):
+			hidden++
+		case more > 0 || len(shown) == 12 || long > room:
+			more++
+		default:
+			shown, room = append(shown, quoted), room-long
+		}
+	}
+	names := "no other names"
+	if len(shown) > 0 {
+		names = "the names " + strings.Join(shown, ", ")
+		if more > 0 {
+			names += fmt.Sprintf(" and %d more", more)
+		}
+	}
+	switch {
+	case len(shown) > 0 && hidden > 0:
+		names += fmt.Sprintf(" and %d that cannot be shown here", hidden)
+	case hidden > 0:
+		names = fmt.Sprintf("%d names that cannot be shown here", hidden)
+	}
+	switch {
+	case file.Subject == "" && len(file.Names)+file.Unread == 0:
+		return "The file gives the certificate no subject and no names."
+	case file.Subject == "":
+		return "The file gives the certificate no subject, and says that it is for " + names + "."
+	case azure.Shown(file.Subject, 200):
+		// A subject is written so that a quote in it has a backslash in front.
+		return `The file says that the certificate is for "` + file.Subject + `", and for ` + names + "."
+	}
+	return "The certificate in the file has a subject that cannot be shown here, and the file says that it is for " + names + "."
 }
