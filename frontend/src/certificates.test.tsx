@@ -1308,6 +1308,31 @@ test("the dialog says which file has taken the place of the one before, and that
 });
 
 // A screen reader reads a field with what is tied to it. The alert alone does not say which field it is about.
+// The line beside the buttons is where the dialog says why Import does nothing. What has become of the file is said there too.
+test("while a certificate is in doubt, the dialog says why Import does nothing also after what it says of another file", async () => {
+  const user = await open("payments-prod");
+  await begin(user);
+  unsure(false);
+  const arrive = slowly();
+  await user.click(button("Create…"));
+  await box().findByRole("alert");
+  await user.click(button("Cancel"));
+  await closed();
+  await bring(user, "tls", secret);
+  const why = "Reading the vault again, to see whether it has this certificate…";
+  expect([off("Import…"), line()]).toEqual([true, why]);
+  offer({ file: "other.pfx", needsPassword: false });
+  await user.click(button("Choose another file…"));
+  await waitFor(() => expect(line()).toBe(`The file is other.pfx now, and it needs no password. ${why}`));
+  expect(off("Import…")).toBe(true);
+  await user.click(button("Import…"));
+  expect(go.ImportCertificate).not.toHaveBeenCalled();
+  // Once the list is there, the line says what has come of the certificate, after what it says of the file.
+  await arrive();
+  await waitFor(() => expect(line()).toBe(`The file is other.pfx now, and it needs no password. ${notListed}`));
+  expect(off("Import…")).toBe(false);
+});
+
 test("what is wrong at a field is tied to that field, which is marked as wrong, in both dialogs for a certificate", async () => {
   const about = (label: string) => (field(label).getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean).map((id) => document.getElementById(id)!.textContent);
   const marked = () => [...screen.getByRole("dialog").querySelectorAll("[aria-invalid]")].map((e) => [(e as HTMLInputElement).labels![0].textContent, e.getAttribute("aria-invalid")]);
