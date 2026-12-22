@@ -249,7 +249,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
     },
   });
   // Where access policies keep the user out, they can tick what their own is to allow. That starts with reading
-  // what the vault refuses in view. Go decides whether the vault is one that a policy helps with: this only offers.
+  // what the vault refuses in view, or with what a change takes that the policies did not allow. Go decides
+  // whether the vault is one that a policy helps with: this only offers.
   const [granting, grant] = useState<Want[] | null>(null); // what the dialog for an access policy begins with
   // Only a vault that Azure lists can be changed.
   const fix = !vault
@@ -771,7 +772,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
                 )}
               </Table>
               {active && item && <Edge label="Width of the details" value={width} min={sizes.details[0]} max={widest} left follow={beside.follow} keep={beside.keep} />}
-              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} turned={turned} vault={name} item={item} again={again} looks={looks(item.kind)} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item)} removal={removal && id(removal.item) === id(item) ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} renew={() => renew(item.name)} renewing={item.kind === Kind.Key && renewing?.name === item.name ? renewing : undefined} seen={item.kind === Kind.Key && unseen.includes(item.name) ? () => setUnseen((old) => old.filter((k) => k !== item.name)) : undefined} held={held} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
+              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} turned={turned} vault={name} item={item} again={again} looks={looks(item.kind)} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item)} removal={removal && id(removal.item) === id(item) ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} renew={() => renew(item.name)} renewing={item.kind === Kind.Key && renewing?.name === item.name ? renewing : undefined} seen={item.kind === Kind.Key && unseen.includes(item.name) ? () => setUnseen((old) => old.filter((k) => k !== item.name)) : undefined} held={held} allow={vault ? (kind, level) => grant([{ kind, level: Level.Read }, { kind, level }]) : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
             </div>
             {/* Below the list and across it, so that the rows stay where they are. What is selected is certain, also in a list that is not
                 complete. It is in one element with the list, so the keyboard goes on in the list when the bar goes away with it. */}

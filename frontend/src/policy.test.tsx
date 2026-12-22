@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { Kind, Level, Reason, type PolicyChange, type Want } from "./api";
-import { cancelled, contents, go, trouble } from "./test/go";
+import { cancelled, contents, go, item, trouble } from "./test/go";
 import { later, open, start } from "./test/setup";
 
 // What Go says of a change to an access policy. The window has no words of its own for these.
@@ -405,11 +405,15 @@ test("where the policy opens nothing that the vault keeps back, the vault says G
 test("what the policy allows already is said in the dialog, which stays, and the vault is left alone", async () => {
   const user = await asked();
   go.AllowMe.mockResolvedValueOnce({ changed: false, message: already });
+  const reads = go.Items.mock.calls.length;
   await user.click(send());
   await waitFor(() => expect(said()).toBe(already));
   expect([off(), state()]).toEqual([false, ""]);
   expect(box().queryByRole("alert")).toBeNull();
   expect(ticked()).toEqual(["Read Secrets", "Read Keys", "Read Certificates"]);
+  await later(30_000);
+  expect(go.Items.mock.calls.length).toBe(reads); // nothing has changed, so nothing is to be seen
+  expect(screen.getByRole("dialog", { name: "Your access policy on payments-prod" })).toBeTruthy();
   // It was about what was ticked then, and the next try starts without it.
   await user.click(tick("Write Keys"));
   expect(said()).toBe("");
@@ -636,4 +640,80 @@ test("what Go says in the dialog is brought into view, and so is what went wrong
   } finally {
     Element.prototype.scrollIntoView = none;
   }
+});
+
+// A change that the policy does not allow. Its refusal is in the details of the thing, which are no dialog.
+const details = (name: string) => within(screen.getByRole("region", { name }));
+/** lacking is what the details of a thing say about a change that Go has refused for lack of a permission. */
+const lacking = async (user: User, name: string, label: string, call: { mockRejectedValueOnce: (e: unknown) => unknown }, reason = Reason.NoPolicy) => {
+  call.mockRejectedValueOnce(trouble(reason));
+  await user.click(await details(name).findByRole("button", { name: label }));
+  await waitFor(() => expect(details(name).getByRole("alert").textContent).toMatch(new RegExp(`azure says ${reason}`, "i")));
+  return details(name).getByRole("alert");
+};
+
+test.each<[string, string, string, () => { mockRejectedValueOnce: (e: unknown) => unknown }, string, string[]]>([
+  ["a secret that is not deleted", "db-password", "Delete secret", () => go.DeleteSecret, "permissions List and Delete", ["Read Secrets", "Delete Secrets"]],
+  ["a key that is not deleted", "signing", "Delete key", () => go.DeleteKey, "permissions List and Delete for keys", ["Read Keys", "Delete Keys"]],
+  ["a certificate that is not deleted", "pay", "Delete certificate", () => go.DeleteCertificate, "permissions List, Get and Delete for certificates", ["Read Certificates", "Delete Certificates"]],
+  ["a key that gets no new version", "signing", "New version", () => go.NewKeyVersion, "permissions Get and Create for keys", ["Read Keys", "Write Keys"]],
+  ["an older version that does not become the current one", "db-password", "Make current", () => go.MakeCurrent, "permissions Get and Set", ["Read Secrets", "Write Secrets"]],
+])("%s for lack of a permission offers an access policy, with what the change takes ticked", async (_, name, label, call, permissions, wants) => {
+  const user = await open("payments-prod", name);
+  if (label === "Make current") await user.click(await screen.findByTitle("1".repeat(32))); // an older version
+  const alert = await lacking(user, name, label, call());
+  expect(alert.textContent).toMatch(new RegExp(`^You may not change (secret|key|certificate)s hereThe vault uses access policies, and they do not allow you this\\. Ask someone who manages it for the ${permissions}\\. If you manage it yourself, you can do that here\\.Give yourself an access policy…Detailsazure says no-policy$`));
+  expect(within(alert).getAllByRole("button").map((b) => [b.textContent, b.className])).toEqual([["Give yourself an access policy…", "primary"]]);
+  expect(go.AllowMe).not.toHaveBeenCalled();
+  await user.click(within(alert).getByRole("button"));
+  expect(screen.getByRole("dialog", { name: "Your access policy on payments-prod" })).toBeTruthy();
+  expect(ticked()).toEqual(wants);
+  expect(tick(wants[0]).getAttribute("aria-disabled")).toBe("true"); // reading stays with what the change takes
+  expect(go.AllowMe).not.toHaveBeenCalled();
+});
+
+test("after an access policy for a change the vault says Go's words and waits for nothing, and the change is not sent by itself", async () => {
+  const user = await open("payments-prod", "db-password");
+  const alert = await lacking(user, "db-password", "Delete secret", go.DeleteSecret);
+  const button = within(alert).getByRole("button", { name: "Give yourself an access policy…" });
+  await user.click(button);
+  go.AllowMe.mockResolvedValueOnce({ changed: true, message: changed });
+  const reads = go.Items.mock.calls.length;
+  await user.click(send());
+  await closed();
+  expect(go.AllowMe).toHaveBeenCalledExactlyOnceWith("payments-prod", [
+    { kind: Kind.Secret, level: Level.Read },
+    { kind: Kind.Secret, level: Level.Delete },
+  ]);
+  const line = screen.getByText(changed).closest("p")!;
+  expect([line.className, !!line.closest("[role=status]")]).toEqual(["partly done", true]);
+  await later(30_000);
+  expect(go.Items.mock.calls.length).toBe(reads); // the vault is open, so no list tells whether it goes by the policy yet
+  expect(screen.queryByText(/Waiting for Azure|still missing|open now/)).toBeNull();
+  expect(go.DeleteSecret).toHaveBeenCalledOnce(); // whether to delete now is for the user to say
+  expect(rows()).toHaveLength(5);
+  // The refusal stays, with the button that the keyboard comes back to, until the user tries again.
+  expect(details("db-password").getByRole("alert").contains(button)).toBe(true);
+  await user.click(details("db-password").getByRole("button", { name: "Delete secret" }));
+  await waitFor(() => expect(rows()).toHaveLength(4));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a change that is refused for another reason offers no access policy", async () => {
+  const user = await open("payments-prod", "db-password");
+  for (const reason of [Reason.NoRole, Reason.NotAllowed, Reason.Unsure, Reason.Other]) {
+    const alert = await lacking(user, "db-password", "Delete secret", go.DeleteSecret, reason);
+    expect(within(alert).queryAllByRole("button"), reason).toEqual([]);
+    expect(alert.textContent, reason).not.toMatch(/you can do that here/);
+  }
+});
+
+// Go only changes a vault that Azure lists.
+test("a vault that Azure does not list offers no access policy for a change either", async () => {
+  contents["not-listed"] = [item(Kind.Secret, "db-password")];
+  const user = start();
+  await user.type(await screen.findByRole("searchbox", { name: "Find a vault" }), "not-listed{Enter}");
+  await user.click(await screen.findByRole("row", { name: /^db-password\b/ }));
+  const alert = await lacking(user, "db-password", "Delete secret", go.DeleteSecret);
+  expect(alert.textContent).toBe("You may not change secrets hereThe vault uses access policies, and they do not allow you this. Ask someone who manages it for the permissions List and Delete.Detailsazure says no-policy");
 });

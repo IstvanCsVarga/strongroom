@@ -1,6 +1,6 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { CancellablePromise } from "@wailsio/runtime";
-import { Kind, problem, service, until, type Exported, type Item, type Problem } from "./api";
+import { Kind, Level, problem, Reason, service, until, type Exported, type Item, type Problem } from "./api";
 import { AppContext, noFiles } from "./context";
 import { away, ends, moment, validity } from "./format";
 import { shortcut, useKeys, useLoad, visible } from "./hooks";
@@ -35,6 +35,8 @@ type Props = {
   seen?: () => void;
   /** held says why a deletion or a new version has to wait for something that Strongroom is doing for another item, if it has. */
   held?: { remove?: string; renew?: string };
+  /** allow lets the user tick an access policy with that much of a kind, and reading of it. It is there for a vault that Strongroom can change. */
+  allow?: (kind: Kind, level: Level) => void;
   menu?: { at: At; close: () => void }; // if the menu of this item was asked for, and where
   close: () => void;
 };
@@ -49,8 +51,10 @@ export type Restoring = { name: string; version: string; problem?: Problem };
 export type Renewing = { name: string; problem?: Problem };
 
 /** Details is the panel about one item. Its value is hidden, and gone with it. */
-export function Details({ vault, item, version: wanted = "", turned, again, looks, made, write, copy, remove, removal, restore, restoring, renew, renewing, seen, held, menu, close }: Props) {
+export function Details({ vault, item, version: wanted = "", turned, again, looks, made, write, copy, remove, removal, restore, restoring, renew, renewing, seen, held, allow, menu, close }: Props) {
   const app = useContext(AppContext);
+  // What a change lacks in the vault's access policies, the user may be able to give themselves. Go decides whether they can.
+  const policy = (p: Problem, kind: Kind, level: Level) => (allow && p.reason === Reason.NoPolicy ? { label: "Give yourself an access policy…", run: () => allow(kind, level) } : undefined);
   const versions = useLoad("versions", () => service.Versions(vault, item.kind, item.name), { again, looks, wait: pause });
   const [chosen, choose] = useState<Item | null>(null); // a version, or null for the current one
   useEffect(() => choose(null), [made]);
@@ -249,8 +253,8 @@ export function Details({ vault, item, version: wanted = "", turned, again, look
               </div>
             )}
           </div>
-          {restoring?.problem && restoring.version === version && <Trouble problem={restoring.problem} vault={vault} change="restore" name={item.name} />}
-          {renewing?.problem && <Trouble problem={renewing.problem} vault={vault} change="renew" kind={Kind.Key} name={item.name} />}
+          {restoring?.problem && restoring.version === version && <Trouble problem={restoring.problem} vault={vault} change="restore" name={item.name} fix={policy(restoring.problem, Kind.Secret, Level.Write)} />}
+          {renewing?.problem && <Trouble problem={renewing.problem} vault={vault} change="renew" kind={Kind.Key} name={item.name} fix={policy(renewing.problem, Kind.Key, Level.Write)} />}
           {all.length > 0 && (
             <div className="versions" role="group" aria-labelledby="versions">
               {all.map((v, i) => {
@@ -284,7 +288,7 @@ export function Details({ vault, item, version: wanted = "", turned, again, look
           </button>
         </div>
       )}
-      {removal?.problem && <Trouble problem={removal.problem} vault={vault} change="delete" kind={item.kind} name={item.name} />}
+      {removal?.problem && <Trouble problem={removal.problem} vault={vault} change="delete" kind={item.kind} name={item.name} fix={policy(removal.problem, item.kind, Level.Delete)} />}
     </>,
   );
 }
