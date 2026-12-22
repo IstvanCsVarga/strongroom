@@ -2467,8 +2467,8 @@ func TestAReadForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 // that gets new secrets, and a copy reads which vaults Azure lists. Nobody can
 // give up on any of these, so a page of such a list that stalls has the same
 // end. A long list that is only slow is read to its end: the two minutes are
-// for each page. The window can give up on the lists that it reads itself, and
-// no change waits for them, so those have no such end.
+// for each page. The window can give up on the lists of a vault that it reads
+// itself, and no change waits for them, so those have no such end.
 func TestAListForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 	// 60 secrets, as many deleted ones and four vaults: three pages of each or more.
 	many := func() *fakeazure.Azure {
@@ -2501,12 +2501,9 @@ func TestAListForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 			return len(got), err
 		}},
 		"the vaults": {"/providers/Microsoft.ResourceGraph/resources", 4, func(ctx context.Context, c *Client) (int, error) {
-			got, err := c.Vaults(ForChange(ctx))
-			return len(got), err
-		}, func(ctx context.Context, c *Client) (int, error) {
 			got, err := c.Vaults(ctx)
-			return len(got), err
-		}},
+			return len(got), Unsent(ForChange(ctx), err)
+		}, nil},
 	} {
 		// stuck is an Azure whose answer with this page of the list never ends.
 		stuck := func(page int) *losing {
@@ -2585,6 +2582,39 @@ func TestAListForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A session reads Azure's list of vaults once for every call that waits for
+// it, and a call that is given up does not end that read. So it ends by
+// itself, whether a change waits for it or not: each page has two minutes.
+// After them the window hears that Azure did not answer, and nothing about a
+// change.
+func TestTheListOfVaultsHasAnEndWithoutAChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		az := &losing{Azure: fakeazure.New(vault("myvault")), lost: func(*http.Request) bool { return false }}
+		az.stuck = func(r *http.Request) bool { return strings.Contains(r.URL.Path, "ResourceGraph") }
+		client := New(&fakeCredential{}, egress.New(az))
+		ctx, giveUp := context.WithCancel(t.Context())
+		defer giveUp()
+		start, ended := time.Now(), make(chan error, 1)
+		go func() {
+			_, err := client.Vaults(ctx)
+			ended <- err
+		}()
+		select {
+		case err := <-ended:
+			if p := Explain(Unsent(ctx, err)); p == nil || p.Reason != Unreachable || p.Message != "Azure did not answer in time" || Late(err) {
+				t.Errorf("got %+v from %T, want that Azure did not answer", p, err)
+			}
+			if took := time.Since(start).Truncate(time.Second); took != 2*time.Minute {
+				t.Errorf("it ended after %v, want 2 minutes", took)
+			}
+		case <-time.After(24 * time.Hour):
+			t.Error("it has not ended after a day")
+			giveUp()
+			<-ended
+		}
+	})
 }
 
 // Azure gets the value of a secret, and its no can repeat what it was sent,
