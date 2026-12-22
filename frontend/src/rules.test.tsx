@@ -1,7 +1,7 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { go, nobody } from "./test/go";
-import { start } from "./test/setup";
+import { open, start } from "./test/setup";
 
 // Go keeps to the rules of an organization, and these settings are what counts under them. The page says why.
 const none = { app: false, updates: "", clipboardSeconds: 0, noFiles: false, unclear: "" };
@@ -93,4 +93,55 @@ test("the app that the organization has set cannot be changed", async () => {
   await user.click(dialog.getByRole("button", { name: "Close" }));
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(go.SetApp).not.toHaveBeenCalled();
+});
+
+const forbidden = "Your organization does not allow files with secrets.";
+/** state is whether a button would do something, and what it says if not. */
+const state = (button: HTMLElement) => [button.getAttribute("aria-disabled"), button.title];
+
+test("where the organization forbids files with secrets, the list offers none", async () => {
+  go.Settings.mockResolvedValue({ ...settings, rules: { ...none, noFiles: true } });
+  const user = await open("payments-prod");
+  const all = screen.getByRole("button", { name: "Save secrets to a file" });
+  // Not only until the list is complete.
+  await waitFor(() => expect(screen.getByRole("button", { name: "Copy secrets to another vault" }).getAttribute("aria-disabled")).toBe("false"));
+  expect(state(all)).toEqual(["true", forbidden]);
+  await user.click(all);
+
+  await user.click(await screen.findByRole("row", { name: /^db-password\b/ }));
+  await user.keyboard("{Control>}");
+  await user.click(await screen.findByRole("row", { name: /^api-token\b/ }));
+  await user.keyboard("{/Control}");
+  const bar = within(screen.getByRole("group", { name: "Selected items" }));
+  expect(state(bar.getByRole("button", { name: "Save to a file…" }))).toEqual(["true", forbidden]);
+  expect(state(bar.getByRole("button", { name: "Copy to a vault…" }))).toEqual(["false", ""]);
+  await user.click(bar.getByRole("button", { name: "Save to a file…" }));
+  await user.pointer({ keys: "[MouseRight]", target: await screen.findByRole("row", { name: /^api-token\b/ }) });
+  const entry = within(screen.getByRole("menu")).getByRole("menuitem", { name: "Save 2 secrets to a file…" });
+  expect(state(entry)).toEqual(["true", forbidden]);
+  await user.click(entry);
+  expect(go.ExportSecrets).not.toHaveBeenCalled();
+});
+
+test("where the organization forbids files with secrets, a certificate is saved without its private key", async () => {
+  go.Settings.mockResolvedValue({ ...settings, rules: { ...none, noFiles: true } });
+  const user = await open("payments-prod", "pay");
+  const withKey = await screen.findByRole("button", { name: "Save with private key" });
+  expect(state(withKey)).toEqual(["true", forbidden]);
+  await user.click(withKey);
+  expect(go.ExportCertificate).not.toHaveBeenCalled();
+  // Neither a certificate nor a public key is a secret.
+  expect(state(screen.getByRole("button", { name: "Save certificate" }))).toEqual(["false", ""]);
+  await user.click(screen.getByRole("button", { name: "Save certificate" }));
+  expect(go.ExportCertificate).toHaveBeenCalledExactlyOnceWith("payments-prod", "pay", "", false);
+  expect(await screen.findByText("pay.crt")).toBeTruthy();
+});
+
+test("without that rule, files with secrets are offered", async () => {
+  const user = await open("payments-prod", "pay");
+  expect(state(await screen.findByRole("button", { name: "Save with private key" }))).toEqual(["false", ""]);
+  const all = screen.getByRole("button", { name: "Save secrets to a file" });
+  await waitFor(() => expect(state(all)).toEqual(["false", "Save the secrets in the list to a file"]));
+  await user.click(all);
+  expect(go.ExportSecrets).toHaveBeenCalledOnce();
 });

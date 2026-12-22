@@ -1,6 +1,7 @@
-import { useMemo } from "react";
+import { useContext, useMemo } from "react";
 import { Kind, type Item } from "./api";
 import { count, type Changing } from "./ChangeDialog";
+import { AppContext, noFiles } from "./context";
 import * as Icon from "./icons";
 import { Menu, type At } from "./Menu";
 
@@ -27,13 +28,14 @@ export function Selection({ items, saving, copy, save, change, clear, menu }: Pr
   const selected = `${items.length.toLocaleString("en")} selected`;
   const secrets = count(names.length);
   const nobody = names.length ? "" : "This is for secrets that do not belong to a certificate. None is selected.";
+  const forbidden = noFiles(useContext(AppContext));
   const all = (state: string) => (names.length === 1 ? `It is switched ${state} already.` : `They are all switched ${state} already.`);
   // why is what keeps a button from doing anything now, if something does. Go knows better what each
   // secret is like by now, so it gets all the names, and says which ones it has left as they are.
   // The menu is away from the bar, so there each one says how many secrets it is for.
   const acts = [
     { label: "Copy to a vault…", entry: `Copy ${secrets} to a vault…`, why: nobody, run: () => copy(names) },
-    { label: "Save to a file…", entry: `Save ${secrets} to a file…`, why: nobody || (saving ? "Strongroom is saving a file already." : ""), run: () => save(names) },
+    { label: "Save to a file…", entry: `Save ${secrets} to a file…`, why: forbidden || nobody || (saving ? "Strongroom is saving a file already." : ""), run: () => save(names) },
     { label: "Switch on", entry: `Switch on ${secrets}`, why: nobody || (on === names.length ? all("on") : ""), run: () => change("on", names) },
     { label: "Switch off", entry: `Switch off ${secrets}`, why: nobody || (on ? "" : all("off")), run: () => change("off", names) },
     { label: "Delete…", entry: `Delete ${secrets}…`, why: nobody, run: () => change("delete", names), danger: true },

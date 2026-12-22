@@ -3,7 +3,7 @@ import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } 
 import type { Target } from "./address";
 import { Kind, problem as explain, Reason, service, until, type Item, type Saved, type Vault } from "./api";
 import { ChangeDialog, complete, told, type Changing, type Report } from "./ChangeDialog";
-import { AppContext } from "./context";
+import { AppContext, noFiles } from "./context";
 import { ColumnsDialog } from "./ColumnsDialog";
 import { CompareDialog } from "./CompareDialog";
 import { CopyDialog, type Copying } from "./CopyDialog";
@@ -323,7 +323,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const own = shown.filter((i) => i.kind === Kind.Secret && !i.managed).map((i) => i.name);
   const [exporting, setExporting] = useState(false);
   const whole = own.length > 0 && settled && !problem && !lists[Kind.Secret].busy && !lists[Kind.Secret].problem;
-  const canExport = whole && !exporting;
+  const forbidden = noFiles(app);
+  const canExport = whole && !exporting && !forbidden;
   // What has come from another vault is not in the list yet.
   useEffect(() => {
     if (stale) refresh();
@@ -384,7 +385,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
             </button>
           )}
           {!nothing && (
-            <button className="quiet" aria-label="Save secrets to a file" title="Save the secrets in the list to a file" aria-disabled={!canExport} onClick={() => canExport && toFile(own)}>
+            <button className="quiet" aria-label="Save secrets to a file" title={forbidden || "Save the secrets in the list to a file"} aria-disabled={!canExport} onClick={() => canExport && toFile(own)}>
               <Icon.Download />
             </button>
           )}
