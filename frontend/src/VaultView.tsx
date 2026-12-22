@@ -1,5 +1,5 @@
 import type { CancellablePromise } from "@wailsio/runtime";
-import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { ActivateDialog } from "./ActivateDialog";
 import type { Target } from "./address";
 import { Kind, problem as explain, Reason, service, until, type Eligibility, type Item, type Saved, type Vault } from "./api";
@@ -10,6 +10,7 @@ import { CompareDialog } from "./CompareDialog";
 import { CopyDialog, type Copying } from "./CopyDialog";
 import { DeletedDialog } from "./DeletedDialog";
 import { Details, type Removal, type Restoring } from "./Details";
+import { Edge, sizes, useDragged } from "./Edge";
 import { moment } from "./format";
 import { enter, shortcut, useKeys, useLoad, useSearch, useWhen, type Loaded } from "./hooks";
 import * as Icon from "./icons";
@@ -47,6 +48,7 @@ type Props = {
   /** copied says that a vault may have new secrets. */
   copied: (vault: string) => void;
   active: boolean;
+  room: number; // how wide the vault is
   visits: number; // changes when the user opens a vault
   goal: Goal | null; // the last item in this vault that they had the address of
 };
@@ -64,7 +66,7 @@ function report({ file, saved, left, formulas, refused }: Saved) {
 }
 
 /** VaultView is an open vault. While another tab is active it stays, but hidden. */
-export function VaultView({ name, vault, vaults, stale, copied, active, visits, goal }: Props) {
+export function VaultView({ name, vault, vaults, stale, copied, active, room, visits, goal }: Props) {
   const app = useContext(AppContext);
   const { lists, again, refresh, check, looks, changed, removed } = useItems(name, app.session.connection);
   const [kind, setKind] = useState(Kind.$zero);
@@ -447,6 +449,12 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
         }
       : {},
   );
+  const beside = useDragged((width: number) => service.SetPaneWidth("details", width));
+  const sized = beside.dragged ?? app.settings.paneWidths?.details ?? 0; // the details, if the user has
+  const usual = Math.round(Math.max(sizes.details[0], Math.min(room * 0.34, 420))); // as in the style sheet
+  // The list keeps its room. A window that is too small for what was chosen wins over that.
+  const widest = Math.max(sizes.details[0], Math.min(sizes.details[1], Math.floor(room * 0.6), room - sizes.list));
+  const width = Math.min(sized || usual, widest);
   const asked = JSON.stringify([query, regex, caseSensitive, kind, order]);
   const toTable = useWhen(settled && (!busy || shown.length > 0), asked, () => table.current?.enter());
   const keys = (e: KeyboardEvent) => {
@@ -610,7 +618,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
           </div>
         ) : (
           <div className="listed">
-            <div className="contents">
+            <div className="contents" style={sized ? ({ "--details": `${width}px` } as CSSProperties) : undefined}>
               <Table vault={name} items={shown} busy={busy} asked={asked} columns={columns} choose={() => choose(true)} order={order} sort={setOrder} selected={selected} several={several ? chosen : none} select={select} menu={(of, at) => setMenu({ of: of || chosen, at })} handle={table}>
                 {busy ? (
                   <div className="skeleton">
@@ -634,6 +642,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
                   )
                 )}
               </Table>
+              {active && item && <Edge label="Width of the details" value={width} min={sizes.details[0]} max={widest} left follow={beside.follow} keep={beside.keep} />}
               {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} turned={turned} vault={name} item={item} again={again} looks={looks(item.kind)} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
             </div>
             {/* Below the list and across it, so that the rows stay where they are. What is selected is certain, also in a list that is not

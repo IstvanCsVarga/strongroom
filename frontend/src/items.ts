@@ -120,14 +120,17 @@ const text = (a: string, b: string) => Number(!a) - Number(!b) || byName(a, b);
 export const tagged = (i: Item) => Object.entries(i.tags ?? {}).map(([name, value]) => `${name}: ${value}`).join(", ");
 
 type Compare = (a: Item, b: Item) => number;
-/** columns are what a list can show besides the names, and how wide each one is where there is little room, and where there is more. */
+/**
+ * columns are what a list can show besides the names, and how wide each one is where there is little room, and
+ * where there is more. The user can make it as narrow as its heading still reads, which is what Go has as well.
+ */
 export const columns = {
-  expires: { label: "Expires", width: 160, wide: 200, compare: (a, b) => time(a.expires) - time(b.expires) },
-  updated: { label: "Updated", width: 116, wide: 116, compare: (a, b) => time(a.updated) - time(b.updated) },
-  created: { label: "Created", width: 116, wide: 116, compare: (a, b) => time(a.created) - time(b.created) },
-  type: { label: "Content type", width: 120, wide: 160, compare: (a, b) => text(a.contentType, b.contentType) },
-  tags: { label: "Tags", width: 140, wide: 240, compare: (a, b) => text(tagged(a), tagged(b)) },
-} satisfies Record<string, { label: string; width: number; wide: number; compare: Compare }>;
+  expires: { label: "Expires", width: 160, wide: 200, least: 80, compare: (a, b) => time(a.expires) - time(b.expires) },
+  updated: { label: "Updated", width: 116, wide: 116, least: 88, compare: (a, b) => time(a.updated) - time(b.updated) },
+  created: { label: "Created", width: 116, wide: 116, least: 88, compare: (a, b) => time(a.created) - time(b.created) },
+  type: { label: "Content type", width: 120, wide: 160, least: 116, compare: (a, b) => text(a.contentType, b.contentType) },
+  tags: { label: "Tags", width: 140, wide: 240, least: 64, compare: (a, b) => text(tagged(a), tagged(b)) },
+} satisfies Record<string, { label: string; width: number; wide: number; least: number; compare: Compare }>;
 
 export type Column = keyof typeof columns;
 export type Order = { by: Column | "name"; down: boolean };

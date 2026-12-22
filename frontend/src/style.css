@@ -361,10 +361,12 @@ button.quiet:hover {
 
 /* The frame */
 .workspace {
+  --sidebar: 256px; /* of the list of vaults, until somebody drags its edge */
+  position: relative;
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 256px minmax(0, 1fr);
+  grid-template-columns: var(--sidebar) minmax(0, 1fr);
 }
 .workspace > main {
   display: flex;
@@ -378,6 +380,42 @@ button.quiet:hover {
   min-height: 0;
   border-right: 1px solid var(--line);
   background: var(--side);
+}
+/* An edge that can be dragged, to make what is beside it wider or narrower. It
+   takes 4 px on a line of 1 px, which shows when the pointer or the keyboard
+   has hold of it. */
+.edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 2; /* above the heads of the lists, which stick */
+  width: 4px;
+  cursor: col-resize;
+  outline-offset: -2px;
+  touch-action: none; /* a finger moves the edge, and not what is under it */
+}
+.edge::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  transition: background-color 150ms;
+}
+.edge:hover::after,
+.edge:focus-visible::after,
+.edge[data-dragged]::after {
+  background: var(--accent);
+}
+/* The pointer gets ahead of an edge that is as far as it goes. */
+:root:has(.edge[data-dragged]) * {
+  cursor: col-resize !important;
+}
+.workspace > .edge {
+  left: calc(var(--sidebar) - 2px);
+}
+.workspace > .edge::after {
+  left: 1px; /* on the border of the list of vaults */
 }
 .sidebar > header {
   padding: 8px 12px;
@@ -829,10 +867,18 @@ button.quiet:hover {
   flex-direction: column;
 }
 .contents {
+  --details: clamp(300px, 34%, 420px); /* of the details, until somebody drags their edge */
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
   border-top: 1px solid var(--line);
+}
+.contents > .edge {
+  right: calc(var(--details) - 2px);
+}
+.contents > .edge::after {
+  left: 2px; /* on the border of the details */
 }
 .table {
   flex: 1;
@@ -948,6 +994,23 @@ button.quiet:hover {
   font-size: 12px;
   color: var(--muted);
 }
+/* The line between two headings is in the middle of the space between them.
+   It moves with the left edge of the column on its right, and sizes that one.
+   Nothing shows where it is, so the pointer has hold of it in all that space. */
+.head > div {
+  position: relative;
+}
+.head .edge {
+  right: 4px;
+}
+.head .edge::before {
+  content: "";
+  position: absolute;
+  inset: 0 -4px;
+}
+.head .edge::after {
+  left: 2px;
+}
 .head [aria-sort] .icon {
   width: 12px;
   height: 12px;
@@ -983,7 +1046,7 @@ button.quiet:hover {
 /* An item */
 .details {
   flex: none;
-  width: clamp(300px, 34%, 420px);
+  width: var(--details);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1719,6 +1782,14 @@ dialog:has(.comparison) {
   .table:focus-visible [data-active] {
     outline: 2px solid currentColor;
     outline-offset: -2px;
+  }
+  /* The line of an edge is a background as well. Without one, nothing shows which edge the pointer is on, or has
+     hold of. */
+  .edge:hover::after,
+  .edge:focus-visible::after,
+  .edge[data-dragged]::after {
+    forced-color-adjust: none;
+    background: Highlight;
   }
 }
 

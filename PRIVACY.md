@@ -13,7 +13,7 @@ If the Azure CLI is on your computer, Strongroom asks `az` for its session: when
 
 ## What stays on your computer
 
-- **Your settings:** the theme, the columns, the vaults that you have pinned or opened by their address, the subscriptions that you have folded away, your directory, how and as whom to sign in again, and what to do about new versions.
+- **Your settings:** the theme, the columns, how wide you have made them and the parts of the window, the vaults that you have pinned or opened by their address, the subscriptions that you have folded away, your directory, how and as whom to sign in again, and what to do about new versions.
 - **Your sign-in,** so that you do not have to sign in every time. It is in the Keychain on macOS, and in an encrypted file on Windows and Linux. Signing out deletes it.
 - **What the window needs,** in a folder of its own. On Windows the window is WebView2, which is a part of Windows. If it crashes, it keeps a part of its memory in a file there, which can hold a secret that was on the screen. It [sends that to Microsoft](https://learn.microsoft.com/microsoft-edge/webview2/concepts/data-privacy), if you have allowed Windows to do so.
 

@@ -62,7 +62,7 @@ const compared = (one: string, other: string): Compared[] => {
 };
 
 const company: Service = {
-  Settings: async () => ({ theme: "system", clipboardSeconds: 30, pins: [], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {}, rules: { app: false, updates: "", clipboardSeconds: 0, noFiles: false, unclear: "" } }),
+  Settings: async () => ({ theme: "system", clipboardSeconds: 30, pins: [], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {}, paneWidths: {}, columnWidths: {}, rules: { app: false, updates: "", clipboardSeconds: 0, noFiles: false, unclear: "" } }),
   Start: async () => next(ada),
   SignIn: async () => next(ada),
   UseCLI: async () => next(ada),
@@ -77,7 +77,9 @@ const company: Service = {
   SetClipboardSeconds: async () => {},
   SetPinned: async () => {},
   SetFolded: async () => {},
+  SetPaneWidth: async () => {},
   SetColumns: async () => {},
+  SetColumnWidth: async () => {},
   SetUpdates: async () => {},
   SetApp: async () => true,
   Update: async () => ({ version: "", ready: false, tried: false, problem: null }),

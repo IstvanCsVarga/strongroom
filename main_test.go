@@ -1,13 +1,17 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 
+	"github.com/IstvanCsVarga/strongroom/internal/store"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -63,6 +67,73 @@ func TestTheWindowStartsInItsOwnColour(t *testing.T) {
 			t.Errorf("the page has no %q", colour)
 		}
 	}
+}
+
+// The page keeps an edge within the limits that it has for each pane and
+// column, and Go refuses a width outside its own. With two sets of them an
+// edge would stop short of what Go takes, or go on to what Go refuses.
+func TestThePageHasTheLimitsOfGo(t *testing.T) {
+	find := func(pattern, in string) [][]string {
+		found := regexp.MustCompile(pattern).FindAllStringSubmatch(in, -1)
+		if found == nil {
+			t.Fatalf("the page has nothing like %s", pattern)
+		}
+		return found
+	}
+	number := func(digits string) int {
+		n, err := strconv.Atoi(digits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	panes := map[string][2]int{}
+	for _, pane := range find(`(\w+): \[(\d+), (\d+)\]`, find(`(?m)^export const sizes = .*$`, pageSource(t, "Edge.tsx"))[0][0]) {
+		panes[pane[1]] = [2]int{number(pane[2]), number(pane[3])}
+	}
+	if !maps.Equal(panes, store.PaneLimits) {
+		t.Errorf("the page keeps the panes within %v, and Go within %v", panes, store.PaneLimits)
+	}
+
+	widest := number(find(`(?m)^const widest = (\d+);`, pageSource(t, "Table.tsx"))[0][1])
+	columns := map[string][2]int{}
+	for _, column := range find(`(?m)^  (\w+): \{ label: .*\bleast: (\d+),`, pageSource(t, "items.ts")) {
+		columns[column[1]] = [2]int{number(column[2]), widest}
+	}
+	if !maps.Equal(columns, store.ColumnLimits) {
+		t.Errorf("the page keeps the columns within %v, and Go within %v", columns, store.ColumnLimits)
+	}
+}
+
+// High contrast takes the colours of the page away, and with them the line
+// that shows which edge the pointer or the keyboard has hold of. A colour of
+// the system is the only one that stays.
+func TestAnEdgeShowsInHighContrast(t *testing.T) {
+	_, forced, found := strings.Cut(pageSource(t, "style.css"), "\n@media (forced-colors: active) {\n")
+	forced, _, _ = strings.Cut(forced, "\n}\n")
+	rule := `
+  .edge:hover::after,
+  .edge:focus-visible::after,
+  .edge[data-dragged]::after {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+`
+	if !found || !strings.Contains(forced+"\n", rule) {
+		t.Errorf("in high contrast the page has no%s", rule)
+	}
+}
+
+// pageSource reads a file of the page with plain line ends. On Windows git
+// checks them out with others.
+func pageSource(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("frontend", "src", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.ReplaceAll(string(b), "\r\n", "\n")
 }
 
 // Only our installer brings the web view. Whoever has the app from the

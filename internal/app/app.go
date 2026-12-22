@@ -489,6 +489,11 @@ type Settings struct {
 	// Folded are the subscriptions whose vaults the list leaves out, by tenant.
 	Folded map[string][]string `json:"folded"`
 	Rules  Rules               `json:"rules"`
+	// PaneWidths and ColumnWidths are how wide the user has made the panes of
+	// the window and the columns of the lists, in pixels: of store.PaneLimits
+	// and store.ColumnLimits. What is not there is as wide as it is by itself.
+	PaneWidths   map[string]int `json:"paneWidths"`
+	ColumnWidths map[string]int `json:"columnWidths"`
 }
 
 // Rules are the settings that the organization holds on this computer, for the
@@ -508,6 +513,7 @@ func (s *Service) Settings() Settings {
 	return Settings{
 		v.Theme, v.ClipboardSeconds, v.Pins, v.Columns, app.ID, string(app.Tenant), v.Updates, s.canInstall(), s.o.FromStore, s.o.Version, s.o.Demo, s.o.Notice, v.Folded,
 		Rules{rules.App, rules.Updates, rules.ClipboardSeconds, rules.NoFiles, rules.Unclear},
+		v.PaneWidths, v.ColumnWidths,
 	}
 }
 
@@ -546,6 +552,37 @@ func (s *Service) SetColumns(columns []string) error {
 		}
 	}
 	return s.fail(nil, s.o.Store.Update(func(v *store.Settings) { v.Columns = append([]string{}, columns...) }))
+}
+
+// SetPaneWidth sets how wide the list of vaults or the details of an item are,
+// in pixels. 0 is for as wide as they are by themselves.
+func (s *Service) SetPaneWidth(pane string, width int) error {
+	if err := checkWidth(store.PaneLimits, "pane", pane, width); err != nil {
+		return s.fail(nil, err)
+	}
+	return s.fail(nil, s.o.Store.SetPaneWidth(pane, width))
+}
+
+// SetColumnWidth does the same for a column of a vault's list, also for one
+// that the list does not show.
+func (s *Service) SetColumnWidth(column string, width int) error {
+	if err := checkWidth(store.ColumnLimits, "column", column, width); err != nil {
+		return s.fail(nil, err)
+	}
+	return s.fail(nil, s.o.Store.SetColumnWidth(column, width))
+}
+
+// checkWidth refuses a width for what limits do not have, and one that they
+// do not let it have.
+func checkWidth(limits map[string][2]int, what, name string, width int) error {
+	l, ok := limits[name]
+	if !ok {
+		return fmt.Errorf("there is no %s %q", what, name)
+	}
+	if width != 0 && !store.Fits(limits, name, width) {
+		return fmt.Errorf("choose a width between %d and %d pixels", l[0], l[1])
+	}
+	return nil
 }
 
 func (s *Service) SetPinned(vault string, pinned bool) error {
