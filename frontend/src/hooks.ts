@@ -153,8 +153,11 @@ export const mac = navigator.userAgent.includes("Mac");
 export const character = (e: KeyboardEvent) =>
   e.key.length > 1 || e.key <= "~" ? e.key.toLowerCase() : e.code === "Comma" ? "," : e.code.replace("Key", "").toLowerCase();
 
-/** useKeys runs what belongs to a shortcut, such as "mod+k". Dialogs come first. */
-export function useKeys(keys: Record<string, () => void>) {
+/**
+ * useKeys runs what belongs to a shortcut, such as "mod+k". Dialogs come first.
+ * A key that is held down comes again and again, and what runs can tell by the event.
+ */
+export function useKeys(keys: Record<string, (e: KeyboardEvent) => void>) {
   const latest = useRef(keys);
   latest.current = keys;
   useEffect(() => {
@@ -171,7 +174,7 @@ export function useKeys(keys: Record<string, () => void>) {
       const run = latest.current[name];
       if (!run || document.querySelector("dialog[open]")) return;
       e.preventDefault();
-      run();
+      run(e);
     };
     window.addEventListener("keydown", pressed);
     return () => window.removeEventListener("keydown", pressed);

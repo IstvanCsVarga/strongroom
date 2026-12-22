@@ -365,7 +365,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
           "mod+f": () => enter(search.current),
           "mod+r": refresh,
           f5: refresh,
-          "mod+t": terminal,
+          "mod+t": (e) => e.repeat || terminal(), // one press is one terminal, however long it lasts
           escape: () => (selected || sought || several ? select("") : setQuery("")),
         }
       : {},

@@ -88,6 +88,16 @@ test("Ctrl and T open a terminal for the vault in front", async () => {
   expect(go.OpenTerminal).toHaveBeenCalledTimes(3);
 });
 
+// A key that is held down comes again and again. One press is one terminal.
+test("a held key asks for one terminal", async () => {
+  await open("payments-prod");
+  expect(press()).toBe(false);
+  for (let i = 0; i < 5; i++) expect(press({ repeat: true })).toBe(false); // the key is still taken
+  expect(go.OpenTerminal).toHaveBeenCalledTimes(1);
+  press();
+  expect(go.OpenTerminal).toHaveBeenCalledTimes(2);
+});
+
 test("the shortcut waits behind a dialog, and works from a text field as the others do", async () => {
   const user = await open("payments-prod");
   await user.keyboard("{Control>},{/Control}");
