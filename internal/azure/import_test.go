@@ -89,6 +89,32 @@ var (
 	thingWithANumber = part(0x88, oid(1, 2, 3, 4)[2:])
 )
 
+// safeBag is one thing that a PKCS #12 file holds, of a kind, which can say
+// by a number which key it belongs to.
+func safeBag(kind int, value, keyID []byte) []byte {
+	in := [][]byte{oid(1, 2, 840, 113549, 1, 12, 10, 1, kind), part(0xa0, value)}
+	if keyID != nil {
+		in = append(in, part(0x31, part(0x30, oid(1, 2, 840, 113549, 1, 9, 21), part(0x31, part(0x04, keyID)))))
+	}
+	return part(0x30, in...)
+}
+
+func certificateBag(c *x509.Certificate, keyID []byte) []byte {
+	return safeBag(3, part(0x30, oid(1, 2, 840, 113549, 1, 9, 22, 1), part(0xa0, part(0x04, c.Raw))), keyID)
+}
+
+func keyBag(key crypto.Signer, keyID []byte) []byte {
+	return safeBag(1, must(x509.MarshalPKCS8PrivateKey(key)), keyID)
+}
+
+// handMade is a PKCS #12 file that holds these things. Nothing in it is
+// hidden, and it has no password.
+func handMade(bags ...[]byte) []byte {
+	data := oid(1, 2, 840, 113549, 1, 7, 1)
+	safe := part(0x30, part(0x30, data, part(0xa0, part(0x04, part(0x30, bags...)))))
+	return part(0x30, []byte{2, 1, 3}, part(0x30, data, part(0xa0, part(0x04, safe))))
+}
+
 // thumbprint is how Strongroom shows the SHA-256 of a certificate.
 func thumbprint(c *x509.Certificate) string {
 	sum := sha256.Sum256(c.Raw)
@@ -454,20 +480,20 @@ func TestAnImportableDoesNotPrint(t *testing.T) {
 	}
 }
 
-// An import sends the file as it is with its password, if it is a PKCS #12
-// file, because Azure needs the password to open it. Of a PEM file it sends
-// what Strongroom has read: the key in the form that Key Vault takes, then the
-// certificate that belongs to it, then the others, and nothing else that the
-// file says. Azure is told that such a file is PEM. The certificate is
-// switched on.
+// An import sends what Strongroom has read of the file. Of a PKCS #12 file
+// that is a PKCS #12 file again, with the password, because Azure needs it to
+// open the file: see TestImportSendsWhatWasReadOfAPFX. Of a PEM file it is
+// the key in the form that Key Vault takes, then the certificate that belongs
+// to it, then the others, and nothing else that the file says. Azure is told
+// that such a file is PEM. The certificate is switched on.
 func TestImportCertificate(t *testing.T) {
 	root := issue(t, "root", ecKey(elliptic.P256()), nil)
 	leaf := issue(t, "shop.contoso.com", ecKey(elliptic.P256()), &root)
 	rsaKey := must(rsa.GenerateKey(rand.Reader, 2048))
 	rsaLeaf := issue(t, "shop.contoso.com", rsaKey, &root)
 	on := map[string]any{"enabled": true}
-	asPFX := func(file []byte, password string) map[string]any {
-		body := map[string]any{"value": base64.StdEncoding.EncodeToString(file), "attributes": on}
+	asPFX := func(password string) map[string]any {
+		body := map[string]any{"attributes": on}
 		if password != "" {
 			body["pwd"] = password
 		}
@@ -486,9 +512,9 @@ func TestImportCertificate(t *testing.T) {
 		kind     string
 		want     map[string]any
 	}{
-		"a PFX":                      {withPassword, "hunter2", leaf.cert, "EC P-256", asPFX(withPassword, "hunter2")},
-		"a PFX without a password":   {without, "", rsaLeaf.cert, "RSA 2048", asPFX(without, "")},
-		"a PFX with its chain first": {chainFirst, "hunter2", leaf.cert, "EC P-256", asPFX(chainFirst, "hunter2")},
+		"a PFX":                      {withPassword, "hunter2", leaf.cert, "EC P-256", asPFX("hunter2")},
+		"a PFX without a password":   {without, "", rsaLeaf.cert, "RSA 2048", asPFX("")},
+		"a PFX with its chain first": {chainFirst, "hunter2", leaf.cert, "EC P-256", asPFX("hunter2")},
 		"PEM":                        {[]byte(asPEM(leaf.key, leaf.cert, root.cert)), "", leaf.cert, "EC P-256", isPEM(asPEM(leaf.key, leaf.cert, root.cert))},
 		"PEM in another order, with words, a key as OpenSSL made them, and lines as Windows writes them": {
 			[]byte(strings.ReplaceAll("hunter3\n"+asPEM(nil, root.cert)+"subject=hunter3\n"+string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rsaKey)}))+asPEM(nil, rsaLeaf.cert), "\n", "\r\n")),
@@ -510,7 +536,17 @@ func TestImportCertificate(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		var asks map[string]any
-		if err := json.Unmarshal(*asked, &asks); err != nil || !reflect.DeepEqual(asks, tt.want) {
+		err = json.Unmarshal(*asked, &asks)
+		if !file.PEM {
+			// The file is written anew each time, so it is told by what it holds.
+			sent, _ := asks["value"].(string)
+			raw, _ := base64.StdEncoding.DecodeString(sent)
+			if _, first, _, err := pkcs12.DecodeChain(raw, tt.password); err != nil || !first.Equal(tt.cert) {
+				t.Errorf("%s: sent a file with %v, %v", name, first, err)
+			}
+			delete(asks, "value")
+		}
+		if err != nil || !reflect.DeepEqual(asks, tt.want) {
 			t.Errorf("%s: asked for %s, %v", name, *asked, err)
 		}
 		if c := changes(az); !slices.Equal(c, []string{"POST myvault /certificates/new/import"}) {
@@ -534,6 +570,67 @@ func TestImportCertificate(t *testing.T) {
 		}
 		if _, first, others, err := pkcs12.DecodeChain(exported, password.Reveal()); err != nil || !first.Equal(tt.cert) || len(others) != file.Others {
 			t.Errorf("%s: exported %v with %d others, %v", name, first.Subject, len(others), err)
+		}
+	}
+}
+
+// A PKCS #12 file can hold more than Strongroom reads of it, such as a key
+// with its certificate inside another part, and it can say that its key
+// belongs to another certificate than the one that it fits. What Azure makes
+// of such a file, nobody here knows. So Azure does not get the file. It gets
+// the key and the certificates that Strongroom has read, which are the ones
+// that the question is about, written anew and to be opened with the password
+// that was typed.
+func TestImportSendsWhatWasReadOfAPFX(t *testing.T) {
+	key, another := ecKey(elliptic.P256()), ecKey(elliptic.P256())
+	cert := signed(key, func(c *x509.Certificate) { c.Subject.CommonName = "shown.example" })
+	other := signed(another, func(c *x509.Certificate) { c.Subject.CommonName = "other.example" })
+	for name, tt := range map[string]struct {
+		file     []byte
+		password string
+		others   []*x509.Certificate
+	}{
+		"a file as it is made now":             {must(pkcs12.Modern.Encode(key, cert, []*x509.Certificate{other}, "hunter2")), "hunter2", []*x509.Certificate{other}},
+		"one as Windows made them":             {must(pkcs12.LegacyDES.Encode(key, cert, nil, "hunter2")), "hunter2", nil},
+		"one with its chain first":             {must(pkcs12.LegacyRC2.Encode(key, other, []*x509.Certificate{cert}, "hunter2")), "hunter2", []*x509.Certificate{other}},
+		"one without a password":               {must(pkcs12.Modern.Encode(key, cert, nil, "")), "", nil},
+		"one that hides nothing":               {must(pkcs12.Passwordless.Encode(key, cert, []*x509.Certificate{other}, "")), "", []*x509.Certificate{other}},
+		"one with a key inside another part":   {handMade(safeBag(6, part(0x30, keyBag(another, []byte{2}), certificateBag(other, []byte{2})), nil), keyBag(key, []byte{1}), certificateBag(cert, []byte{1})), "", nil},
+		"one whose key names another's number": {handMade(keyBag(key, []byte{2}), certificateBag(other, []byte{2}), certificateBag(cert, []byte{1})), "", []*x509.Certificate{other}},
+	} {
+		file, err := OpenCertificate(t.Context(), tt.file, tt.password)
+		if err != nil || file.Thumbprint != thumbprint(cert) || file.Others != len(tt.others) {
+			t.Errorf("%s: read %+v, %v", name, file, err)
+			continue
+		}
+		az := fakeazure.New(vault("myvault"))
+		asked := asking(az)
+		client, _ := connect(az)
+		if _, err := client.ImportCertificate(t.Context(), "myvault", "new", file); err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		var body struct {
+			Value    string `json:"value"`
+			Password string `json:"pwd"`
+		}
+		if err := json.Unmarshal(*asked, &body); err != nil || body.Password != tt.password {
+			t.Errorf("%s: sent a file with another password, %v", name, err)
+		}
+		sent, err := base64.StdEncoding.DecodeString(body.Value)
+		if err != nil || bytes.Equal(sent, tt.file) {
+			t.Errorf("%s: sent the file as it was, %v", name, err)
+			continue
+		}
+		// It opens with the password, and has the key and the certificate that
+		// the question was about, with the others that were counted.
+		got, first, others, err := pkcs12.DecodeChain(sent, tt.password)
+		if err != nil || !belongs(got, cert) || thumbprint(first) != file.Thumbprint || !slices.EqualFunc(others, tt.others, (*x509.Certificate).Equal) {
+			t.Errorf("%s: sent %v with %d others, %v", name, first, len(others), err)
+		}
+		// And it has nothing else: it is as long as a file with those alone.
+		if alone := must(pkcs12.Modern.Encode(key, cert, tt.others, tt.password)); len(sent) != len(alone) {
+			t.Errorf("%s: sent %d bytes, and a file with what was read has %d", name, len(sent), len(alone))
 		}
 	}
 }

@@ -63,7 +63,7 @@ type Importable struct {
 	Others     int    // how many other certificates come along
 
 	cer      []byte // the certificate
-	content  Value  // what Azure gets: the file in base64, or PEM
+	content  Value  // what Azure gets: what was read, as a PKCS #12 file in base64 or as PEM
 	password Value  // of a PKCS #12 file
 }
 
@@ -197,9 +197,19 @@ func read(file []byte, password string) (Importable, error) {
 		PEM: isPEM, Subject: subject, Names: namesOf(leaf), Unread: unread, NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter,
 		Thumbprint: strings.ToUpper(hex.EncodeToString(sum[:])), Others: len(certs) - 1, cer: leaf.Raw,
 	}
+	others := slices.Concat(certs[:fits], certs[fits+1:])
 	if !isPEM {
-		// Azure needs the password to open the file.
-		got.content, got.password = newValue(base64.StdEncoding.EncodeToString(file)), newValue(password)
+		// A PKCS #12 file can hold more than what was read here, and can say
+		// that its key belongs to another certificate than the one that it
+		// fits. So Azure gets what was read, written anew, and not the file. It
+		// needs the password to open that. The form is the one that OpenSSL
+		// writes today, and is named here so that a newer library does not
+		// choose another one.
+		again, err := pkcs12.Modern2023.Encode(key, leaf, others, password)
+		if err != nil {
+			return Importable{}, &finding{Other, "the private key in the file cannot be read"}
+		}
+		got.content, got.password = newValue(base64.StdEncoding.EncodeToString(again)), newValue(password)
 		return got, nil
 	}
 	// Key Vault wants the key in PKCS #8, and nothing in the file but the key
@@ -211,10 +221,8 @@ func read(file []byte, password string) (Importable, error) {
 	}
 	text := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
 	text = append(text, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw})...)
-	for i, c := range certs {
-		if i != fits {
-			text = append(text, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
-		}
+	for _, c := range others {
+		text = append(text, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
 	}
 	got.content = newValue(string(text))
 	return got, nil
