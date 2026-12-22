@@ -196,7 +196,9 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
 
   const nothing = (shut || !!refused) && !kind; // also nothing to search in
   useEffect(() => {
-    if (active) (nothing ? reload : search).current?.focus();
+    // A vault can open long after it was asked for, behind a dialog that is no vault's: the settings, the tenants
+    // or the look inside all vaults. It is in view then, and the keyboard stays with whoever uses that dialog.
+    if (active && !document.querySelector("dialog[open]")) (nothing ? reload : search).current?.focus();
   }, [active, visits]);
   // What was selected is not what the user is looking for now.
   const type = (text: string) => {

@@ -1271,6 +1271,44 @@ test.each([
   expect(within(screen.getByRole("dialog", { name: title })).getByText("build-agents is open in its tab.")).toBeTruthy();
 });
 
+// The settings, the tenants and the look inside all vaults are no vault's, so nothing of theirs goes away with a
+// vault. One that opens late is in view behind them, and that is where the user finds it afterwards. It only
+// has to leave the keyboard where the user is.
+test.each([
+  ["the settings", "Settings", "Settings", "combobox", "Clear a copied secret after"],
+  ["the choice of tenants", "Contoso (contoso.com)", "Change the tenant", "button", "Cancel"],
+  ["the look inside all vaults", "Look inside all vaults", "Look inside all vaults", "searchbox", "Find in all vaults"],
+])("a vault that opens late leaves %s open, and the keyboard there", async (_, button, title, role, name) => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["build-agents"] });
+  let allow!: (yes: boolean) => void;
+  go.AllowVault.mockImplementationOnce(() => new Promise((resolve) => (allow = resolve)));
+  const user = await open("payments-prod");
+  await user.click(screen.getByRole("button", { name: "build-agents" }));
+  await user.click(screen.getByRole("button", { name: button }));
+  const dialog = await screen.findByRole<HTMLDialogElement>("dialog", { name: title });
+  const used = within(dialog).getByRole(role, { name });
+  used.focus();
+  if (role === "searchbox") await user.keyboard("tok");
+  await act(async () => allow(true));
+  expect(screen.getByRole("dialog", { name: title })).toBe(dialog);
+  expect(dialog.open).toBe(true);
+  expect(document.activeElement).toBe(used);
+  if (role === "searchbox") {
+    await user.keyboard("en");
+    expect(used).toHaveProperty("value", "token");
+  }
+  // The dialog covers the window, so nothing was in view that the vault could take the place of.
+  expect(screen.getByRole("tab", { name: "build-agents" }).getAttribute("aria-selected")).toBe("true");
+  expect(await screen.findByRole("searchbox", { name: "Find in build-agents" })).toBeTruthy();
+});
+
+// Without a dialog it is what the user has asked for and waits for, and gets the keyboard as ever.
+test("a vault that opens late gets the keyboard when no dialog is open", async () => {
+  const { arrive } = await slow();
+  await arrive();
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Find in payments-prod" })));
+});
+
 // A dialog covers the rest of the window, and a screen reader hears nothing
 // from what is covered. So the dialog says it, and the tab shows it.
 test("a vault that opens late says so in the open dialog, and its tab is marked until somebody looks", async () => {
