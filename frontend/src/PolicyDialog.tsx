@@ -32,7 +32,7 @@ const says = (p: Problem) =>
       title: "It is not clear whether that worked",
       text: `${p.intercepted ? "Something on your network answered instead of Azure. " : ""}Your access policy may have changed. Strongroom does not send the change again by itself.`,
     },
-    [Reason.NotAllowed]: { title: "You may not change this vault's access policies", text: "That takes a role such as Key Vault Contributor on the vault. Someone who manages it can add you to its access policies." },
+    [Reason.NotAllowed]: { title: "You may not change this vault's access policies", text: "That takes a role such as Key Vault Contributor on the vault. Someone who manages it can add what you need to its access policies." },
     // Only Go knows which of the two a vault goes by, and it has looked.
     [Reason.NoRole]: { title: "This vault uses Azure roles", text: 'An access policy would have no effect on it. Cancel, then refresh the vault: where it keeps you out for lack of a role, "Give yourself access" asks for one.' },
     [Reason.NotFound]: { title: "Azure does not know this vault any more", text: "Somebody may have deleted or moved it." },

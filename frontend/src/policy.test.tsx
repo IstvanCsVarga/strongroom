@@ -708,8 +708,8 @@ test("a key that is still down when a change gets no clear answer does not send 
 
 // Azure's management answers a change of a policy, not the vault, so nothing is said that only a vault could say.
 test.each([
-  // Azure's no to the change.
-  [trouble(Reason.NotAllowed, { message: "The client 'ada@contoso.com' does not have authorization to perform action 'Microsoft.KeyVault/vaults/accessPolicies/write'" }), /^You may not change this vault's access policiesThat takes a role such as Key Vault Contributor on the vault\. Someone who manages it can add you to its access policies\.DetailsThe client 'ada@contoso\.com' does not have authorization/],
+  // Azure's no to the change. Who gets it may be in the vault's access policies already, and lack a permission there.
+  [trouble(Reason.NotAllowed, { message: "The client 'ada@contoso.com' does not have authorization to perform action 'Microsoft.KeyVault/vaults/accessPolicies/write'" }), /^You may not change this vault's access policiesThat takes a role such as Key Vault Contributor on the vault\. Someone who manages it can add what you need to its access policies\.DetailsThe client 'ada@contoso\.com' does not have authorization/],
   // What Go finds before it asks anybody.
   [trouble(Reason.NoRole, { message: 'payments-prod uses Azure roles, so an access policy would have no effect on it. "Give yourself access" asks for a role instead' }), /^This vault uses Azure rolesAn access policy would have no effect on it\. Cancel, then refresh the vault: where it keeps you out for lack of a role, "Give yourself access" asks for one\.Detailspayments-prod uses Azure roles/],
   [trouble(Reason.WrongTenant, { message: "payments-prod belongs to another tenant than the one that you are signed in to. Azure knows you by another ID in each tenant, so an access policy from here would be for nobody" }), /^This vault belongs to another tenantChange to that tenant at the bottom left, then open the vault again\.Detailspayments-prod belongs to another tenant/],
