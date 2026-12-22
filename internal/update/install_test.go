@@ -1,6 +1,7 @@
 package update
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -159,6 +160,19 @@ func TestWhatIsWorthAnotherTry(t *testing.T) {
 		if err == nil || errors.As(err, &unfit) == test.again {
 			t.Errorf("%s: %T %v", name, err, err)
 		}
+	}
+}
+
+// The standard logger writes nothing in Strongroom: see internal/egress. What
+// went wrong with a new version is said through a logger that still writes.
+func TestAnInstallThatFailsIsSaidOnTheTerminal(t *testing.T) {
+	var said bytes.Buffer
+	terminal.SetOutput(&said)
+	defer terminal.SetOutput(os.Stderr)
+	// Nothing is ready where it says, so no system can put it in place.
+	u := &Updater{ready: "2.1.0", work: t.TempDir(), place: filepath.Join(t.TempDir(), "Strongroom")}
+	if tried := u.Finish(); tried != "2.1.0" || !strings.HasPrefix(said.String(), "could not change to 2.1.0: ") {
+		t.Errorf("tried %q and said %q", tried, said.String())
 	}
 }
 

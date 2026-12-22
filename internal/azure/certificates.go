@@ -57,11 +57,14 @@ func CheckCertificate(spec CertificateSpec) error {
 	}
 	for _, name := range spec.Names {
 		if len(name) > 253 || !hostName.MatchString(name) {
-			return fmt.Errorf("%q is not a host name, such as www.example.com or *.example.com", name)
+			return fmt.Errorf("%s is not a host name, such as www.example.com or *.example.com", quoted(name, 253))
 		}
 		// An address is written as a host name is, and some programs read
-		// every name that ends in a number as one. No host name ends so.
-		if last := name[strings.LastIndexByte(name, '.')+1:]; strings.Trim(last, "0123456789") == "" {
+		// every name that ends in a number as one, also in a number as
+		// programmers write it: 0x and the digits of sixteen. No host name
+		// ends so.
+		last := strings.ToLower(name[strings.LastIndexByte(name, '.')+1:])
+		if strings.Trim(last, "0123456789") == "" || strings.HasPrefix(last, "0x") && strings.Trim(last[2:], "0123456789abcdef") == "" {
 			return fmt.Errorf("%q ends in a number, as an address does. Strongroom makes a certificate for host names, such as www.example.com", name)
 		}
 		// A star in front of one part is for all that ends so, such as every
