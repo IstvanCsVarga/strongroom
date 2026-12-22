@@ -180,6 +180,10 @@ const company: Service = {
     contents[vault] = contents[vault].map((i) => (i.kind === Kind.Key && i.name === name ? made : i));
     return { ...made, version: "3".repeat(32) };
   },
+  // Whoever asks for one of these all the same says no.
+  CreateCertificate: async () => null,
+  ChooseCertificateFile: async () => null,
+  ImportCertificate: async () => null,
   ImportSecrets: async (vault) => {
     const created = ["smtp-login", "smtp-password"];
     contents[vault] = [...contents[vault], ...created.map((name) => item(Kind.Secret, name))];

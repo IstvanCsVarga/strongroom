@@ -44,6 +44,12 @@ const (
 	// vault, or not in this session. Reading the vault's roles again helps.
 	UnknownRole Reason = "unknown-role"
 	Other       Reason = "other"
+	// WrongPassword is for a file with a certificate that its password does
+	// not open, or that needs one.
+	WrongPassword Reason = "wrong-password"
+	// NoFile is for an import without a file: none was chosen for the vault,
+	// or Strongroom does not keep it any more.
+	NoFile Reason = "no-file"
 )
 
 type Problem struct {
@@ -64,6 +70,12 @@ type finding struct {
 
 func (f *finding) Error() string { return f.message }
 
+// retold is an answer of Azure as Strongroom has sorted it, with Strongroom's
+// words in place of Azure's. See unsaid.
+type retold struct{ as Problem }
+
+func (r *retold) Error() string { return r.as.Message }
+
 // errNotAzure comes with an Unsure finding if something on the network has
 // answered a change in Azure's place.
 var errNotAzure = errors.New("it was not Azure that answered")
@@ -78,6 +90,11 @@ func Explain(err error) *Problem {
 	var found *finding
 	if errors.As(err, &found) {
 		return &Problem{Reason: found.reason, Message: found.message, Intercepted: errors.Is(err, errNotAzure)}
+	}
+	var again *retold
+	if errors.As(err, &again) {
+		p := again.as
+		return &p
 	}
 	var refused *azcore.ResponseError
 	if errors.As(err, &refused) {

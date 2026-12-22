@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"os"
 	"strings"
 	"unicode/utf8"
 
@@ -55,8 +53,7 @@ func (s *Service) ImportSecrets(ctx context.Context, vault string) (*Imported, e
 		return nil, s.fail(c, err)
 	}
 	defer c.end()
-	var path string
-	err = s.alone(func() error { path, err = s.o.OpenPath("Import secrets into "+vault, ".csv"); return err })
+	path, err := s.openPath("Import secrets into "+vault, ".csv")
 	if now, _ := s.current(); err != nil || path == "" || ctx.Err() != nil || now != c {
 		return nil, s.fail(c, err)
 	}
@@ -166,17 +163,9 @@ func some(names []string) string {
 // readSecrets reads a CSV file. Its errors say where something is wrong, and
 // never what is there: any part of the file can be a secret by mistake.
 func readSecrets(path string) ([]entry, error) {
-	f, err := os.Open(path)
-	var b []byte
-	if err == nil {
-		defer f.Close()
-		b, err = io.ReadAll(io.LimitReader(f, importSize+1))
-	}
-	if inPath := (*fs.PathError)(nil); errors.As(err, &inPath) {
-		err = inPath.Err
-	}
+	b, err := readChosen(path, importSize, "secrets")
 	if err != nil {
-		return nil, fmt.Errorf("the file cannot be read: %w", err)
+		return nil, err
 	}
 	return parseSecrets(b)
 }

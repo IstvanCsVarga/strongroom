@@ -1107,7 +1107,9 @@ func TestWritesAreRefused(t *testing.T) {
 	err12 := keyChanges["DeleteCertificate"].do(t.Context(), client)
 	err13 := keyChanges["CreateKey"].do(t.Context(), client)
 	err14 := keyChanges["NewKeyVersion"].do(t.Context(), client)
-	for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8, err9, err10, err11, err12, err13, err14} {
+	err15 := keyChanges["CreateCertificate"].do(t.Context(), client)
+	err16 := keyChanges["ImportCertificate"].do(t.Context(), client)
+	for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8, err9, err10, err11, err12, err13, err14, err15, err16} {
 		if p := Explain(err); p == nil || p.Reason != NoRole {
 			t.Errorf("%d: got %+v", i, p)
 		}
@@ -1164,7 +1166,9 @@ func TestWritesCheckNames(t *testing.T) {
 		_, err19 := client.CreateKey(t.Context(), tt[0], KeySpec{Name: tt[1], Kind: "RSA", Size: 2048})
 		_, err20 := client.Renewable(t.Context(), tt[0], tt[1])
 		_, err21 := client.NewKeyVersion(t.Context(), tt[0], tt[1], Renewable{Like: KeySpec{Name: tt[1], Kind: "RSA", Size: 2048}})
-		if err2 == nil || err3 == nil || err4 == nil || err5 == nil || err6 == nil || err7 == nil || err8 == nil || err9 == nil || err10 == nil || err11 == nil || err12 == nil || err13 == nil || err14 == nil || err15 == nil || err16 == nil || err17 == nil || err18 == nil || err19 == nil || err20 == nil || err21 == nil {
+		_, err22 := client.CreateCertificate(t.Context(), tt[0], wanted(func(s *CertificateSpec) { s.Name = tt[1] }))
+		_, err23 := client.ImportCertificate(t.Context(), tt[0], tt[1], chosen)
+		if err2 == nil || err3 == nil || err4 == nil || err5 == nil || err6 == nil || err7 == nil || err8 == nil || err9 == nil || err10 == nil || err11 == nil || err12 == nil || err13 == nil || err14 == nil || err15 == nil || err16 == nil || err17 == nil || err18 == nil || err19 == nil || err20 == nil || err21 == nil || err22 == nil || err23 == nil {
 			t.Errorf("wrote %v", tt)
 		}
 	}
@@ -1322,6 +1326,12 @@ func TestAChangeThatWasNotSent(t *testing.T) {
 		}, false, "/certificates/cert/"},
 		"CreateKey":     {func(c *Client, _ Vault) error { return keyChanges["CreateKey"].do(t.Context(), c) }, false, "/keys/new/versions"},
 		"NewKeyVersion": {func(c *Client, _ Vault) error { return keyChanges["NewKeyVersion"].do(t.Context(), c) }, false, "/keys/k/"},
+		"CreateCertificate": {func(c *Client, _ Vault) error {
+			return keyChanges["CreateCertificate"].do(t.Context(), c)
+		}, false, "/certificates/new/versions"},
+		"ImportCertificate": {func(c *Client, _ Vault) error {
+			return keyChanges["ImportCertificate"].do(t.Context(), c)
+		}, false, "/certificates/new/versions"},
 	} {
 		for how, tt := range map[string]struct {
 			token  error                          // what asking for the change's token ends in
@@ -1423,6 +1433,12 @@ func TestAChangeThatWasGivenUpBeforeItWasSent(t *testing.T) {
 		}, false, "/certificates/cert/"},
 		"CreateKey":     {func(ctx context.Context, c *Client, _ Vault) error { return keyChanges["CreateKey"].do(ctx, c) }, false, "/keys/new/versions"},
 		"NewKeyVersion": {func(ctx context.Context, c *Client, _ Vault) error { return keyChanges["NewKeyVersion"].do(ctx, c) }, false, "/keys/k/"},
+		"CreateCertificate": {func(ctx context.Context, c *Client, _ Vault) error {
+			return keyChanges["CreateCertificate"].do(ctx, c)
+		}, false, "/certificates/new/versions"},
+		"ImportCertificate": {func(ctx context.Context, c *Client, _ Vault) error {
+			return keyChanges["ImportCertificate"].do(ctx, c)
+		}, false, "/certificates/new/versions"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := vault("myvault")
@@ -1509,7 +1525,13 @@ func TestAChangeThatAzureWantsANewSignInFor(t *testing.T) {
 		}, false},
 		"CreateKey":     {func(c *Client, _ Vault) error { return keyChanges["CreateKey"].do(t.Context(), c) }, false},
 		"NewKeyVersion": {func(c *Client, _ Vault) error { return keyChanges["NewKeyVersion"].do(t.Context(), c) }, false},
-		"AllowMore":     {func(c *Client, _ Vault) error { return allowMore(t.Context(), c, oldVault, Want{Secret, Read}) }, false},
+		"CreateCertificate": {func(c *Client, _ Vault) error {
+			return keyChanges["CreateCertificate"].do(t.Context(), c)
+		}, false},
+		"ImportCertificate": {func(c *Client, _ Vault) error {
+			return keyChanges["ImportCertificate"].do(t.Context(), c)
+		}, false},
+		"AllowMore": {func(c *Client, _ Vault) error { return allowMore(t.Context(), c, oldVault, Want{Secret, Read}) }, false},
 	} {
 		for how, tt := range map[string]struct {
 			tries []func(http.ResponseWriter) // what each try gets, and every later one what the last one got
@@ -1691,6 +1713,12 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 		"GrantReading":  {func(c *Client, v Vault) error { return c.GrantReading(t.Context(), v, user) }, true, true},
 		"AllowAddress":  {func(c *Client, v Vault) error { return c.AllowAddress(t.Context(), v, fakeazure.Address) }, true, false},
 		"Activate":      {func(c *Client, v Vault) error { return activate(t.Context(), c, v) }, false, false},
+		"CreateCertificate": {func(c *Client, _ Vault) error {
+			return keyChanges["CreateCertificate"].do(t.Context(), c)
+		}, true, false},
+		"ImportCertificate": {func(c *Client, _ Vault) error {
+			return keyChanges["ImportCertificate"].do(t.Context(), c)
+		}, true, false},
 		"AllowMore": {func(c *Client, _ Vault) error {
 			return allowMore(t.Context(), c, oldVault, Want{Secret, Read})
 		}, true, false},
@@ -1817,6 +1845,8 @@ func TestAChangeWhoseAnswerNeverEnds(t *testing.T) {
 		"NewKeyVersion":     {keyChanges["NewKeyVersion"].do, 2},
 		"DeleteKey":         {keyChanges["DeleteKey"].do, 2},
 		"DeleteCertificate": {keyChanges["DeleteCertificate"].do, 1}, // its secret goes with it
+		"CreateCertificate": {keyChanges["CreateCertificate"].do, 2}, // Azure makes it, and its secret, later
+		"ImportCertificate": {keyChanges["ImportCertificate"].do, 3}, // it gets a secret
 	} {
 		change := tt.change
 		t.Run(name, func(t *testing.T) {
@@ -1932,6 +1962,12 @@ func TestAReadForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 		}, true},
 		"DeleteCertificate, the certificate": {keyChanges["DeleteCertificate"].do, func(r *http.Request) bool {
 			return r.URL.Path == "/certificates/cert/"
+		}, true},
+		"CreateCertificate, the name": {keyChanges["CreateCertificate"].do, func(r *http.Request) bool {
+			return r.URL.Path == "/certificates/new/versions"
+		}, true},
+		"ImportCertificate, the name": {keyChanges["ImportCertificate"].do, func(r *http.Request) bool {
+			return r.URL.Path == "/certificates/new/versions"
 		}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -2098,5 +2134,109 @@ func TestAListForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// Azure gets the value of a secret, and its no can repeat what it was sent,
+// as a fault of its own can. No error of a new secret, a new version or a
+// version that is made the current one says the value: neither what the
+// window gets of it, nor what somebody could print of it. Such an answer is
+// told in Strongroom's words, as the no or the unclear answer that it was.
+func TestNoErrorRepeatsTheValueThatWasSent(t *testing.T) {
+	const first = "11111111111111111111111111111111"
+	for how, send := range map[string]func(*Client, string) error{
+		"a new secret": func(c *Client, value string) error {
+			_, err := c.CreateSecret(t.Context(), "myvault", "new", value, Properties{Enabled: true})
+			return err
+		},
+		"a new version": func(c *Client, value string) error {
+			_, err := c.AddVersion(t.Context(), "myvault", "a", value, Properties{Enabled: true}, Properties{Enabled: true})
+			return err
+		},
+		"an older version once more": func(c *Client, _ string) error {
+			seen, err := c.Older(t.Context(), "myvault", "a", first)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.MakeCurrent(t.Context(), "myvault", "a", seen)
+			return err
+		},
+	} {
+		for name, answer := range map[string]struct {
+			status int
+			body   string
+			value  string
+			want   Reason
+		}{
+			"Azure's no":                    {http.StatusBadRequest, `{"error":{"code":"BadParameter","message":"Property value has the invalid value hunter2"}}`, "hunter2", Other},
+			"Azure's no with more to it":    {http.StatusBadRequest, `{"error":{"code":"BadParameter","message":"The secret cannot be saved.","details":[{"message":"value was hunter2"}]}}`, "hunter2", Other},
+			"Azure's no with it somewhere":  {http.StatusBadRequest, `{"error":{"code":"BadParameter","message":"The secret cannot be saved.","innererror":{"code":"hunter2"}}}`, "hunter2", Other},
+			"Azure's no in the way of JSON": {http.StatusBadRequest, `{"error":{"code":"BadParameter","message":"Property value has the invalid value hunter\u00222"}}`, `hunter"2`, Other},
+			"Azure's no without the right":  {http.StatusForbidden, `{"error":{"code":"Forbidden","message":"hunter2 may not be saved","innererror":{"code":"ForbiddenByRbac"}}}`, "hunter2", NoRole},
+			"a fault in Azure's words":      {http.StatusInternalServerError, `{"error":{"code":"InternalServerError","message":"hunter2 could not be saved"}}`, "hunter2", Unsure},
+			"a busy Azure in its words":     {http.StatusTooManyRequests, `{"error":{"code":"Throttled","message":"Too many requests with hunter2"}}`, "hunter2", Throttled},
+		} {
+			v := vault("myvault")
+			v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: first, Value: answer.value, Created: t0, Updated: t0}, &fakeazure.Version{Value: "now", Created: t0.Add(time.Hour), Updated: t0.Add(time.Hour)})}
+			az := fakeazure.New(v)
+			az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if !writes(r) {
+					return false
+				}
+				w.WriteHeader(answer.status)
+				_, _ = w.Write([]byte(answer.body))
+				return true
+			}
+			client, _ := connect(az)
+			client.options.Retry.MaxRetries = -1
+			err := send(client, answer.value)
+			p := Explain(err)
+			if p == nil || p.Reason != answer.want || strings.Contains(err.Error(), "hunter") || strings.Contains(p.Message, "hunter") {
+				t.Errorf("%s, %s: got %v", how, name, err)
+				continue
+			}
+			if told, _ := json.Marshal(p); strings.Contains(string(told), "hunter") {
+				t.Errorf("%s, %s: the window gets %s", how, name, told)
+			}
+			if strings.HasPrefix(name, "Azure's no") && !strings.Contains(err.Error(), "Azure refused the secret. Its words are not shown here, because they repeat the value of the secret") {
+				t.Errorf("%s, %s: got %v", how, name, err)
+			}
+			if answer.want == Unsure && !strings.Contains(p.Message, "the change was sent, and the answer to it is not shown here, because it repeats the value of the secret") {
+				t.Errorf("%s, %s: got %v", how, name, err)
+			}
+			if len(changes(az)) != 1 {
+				t.Errorf("%s, %s: sent %v", how, name, changes(az))
+			}
+		}
+	}
+	// A value can be as short as a digit, which every answer has somewhere.
+	// Its words are not shown then either, and what Strongroom knows of the
+	// answer stays: why Azure said no, and the address that its firewall saw.
+	az := fakeazure.New(vault("myvault"))
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if writes(r) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":"Forbidden","message":"Client address is not authorized and caller is not a trusted service.\r\nClient address: 203.0.113.7","innererror":{"code":"ForbiddenByFirewall"}}}`))
+		}
+		return writes(r)
+	}
+	client, _ := connect(az)
+	_, err := client.CreateSecret(t.Context(), "myvault", "new", "1", Properties{Enabled: true})
+	if p := Explain(err); p == nil || p.Reason != Firewall || p.Address != "203.0.113.7" || !p.Public || p.Message != "Azure refused the secret. Its words are not shown here, because they repeat the value of the secret" || err.Error() != p.Message {
+		t.Errorf("got %+v, %v", p, err)
+	}
+	// An answer that does not say the value is told as it was.
+	az = fakeazure.New(vault("myvault"))
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if writes(r) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"code":"BadParameter","message":"The secret cannot be saved."}}`))
+		}
+		return writes(r)
+	}
+	client, _ = connect(az)
+	_, err = client.CreateSecret(t.Context(), "myvault", "new", "hunter2", Properties{Enabled: true})
+	if p := Explain(err); p == nil || p.Reason != Other || !strings.Contains(p.Message, "The secret cannot be saved.") {
+		t.Errorf("got %v", err)
 	}
 }

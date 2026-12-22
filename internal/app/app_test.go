@@ -174,6 +174,13 @@ type fixture struct {
 	noTerminal error             // why none can, if so
 }
 
+// The tests choose one file after the other, faster than anybody does. So
+// they run without the time that Strongroom leaves between two dialogs for a
+// file. The test of that time puts it back as it is shipped.
+var shipped = between
+
+func init() { between = 0 }
+
 // start makes an app that has saved these settings before.
 func start(t *testing.T, saved string) *fixture {
 	t.Helper()
@@ -217,7 +224,7 @@ func start(t *testing.T, saved string) *fixture {
 			f.questions = append(f.questions, q)
 			return f.answer == nil || f.answer(q)
 		},
-		OpenPath: func(string, string) (string, error) { return f.pick, nil },
+		OpenPath: func(string, ...string) (string, error) { return f.pick, nil },
 		SavePath: func(_, name string) (string, error) {
 			f.saves = append(f.saves, name)
 			if f.choose != nil {
