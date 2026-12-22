@@ -151,6 +151,26 @@ func TestEligibleInPages(t *testing.T) {
 	}
 }
 
+// Somebody with very many roles does not make Strongroom ask Azure about each
+// of them: it looks at the first twenty that Azure names.
+func TestEligibleWithManyRoles(t *testing.T) {
+	var may []*fakeazure.Eligible
+	for range 25 {
+		may = append(may, eligible(uuid.NewV4().String(), inGroup))
+	}
+	client, az, known := listed(t, refused(may...))
+	for i, e := range may {
+		az.Roles[e.Role] = &fakeazure.Role{Name: "Reader " + string(rune('A'+i)), DataActions: []string{"Microsoft.KeyVault/vaults/secrets/getSecret/action"}}
+	}
+	found, why, err := client.Eligible(t.Context(), known)
+	if err != nil || why != nil || len(found) != 20 {
+		t.Fatalf("got %q, %v, %v", roles(found), why, err)
+	}
+	if asked := asksAbout(az); len(asked) != 2+20 {
+		t.Errorf("asked %q", asked)
+	}
+}
+
 // A link to the rest of a list is Azure's, but something on the way could have
 // written it. Strongroom's token for Azure goes nowhere else, and neither does
 // it ask for anything but the rest of what it asked for.
@@ -712,6 +732,57 @@ func TestAnActivationThatWasNotSent(t *testing.T) {
 	}
 	if len(az.wrote) != 1 || e.For != 0 { // the one that somebody else took
 		t.Errorf("sent %v, and the role is on for %v", az.wrote, e.For)
+	}
+}
+
+// Azure can refuse a request with a 401 that names what its token has to say,
+// and the SDK asks the session for such a token then. If the session has one,
+// what goes out again is the request that Azure has refused, by the same name,
+// so it cannot become a second one. If the session needs the user for it,
+// nothing more is sent, and no answer is made up.
+func TestAnActivationThatAzureWantsAnotherTokenFor(t *testing.T) {
+	for name, has := range map[string]bool{"which the session has": true, "which needs the user": false} {
+		t.Run(name, func(t *testing.T) {
+			e := eligible(fakeazure.SecretsUser, inGroup)
+			az := fakeazure.New(refused(e))
+			client, cred := connect(az)
+			vaults, err := client.Vaults(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			role := find(t, client, vaults[0], InGroup)
+			var names []string
+			az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method != http.MethodPut {
+					return false
+				}
+				if names = append(names, r.URL.Path); len(names) > 1 {
+					return false
+				}
+				if !has {
+					cred.mu.Lock()
+					cred.err = &auth.SignInRequiredError{Err: errors.New("Azure asks for more proof that it is you")}
+					cred.mu.Unlock()
+				}
+				w.Header().Set("WWW-Authenticate", `Bearer realm="", authorization_uri="https://login.microsoftonline.com/common/oauth2/authorize", error="insufficient_claims", claims="eyJhY2Nlc3NfdG9rZW4iOnsiYWNycyI6eyJlc3NlbnRpYWwiOnRydWUsInZhbHVlIjoiYzEifX19"`)
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"code":"InvalidAuthenticationToken","message":"The token does not say enough."}}`))
+				return true
+			}
+			got, err := client.Activate(t.Context(), role, user, time.Hour, "x")
+			if cred.asked[len(cred.asked)-1].Claims == "" {
+				t.Fatal("the session was not asked for another token")
+			}
+			if has {
+				if err != nil || got.Outcome != Active || len(names) != 2 || names[0] != names[1] || e.For != time.Hour {
+					t.Errorf("got %+v, %v after sending %v, and the role is on for %v", got, err, names, e.For)
+				}
+				return
+			}
+			if err == nil || got != (Activation{}) || len(names) != 1 || e.For != 0 {
+				t.Errorf("got %+v, %v after sending %v, and the role is on for %v", got, err, names, e.For)
+			}
+		})
 	}
 }
 
