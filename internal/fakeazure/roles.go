@@ -91,6 +91,15 @@ func asked(version string, do http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// unlicensed answers as Azure does in a tenant without a licence for roles that
+// are given for a time, and tells whether it has.
+func (a *Azure) unlicensed(w http.ResponseWriter) bool {
+	if a.NoLicence {
+		fail(w, http.StatusBadRequest, "AadPremiumLicenseRequired", "The tenant needs to have Microsoft Entra ID P2 or Microsoft Entra ID Governance license.", "")
+	}
+	return a.NoLicence
+}
+
 // scopeOf is what a request to Microsoft.Authorization is about.
 func scopeOf(r *http.Request) string {
 	scope, _, _ := strings.Cut(r.URL.Path, "/providers/Microsoft.Authorization/")
@@ -213,6 +222,9 @@ func (a *Azure) assigned(w http.ResponseWriter, r *http.Request, v *Vault) {
 // pageOfRoles answers with what is for the user, and with a link to the rest if
 // RolePage is set.
 func (a *Azure) pageOfRoles(w http.ResponseWriter, r *http.Request, items []map[string]any) {
+	if a.unlicensed(w) {
+		return
+	}
 	if r.URL.Query().Get("$filter") != "asTarget()" {
 		fail(w, http.StatusBadRequest, "BadRequest", "The fake only lists what is for its user.", "")
 		return
@@ -238,6 +250,9 @@ var (
 // activate switches a role on for the user, if they are eligible for it at the
 // scope that the request is for, and if the role's rules allow it.
 func (a *Azure) activate(w http.ResponseWriter, r *http.Request) {
+	if a.unlicensed(w) {
+		return
+	}
 	var body struct {
 		Properties struct {
 			Principal     string `json:"principalId"`

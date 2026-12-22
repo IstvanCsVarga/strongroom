@@ -237,13 +237,17 @@ func (c *Client) schedules(ctx context.Context, v Vault, list string) ([]schedul
 	return nil, errors.New("Azure's list of your roles has no end")
 }
 
+// What Azure calls its no in a tenant that has no licence for such roles. It
+// comes as a 400, like a question that Azure does not understand.
+const noLicence = "AadPremiumLicenseRequired"
+
 // nothing is for the error of something that Eligible reads. Azure's own no
 // says that there is nothing to switch on: the tenant may have no licence for
 // such roles, or the user may not read them. It is told as the reason for
 // that, and not as an error: the user has not asked for any of this.
 func nothing(err error) (roles []Eligible, why, failed error) {
 	var refused *azcore.ResponseError
-	if errors.As(err, &refused) && errorCode(err) != "" && (refused.StatusCode == http.StatusForbidden || refused.StatusCode == http.StatusNotFound) {
+	if code := errorCode(err); errors.As(err, &refused) && code != "" && (refused.StatusCode == http.StatusForbidden || refused.StatusCode == http.StatusNotFound || code == noLicence) {
 		return nil, err, nil
 	}
 	return nil, nil, err

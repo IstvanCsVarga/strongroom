@@ -74,6 +74,9 @@ type Azure struct {
 	// RolePage is how many roles an answer holds that lists what the user has or
 	// may switch on. All of them if it is zero.
 	RolePage int
+	// NoLicence means that the tenant has no licence for roles that are given
+	// for a time, so that Azure answers no question about them.
+	NoLicence bool
 }
 
 type Vault struct {

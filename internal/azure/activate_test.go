@@ -221,19 +221,22 @@ func TestEligibleWhereAzureSaysNo(t *testing.T) {
 		fails  Reason // or of the error
 		left   int    // how many roles are found all the same
 	}{
-		"no licence":                    {eligibility, http.StatusForbidden, `{"error":{"code":"AadPremiumLicenseRequired","message":"no licence"}}`, Other, "", 0},
+		"no licence":                    {eligibility, http.StatusBadRequest, `{"error":{"code":"AadPremiumLicenseRequired","message":"The tenant needs to have Microsoft Entra ID P2 or Microsoft Entra ID Governance license."}}`, Other, "", 0},
 		"may not ask":                   {eligibility, http.StatusForbidden, `{"error":{"code":"AuthorizationFailed","message":"not you"}}`, NotAllowed, "", 0},
 		"nothing of the kind":           {eligibility, http.StatusNotFound, `{"error":{"code":"ResourceNotFound","message":"not here"}}`, NotFound, "", 0},
 		"may not ask what is on":        {assignments, http.StatusForbidden, `{"error":{"code":"AuthorizationFailed","message":"not you"}}`, NotAllowed, "", 0},
 		"may not read one of the roles": {definition, http.StatusForbidden, `{"error":{"code":"AuthorizationFailed","message":"not you"}}`, NotAllowed, "", 1},
 		"one of the roles is gone":      {definition, http.StatusNotFound, `{"error":{"code":"RoleDefinitionDoesNotExist","message":"gone"}}`, NotFound, "", 1},
 		"the vault is gone":             {"/vaults/myvault", http.StatusNotFound, `{"error":{"code":"ResourceNotFound","message":"not here"}}`, NotFound, "", 0},
-		// These are not Azure's, or not a no.
-		"a no that is not Azure's": {eligibility, http.StatusForbidden, `not allowed here`, "", Other, 0},
-		"too many requests":        {eligibility, http.StatusTooManyRequests, `{"error":{"code":"TooManyRequests","message":"slow down"}}`, "", Throttled, 0},
-		"a fault":                  {assignments, http.StatusInternalServerError, `{"error":{"code":"InternalServerError","message":"oops"}}`, "", Other, 0},
-		"a fault about a role":     {definition, http.StatusBadGateway, `oops`, "", Other, 0},
-		"a web page":               {eligibility, http.StatusOK, `<html>sign in to the hotel's network</html>`, "", Intercepted, 0},
+		// These are not Azure's, or not a no to the question whether there is anything.
+		"a no that is not Azure's":            {eligibility, http.StatusForbidden, `not allowed here`, "", Other, 0},
+		"a question that Azure does not take": {eligibility, http.StatusBadRequest, `{"error":{"code":"InvalidFilter","message":"not like that"}}`, "", Other, 0},
+		"a token that Azure does not take":    {eligibility, http.StatusUnauthorized, `{"error":{"code":"InvalidAuthenticationToken","message":"not this one"}}`, "", Other, 0},
+		"something in the way":                {assignments, http.StatusConflict, `{"error":{"code":"Conflict","message":"not now"}}`, "", Other, 0},
+		"too many requests":                   {eligibility, http.StatusTooManyRequests, `{"error":{"code":"TooManyRequests","message":"slow down"}}`, "", Throttled, 0},
+		"a fault":                             {assignments, http.StatusInternalServerError, `{"error":{"code":"InternalServerError","message":"oops"}}`, "", Other, 0},
+		"a fault about a role":                {definition, http.StatusBadGateway, `oops`, "", Other, 0},
+		"a web page":                          {eligibility, http.StatusOK, `<html>sign in to the hotel's network</html>`, "", Intercepted, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			client, az, known := listed(t, refused(eligible(fakeazure.SecretsUser, inGroup), eligible(fakeazure.Administrator, inGroup)))

@@ -118,8 +118,15 @@ func TestEligibleRoles(t *testing.T) {
 	if text, _ := json.Marshal(none); err != nil || string(text) != `{"roles":[],"problem":{"reason":"not-allowed","message":"not you","address":"","public":false,"tenant":"","signIn":"","intercepted":false}}` {
 		t.Errorf("got %s, %v", text, err)
 	}
+	// So does what Azure says in a tenant that has no licence for such roles.
+	f.azure.Change(func() { f.azure.Intercept, f.azure.NoLicence = nil, true })
+	none, err = f.EligibleRoles(t.Context(), "payments-prod")
+	if text, _ := json.Marshal(none); err != nil || string(text) != `{"roles":[],"problem":{"reason":"other","message":"The tenant needs to have Microsoft Entra ID P2 or Microsoft Entra ID Governance license.","address":"","public":false,"tenant":"","signIn":"","intercepted":false}}` {
+		t.Errorf("got %s, %v", text, err)
+	}
 	// What is not Azure's no is an error like any other.
 	f.azure.Change(func() {
+		f.azure.NoLicence = false
 		f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
 			w.WriteHeader(http.StatusBadGateway)
 			return true
