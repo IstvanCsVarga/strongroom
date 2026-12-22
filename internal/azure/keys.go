@@ -215,15 +215,23 @@ func (c *Client) makeKey(ctx context.Context, vault, name string, p azkeys.Creat
 	return i, named(i.Name)
 }
 
+// Removable is a Deletable key or certificate, and which one it is: the one
+// that has this newest version. Another one by its name, made after it was
+// deleted and purged, has other versions.
+type Removable struct {
+	Deletable
+	newest string
+}
+
 // DeletableKey has an error if the key is not there, or if Strongroom does not
 // delete it: the key of a certificate, which goes with that and is a
 // NotChanged, and what could not come back.
-func (c *Client) DeletableKey(ctx context.Context, vault, name string) (Deletable, error) {
+func (c *Client) DeletableKey(ctx context.Context, vault, name string) (Removable, error) {
 	versions, err := c.deletable(ctx, vault, Key, name)
 	if err != nil {
-		return Deletable{}, err
+		return Removable{}, err
 	}
-	return Deletable{len(versions), versions[0].recovery.Days}, nil
+	return Removable{Deletable{len(versions), versions[0].recovery.Days}, versions[0].Version}, nil
 }
 
 // DeletableCertificate has an error if the certificate is not there, or if it
@@ -231,46 +239,46 @@ func (c *Client) DeletableKey(ctx context.Context, vault, name string) (Deletabl
 // Microsoft's example of that list no version says whether Azure would keep
 // it, as those of a secret and of a key do, so that is read of the certificate
 // itself.
-func (c *Client) DeletableCertificate(ctx context.Context, vault, name string) (Deletable, error) {
+func (c *Client) DeletableCertificate(ctx context.Context, vault, name string) (Removable, error) {
 	versions, err := c.Versions(ctx, vault, Certificate, name)
 	switch {
 	case err != nil:
-		return Deletable{}, err
+		return Removable{}, err
 	case len(versions) == 0:
-		return Deletable{}, gone(vault, name)
+		return Removable{}, gone(vault, name)
 	}
 	v, err := c.open(vault)
 	if err != nil {
-		return Deletable{}, err
+		return Removable{}, err
 	}
 	got, err := v.certificates.GetCertificate(ctx, name, "", nil)
 	if err != nil {
-		return Deletable{}, err
+		return Removable{}, err
 	}
 	a := value(got.Attributes)
 	kept := recovery(a.RecoveryLevel, a.RecoverableDays)
 	if !kept.Possible {
-		return Deletable{}, lost(vault, name)
+		return Removable{}, lost(vault, name)
 	}
-	return Deletable{len(versions), kept.Days}, nil
+	return Removable{Deletable{len(versions), kept.Days}, versions[0].Version}, nil
 }
 
 // DeleteKey deletes a key with all its versions, if it can come back and is
 // still as the user has seen it.
-func (c *Client) DeleteKey(ctx context.Context, vault, name string, seen Deletable) error {
+func (c *Client) DeleteKey(ctx context.Context, vault, name string, seen Removable) error {
 	return c.delete(ctx, vault, Key, name, seen)
 }
 
 // DeleteCertificate deletes a certificate with all its versions in the same
 // way. Azure deletes its key and its secret with it.
-func (c *Client) DeleteCertificate(ctx context.Context, vault, name string, seen Deletable) error {
+func (c *Client) DeleteCertificate(ctx context.Context, vault, name string, seen Removable) error {
 	return c.delete(ctx, vault, Certificate, name, seen)
 }
 
 // delete sends the deletion of a key or of a certificate, once, and waits until
 // Azure has finished it, as Settled does for secrets: until the thing is among
 // the deleted ones, or the look at them gets an answer that will stay the same.
-func (c *Client) delete(ctx context.Context, vault string, kind Kind, name string, seen Deletable) error {
+func (c *Client) delete(ctx context.Context, vault string, kind Kind, name string, seen Removable) error {
 	look := c.DeletableKey
 	if kind == Certificate {
 		look = c.DeletableCertificate

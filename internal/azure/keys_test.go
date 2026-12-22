@@ -37,8 +37,8 @@ func key(name string, versions ...*fakeazure.Version) *fakeazure.Object {
 // removal is how one kind of thing is looked at and deleted.
 type removal struct {
 	kind   Kind
-	look   func(*Client, context.Context, string, string) (Deletable, error)
-	delete func(*Client, context.Context, string, string, Deletable) error
+	look   func(*Client, context.Context, string, string) (Removable, error)
+	delete func(*Client, context.Context, string, string, Removable) error
 	// vault returns a vault that has one such thing named a, with two versions.
 	vault func() *fakeazure.Vault
 	// answer is what Azure says where look reads whether the thing would be
@@ -61,13 +61,17 @@ var removals = []removal{
 	}, "/certificates/a/", `{"id":"https://myvault.vault.azure.net/certificates/a/11111111111111111111111111111111","attributes":{%s}}`},
 }
 
-// only is the ID of the one version of the key that stock gives a vault.
+// only is the ID of the one version of the key and of the certificate that
+// stock gives a vault.
 const only = "cccccccccccccccccccccccccccccccc"
 
 // stock gives a vault what keyChanges are about.
 func stock(v *fakeazure.Vault) *fakeazure.Vault {
 	v.Keys = append(v.Keys, key("k", &fakeazure.Version{ID: only}))
 	v.AddCertificate("cert", "cert.example", t0, t0.AddDate(1, 0, 0))
+	for _, of := range [][]*fakeazure.Object{v.Certificates, v.Keys, v.Secrets} {
+		of[len(of)-1].Versions[0].ID = only
+	}
 	return v
 }
 
@@ -79,9 +83,11 @@ var keyChanges = map[string]struct {
 	do    func(context.Context, *Client) error
 	right string
 }{
-	"DeleteKey": {func(ctx context.Context, c *Client) error { return c.DeleteKey(ctx, "myvault", "k", Deletable{1, 90}) }, "keys/delete"},
+	"DeleteKey": {func(ctx context.Context, c *Client) error {
+		return c.DeleteKey(ctx, "myvault", "k", Removable{Deletable{1, 90}, only})
+	}, "keys/delete"},
 	"DeleteCertificate": {func(ctx context.Context, c *Client) error {
-		return c.DeleteCertificate(ctx, "myvault", "cert", Deletable{1, 90})
+		return c.DeleteCertificate(ctx, "myvault", "cert", Removable{Deletable{1, 90}, only})
 	}, "certificates/delete"},
 	"CreateKey": {func(ctx context.Context, c *Client) error {
 		_, err := c.CreateKey(ctx, "myvault", KeySpec{Name: "new", Kind: "RSA", Size: 2048})
@@ -151,7 +157,7 @@ func TestDeleteKeysAndCertificates(t *testing.T) {
 		az := fakeazure.New(v)
 		client, _ := connect(az)
 		seen, err := tt.look(client, t.Context(), "myvault", "a")
-		if err != nil || seen != (Deletable{Versions: 2, Days: 90}) {
+		if err != nil || seen.Deletable != (Deletable{Versions: 2, Days: 90}) {
 			t.Errorf("%s: got %+v, %v", tt.kind, seen, err)
 		}
 		if len(changes(az)) != 0 {
@@ -205,7 +211,7 @@ func TestDeleteOnlyKeysAndCertificatesThatCanComeBack(t *testing.T) {
 			}
 			client, _ := connect(az)
 			_, look := tt.look(client, t.Context(), "myvault", "a")
-			for _, err := range []error{look, tt.delete(client, t.Context(), "myvault", "a", Deletable{1, 0})} {
+			for _, err := range []error{look, tt.delete(client, t.Context(), "myvault", "a", Removable{})} {
 				if err == nil || !strings.Contains(err.Error(), "for good") {
 					t.Errorf("%s, %s: got %v", tt.kind, name, err)
 				}
@@ -218,7 +224,7 @@ func TestDeleteOnlyKeysAndCertificatesThatCanComeBack(t *testing.T) {
 		v.Forgets = true
 		az := fakeazure.New(v)
 		client, _ := connect(az)
-		if err := tt.delete(client, t.Context(), "myvault", "a", Deletable{2, 0}); err == nil || !strings.Contains(err.Error(), "for good") || len(changes(az)) != 0 {
+		if err := tt.delete(client, t.Context(), "myvault", "a", Removable{}); err == nil || !strings.Contains(err.Error(), "for good") || len(changes(az)) != 0 {
 			t.Errorf("%s: got %v, and sent %v", tt.kind, err, changes(az))
 		}
 
@@ -249,16 +255,43 @@ func TestDeleteTheKeyOrCertificateTheUserSaw(t *testing.T) {
 		v.Keeps = 7
 		az := fakeazure.New(v)
 		client, _ := connect(az)
+		now, err := tt.look(client, t.Context(), "myvault", "a")
+		if err != nil || now.Deletable != (Deletable{2, 7}) {
+			t.Fatalf("%s: got %+v, %v", tt.kind, now, err)
+		}
 		for _, seen := range []Deletable{{1, 7}, {3, 7}, {2, 90}} {
-			if err := tt.delete(client, t.Context(), "myvault", "a", seen); err == nil || !strings.Contains(err.Error(), "changed") {
+			if err := tt.delete(client, t.Context(), "myvault", "a", Removable{seen, now.newest}); err == nil || !strings.Contains(err.Error(), "changed") {
 				t.Errorf("%s, %+v: got %v", tt.kind, seen, err)
 			}
 		}
 		if c := changes(az); len(c) != 0 {
 			t.Errorf("%s: sent %v", tt.kind, c)
 		}
-		if err := tt.delete(client, t.Context(), "myvault", "a", Deletable{2, 7}); err != nil {
+		if err := tt.delete(client, t.Context(), "myvault", "a", now); err != nil {
 			t.Errorf("%s: %v", tt.kind, err)
+		}
+
+		// Somebody can purge it meanwhile and make another one by that name, with
+		// as many versions. Only the IDs of its versions tell the two apart.
+		v = tt.vault()
+		az = fakeazure.New(v)
+		client, _ = connect(az)
+		seen, err := tt.look(client, t.Context(), "myvault", "a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		az.Change(func() {
+			for _, o := range slices.Concat(v.Keys, v.Certificates) {
+				for _, version := range o.Versions {
+					version.ID = fakeazure.VersionID()
+				}
+			}
+		})
+		if err := tt.delete(client, t.Context(), "myvault", "a", seen); err == nil || !strings.Contains(err.Error(), "a has changed meanwhile, so it was not deleted") {
+			t.Errorf("another %s by that name: got %v", tt.kind, err)
+		}
+		if c := changes(az); len(c) != 0 {
+			t.Errorf("another %s by that name: sent %v", tt.kind, c)
 		}
 	}
 }
@@ -271,7 +304,7 @@ func TestDeleteLeavesTheKeyOfACertificate(t *testing.T) {
 	az := fakeazure.New(v)
 	client, _ := connect(az)
 	_, look := client.DeletableKey(t.Context(), "myvault", "web")
-	for _, err := range []error{look, client.DeleteKey(t.Context(), "myvault", "web", Deletable{1, 90})} {
+	for _, err := range []error{look, client.DeleteKey(t.Context(), "myvault", "web", Removable{})} {
 		var stays *NotChanged
 		if !errors.As(err, &stays) || !stays.Managed || !strings.Contains(err.Error(), "goes when that is deleted") {
 			t.Errorf("a certificate's key: got %v", err)
@@ -279,7 +312,7 @@ func TestDeleteLeavesTheKeyOfACertificate(t *testing.T) {
 	}
 	for _, tt := range removals {
 		_, look := tt.look(client, t.Context(), "myvault", "nothing")
-		for _, err := range []error{look, tt.delete(client, t.Context(), "myvault", "nothing", Deletable{1, 90})} {
+		for _, err := range []error{look, tt.delete(client, t.Context(), "myvault", "nothing", Removable{})} {
 			if p := Explain(err); p == nil || p.Reason != NotFound {
 				t.Errorf("a %s that is not there: got %+v", tt.kind, p)
 			}
@@ -299,8 +332,12 @@ func TestDeletingKeysAndCertificatesWaitsUntilItIsDone(t *testing.T) {
 			az.Settling = 10 * time.Second
 			client, _ := connect(az)
 			time.Sleep(time.Minute) // since they were made
+			seen, err := tt.look(client, t.Context(), "myvault", "a")
+			if err != nil {
+				t.Fatal(err)
+			}
 			from := time.Now()
-			if err := tt.delete(client, t.Context(), "myvault", "a", Deletable{2, 90}); err != nil || time.Since(from) < 10*time.Second || time.Since(from) > 12*time.Second {
+			if err := tt.delete(client, t.Context(), "myvault", "a", seen); err != nil || time.Since(from) < 10*time.Second || time.Since(from) > 12*time.Second {
 				t.Fatalf("%s: got %v after %v", tt.kind, err, time.Since(from))
 			}
 			if got := all(t, client, "myvault", tt.kind); len(got) != 0 {
@@ -321,8 +358,12 @@ func TestDeletingKeysAndCertificatesWaitsUntilItIsDone(t *testing.T) {
 					}
 				}
 				client, _ := connect(az)
+				seen, err := tt.look(client, t.Context(), "myvault", "a")
+				if err != nil {
+					t.Fatal(err)
+				}
 				from := time.Now()
-				if err := tt.delete(client, t.Context(), "myvault", "a", Deletable{2, 90}); err != nil || time.Since(from) > longest {
+				if err := tt.delete(client, t.Context(), "myvault", "a", seen); err != nil || time.Since(from) > longest {
 					t.Errorf("%s, %s: got %v after %v", tt.kind, name, err, time.Since(from))
 				}
 			}
