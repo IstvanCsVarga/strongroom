@@ -631,6 +631,45 @@ test("a purge goes on while its vault is behind another one, and is not given up
   await act(async () => answer(true));
 });
 
+// The window forgets what is on its way when its vault is closed and opened again, and Go does not. It refuses a
+// second purge or bring-back of the same thing then, and the dialog says so as it says what else Go refuses.
+test("what Go refuses because the thing is being purged or brought back already shows in the deleted items", async () => {
+  const user = await open("payments-prod");
+  await bin(user);
+  let answer!: (yes: boolean) => void;
+  go.PurgeSecret.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+  await user.click(box().getByRole("button", { name: "Purge old-login" }));
+  await leave(user);
+  await closed();
+  await user.click(screen.getByTitle(/^Close payments-prod/));
+  await user.click(await screen.findByRole("button", { name: "payments-prod" }));
+  await bin(user);
+  // The vault that was opened anew knows nothing of the first one, so it offers everything.
+  expect(box().getByRole("status").textContent).toBe("");
+  expect(box().getByRole("button", { name: "Purge old-login" }).getAttribute("aria-disabled")).toBe("false");
+  const refusal = trouble(Reason.Other, { message: "old-login is being purged already. Wait for what Azure says about it" });
+  const said = "That did not workOld-login is being purged already. Wait for what Azure says about it";
+  const lists = go.DeletedSecrets.mock.calls.length;
+  go.PurgeSecret.mockRejectedValueOnce(refusal);
+  await user.click(box().getByRole("button", { name: "Purge old-login" }));
+  expect((await box().findByRole("alert")).textContent).toBe(said);
+  // Nothing is called purged, and the list is read again as after every purge that was not made.
+  expect(box().getByRole("status").textContent).toBe("");
+  await waitFor(() => expect(go.DeletedSecrets.mock.calls.length).toBe(lists + 1));
+  expect(box().getAllByRole("listitem")).toHaveLength(2);
+  // A purge holds up a bring-back as well, and Go says which of the two is on its way.
+  go.RecoverSecret.mockRejectedValueOnce(refusal);
+  await user.click(box().getByRole("button", { name: "Bring old-login back" }));
+  await waitFor(() => expect(box().getByRole("status").textContent).toBe(""));
+  expect(box().getByRole("alert").textContent).toBe(said);
+  expect(screen.queryByText(/is back/)).toBeNull();
+  // The first one goes on meanwhile, and the window has given up on nothing.
+  expect(cancelled).toEqual([]);
+  await act(async () => answer(true));
+  expect(go.PurgeSecret).toHaveBeenCalledTimes(2);
+  expect(go.RecoverSecret).toHaveBeenCalledTimes(1);
+});
+
 // What Azure keeps can have changed since, also by what was begun here and came to its end later.
 test("the deleted items are read anew each time that they are opened, and say nothing about the time before", async () => {
   const user = await open("payments-prod");
