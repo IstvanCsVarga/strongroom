@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { Kind, Reason } from "./api";
 import { cancelled, contents, days, go, item, trouble } from "./test/go";
@@ -234,6 +234,46 @@ test.each([
   await waitFor(() => expect(rows()).toContain(name.split(" ").at(-2)));
   await user.click(screen.getByTitle("Deleted items"));
   expect(box().getByRole("status").textContent).toBe("");
+});
+
+// What is back is not deleted any more, and what is purged cannot be brought back.
+test("once something is back or purged, the vault does not go on saying that it was deleted and can be brought back", async () => {
+  for (const [secret, change, call, done, waits] of [
+    ["db-password", "Bring db-password back", go.RecoverSecret, "db-password is back.", false],
+    ["api-token", "Purge api-token", go.PurgeSecret, "api-token was purged. Its name is free again.", false],
+    ["old-token", "Purge old-token", go.PurgeSecret, "old-token was purged. Its name is free again.", true],
+  ] as const) {
+    const user = await open("payments-prod", secret);
+    await user.click(await remove());
+    const was = `${secret} was deleted. For a while it can be brought back.`;
+    const notice = (await screen.findByText(was)).closest("p")!;
+    go.DeletedSecrets.mockResolvedValue([{ name: secret, deleted: days(0), until: days(90), protected: false }]);
+    await user.click(within(notice).getByRole("button", { name: "Deleted items" }));
+    let answer!: () => void;
+    const real = call.getMockImplementation()!;
+    call.mockImplementationOnce((...args) => new Promise((resolve) => (answer = () => resolve(real(...args)))) as never);
+    await user.click(await box().findByRole("button", { name: change }));
+    // Somebody waits in front of the deleted items, or has closed them before the answer is there.
+    if (waits) {
+      await act(async () => answer());
+      await waitFor(() => expect(box().getByRole("status").textContent).toBe(done));
+      await leave(user);
+      await closed();
+    } else {
+      await leave(user);
+      await closed();
+      expect(screen.getByText(was), change).toBeTruthy(); // which is still so
+      await act(async () => answer());
+      expect(screen.getByText(done).closest("[role=status]"), change).toBeTruthy();
+    }
+    expect(screen.queryByText(was), change).toBeNull();
+    // What the deleted items have told the vault goes when they are opened, and nothing comes back in its place.
+    await user.click(screen.getByTitle("Deleted items"));
+    await leave(user);
+    await closed();
+    expect(screen.queryByText(/was deleted/), change).toBeNull();
+    cleanup();
+  }
 });
 
 // What is done afterwards says nothing about the bring-back before it, which may have got through.

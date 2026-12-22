@@ -102,7 +102,7 @@ export function CertificateFileDialog(props: Props) {
       (imported) => {
         setBusy("");
         if (!imported) return; // the user has said no, and Go keeps the file
-        made(imported, outcome({ kind: Kind.Certificate, name: imported.name, imported: true, had: false, item: imported }));
+        made(imported, outcome({ kind: Kind.Certificate, name: imported.name, imported: true, had: false, sent: true, item: imported }));
         close();
       },
       (e) => {
@@ -111,11 +111,12 @@ export function CertificateFileDialog(props: Props) {
         const why = tried(e);
         const at = why.reason === Reason.WrongPassword && file.needsPassword ? "password" : [Reason.Exists, Reason.Deleted].includes(why.reason) ? "name" : undefined;
         setTrouble({ problem: why, at });
+        doubtful.answered(why);
         // Go keeps the file after its own no and after Azure's. It has none any more if it says so, and keeps none
         // that Azure may have. The password goes with the file.
         if (why.reason !== Reason.NoFile && why.reason !== Reason.Unsure) return;
         setFile(null);
-        if (why.reason === Reason.Unsure) doubtful.unanswered();
+        if (why.reason === Reason.Unsure) doubtful.unanswered(e);
       },
     );
   };
