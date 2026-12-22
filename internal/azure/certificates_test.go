@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -166,7 +167,7 @@ func TestCreateCertificateChecksWhatIsAskedFor(t *testing.T) {
 			s.Names = []string{"localhost", "a.example", "*.a.example", "xn--bcher-kva.example", "A-1.B-2.example", "1.example", strings.Repeat("a", 63) + ".example", "a.b.c.d.e.f", "g", "h"}
 		}),
 		wanted(func(s *CertificateSpec) {
-			s.Names = []string{"192.0.2.example", "7.a", "a.7b", "a.b7", "*.7.example", "*.a.b", "a.0x7"}
+			s.Names = []string{"192.0.2.example", "7.a", "a.7b", "a.b7", "*.7.example", "*.a.b", "0x7.example", "a.0x7g", "a.x07", "a.0y7"}
 		}),
 	}
 	for _, spec := range good {
@@ -184,8 +185,9 @@ func TestCreateCertificateChecksWhatIsAskedFor(t *testing.T) {
 		"common name":             {},
 		"host name":               {},
 		// An address is no host name, and neither is what ends as one does:
-		// some programs read such a name as an address. A star in front of one
-		// part is for every name of that ending.
+		// some programs read such a name as an address, also where its last
+		// part is a number as programmers write one, with 0x in front. A star
+		// in front of one part is for every name of that ending.
 		"ends in a number":       {},
 		"After the star, a host": {},
 		"up to 10 names": {wanted(func(s *CertificateSpec) {
@@ -211,7 +213,7 @@ func TestCreateCertificateChecksWhatIsAskedFor(t *testing.T) {
 	} {
 		bad["host name"] = append(bad["host name"], wanted(func(s *CertificateSpec) { s.Names = []string{"fine.example", name} }))
 	}
-	for _, name := range []string{"192.0.2.7", "127.1", "1", "0", "a.7", "*.7", "*.a.7", "a.example.123"} {
+	for _, name := range []string{"192.0.2.7", "127.1", "1", "0", "a.7", "*.7", "*.a.7", "a.example.123", "0x7f000001", "127.0.0.0x1", "0X7F000001", "a.0x7", "*.0x1", "a.0xDeadBeef", "a.0x", "a.0x" + strings.Repeat("f", 61)} {
 		bad["ends in a number"] = append(bad["ends in a number"], wanted(func(s *CertificateSpec) { s.Names = []string{"fine.example", name} }))
 	}
 	for _, name := range []string{"*.com", "*.localhost", "*.a", "*.xn--p1ai"} {
@@ -233,6 +235,31 @@ func TestCreateCertificateChecksWhatIsAskedFor(t *testing.T) {
 	}
 	if n := len(az.Requests()); n != 0 || len(cred.asked) != 0 {
 		t.Errorf("%d requests and %d tokens for certificates that Strongroom does not make", n, len(cred.asked))
+	}
+}
+
+// The window can send megabytes where a name is wanted, and an error goes to
+// the window and into the log. So an error quotes no more of what the window
+// has named for a certificate than such a thing can have, and says that this
+// is how it begins.
+func TestAnErrorQuotesNoMoreThanANameCanHave(t *testing.T) {
+	long := strings.Repeat("a.", 4<<20) + "b"
+	for what, tt := range map[string]struct {
+		err  error
+		want string
+	}{
+		"a host name":   {CheckCertificate(wanted(func(s *CertificateSpec) { s.Names = []string{long} })), "what begins with " + strconv.Quote(long[:253]) + " is not a host name, such as www.example.com or *.example.com"},
+		"a name":        {CheckCertificate(wanted(func(s *CertificateSpec) { s.Name = long })), "what begins with " + strconv.Quote(long[:127]) + " is not a name Key Vault allows"},
+		"a vault":       {CheckVault(long), "what begins with " + strconv.Quote(long[:24]) + " is not a Key Vault name"},
+		"a common name": {CheckCertificate(wanted(func(s *CertificateSpec) { s.CommonName = long })), "the common name says whom the certificate is for, such as a host name. It has up to 64 letters, digits, spaces and . - _ * @ ( ) '"},
+		// What is as long as such a thing can be is quoted as it is.
+		"a host name that is not too long": {CheckCertificate(wanted(func(s *CertificateSpec) { s.Names = []string{long[:252] + "_"} })), strconv.Quote(long[:252]+"_") + " is not a host name, such as www.example.com or *.example.com"},
+		"a name that is not too long":      {CheckItem(long[:127], ""), strconv.Quote(long[:127]) + " is not a name Key Vault allows"},
+		"a vault that is not too long":     {CheckVault(long[:24]), strconv.Quote(long[:24]) + " is not a Key Vault name"},
+	} {
+		if tt.err == nil || tt.err.Error() != tt.want {
+			t.Errorf("%s: got %.400v", what, tt.err)
+		}
 	}
 }
 

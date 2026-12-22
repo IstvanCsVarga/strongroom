@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -143,11 +144,21 @@ var (
 	versionID = regexp.MustCompile(`^([0-9a-f]{32})?$`)
 )
 
+// quoted is what the window has named, for an error that says that it is not
+// what it should be: in quotes, and no more of it than such a thing can have.
+// The window can send megabytes, and an error goes to it and into the log.
+func quoted(named string, most int) string {
+	if len(named) > most {
+		return "what begins with " + strconv.Quote(named[:most])
+	}
+	return strconv.Quote(named)
+}
+
 // vaultURL is the only way to make a vault address, so a name can never point
 // to another host.
 func vaultURL(name string) (string, error) {
 	if len(name) < 3 || len(name) > 24 || !vaultName.MatchString(name) {
-		return "", fmt.Errorf("%q is not a Key Vault name", name)
+		return "", fmt.Errorf("%s is not a Key Vault name", quoted(name, 24))
 	}
 	return "https://" + strings.ToLower(name) + ".vault.azure.net", nil
 }
@@ -171,7 +182,7 @@ func VaultURL(name string) (string, error) {
 // versions. An empty version means the current one.
 func CheckItem(name, version string) error {
 	if !itemName.MatchString(name) {
-		return fmt.Errorf("%q is not a name Key Vault allows", name)
+		return fmt.Errorf("%s is not a name Key Vault allows", quoted(name, 127))
 	}
 	if !versionID.MatchString(version) {
 		return fmt.Errorf("%q is not a version ID", version)
