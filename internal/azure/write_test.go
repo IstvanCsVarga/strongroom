@@ -191,6 +191,50 @@ func TestAddVersion(t *testing.T) {
 	}
 }
 
+// What belongs to a certificate gets no version from Strongroom, and none of
+// its versions is changed: Azure makes them and looks after them. Changeable
+// says so before anybody is asked, and AddVersion sends nothing for somebody
+// who has not looked.
+func TestChangeable(t *testing.T) {
+	const first, now = "11111111111111111111111111111111", "33333333333333333333333333333333"
+	v := vault("myvault")
+	v.Secrets = []*fakeazure.Object{
+		secret("a", &fakeazure.Version{ID: first, Value: "x", Created: t0}),
+		secret("web", &fakeazure.Version{ID: first, Value: "x", Created: t0, Managed: true}, &fakeazure.Version{ID: now, Value: "y", Created: t0.Add(time.Hour), Managed: true}),
+		secret("once-web", &fakeazure.Version{ID: first, Value: "x", Created: t0, Managed: true}, &fakeazure.Version{ID: now, Value: "y", Created: t0.Add(time.Hour)}),
+		secret("now-web", &fakeazure.Version{ID: first, Value: "x", Created: t0}, &fakeazure.Version{ID: now, Value: "y", Created: t0.Add(time.Hour), Managed: true}),
+	}
+	az := fakeazure.New(v)
+	client, _ := connect(az)
+	on := Properties{Enabled: true}
+	for name, tt := range map[string]struct {
+		reason Reason
+		says   string
+	}{
+		"web":      {Other, "web belongs to a certificate"},
+		"once-web": {Other, "once-web belongs to a certificate"},
+		"now-web":  {Other, "now-web belongs to a certificate"},
+		"nothing":  {NotFound, "nothing is not in myvault"},
+	} {
+		if p := Explain(client.Changeable(t.Context(), "myvault", name)); p == nil || p.Reason != tt.reason || !strings.Contains(p.Message, tt.says) {
+			t.Errorf("%s: got %+v", name, p)
+		}
+		_, err := client.AddVersion(t.Context(), "myvault", name, "new", on, on)
+		if p := Explain(err); p == nil || p.Reason != tt.reason || !strings.Contains(p.Message, tt.says) {
+			t.Errorf("a version for %s: got %+v", name, p)
+		}
+	}
+	if c := changes(az); len(c) != 0 {
+		t.Errorf("sent %v", c)
+	}
+	if err := client.Changeable(t.Context(), "myvault", "a"); err != nil {
+		t.Error(err)
+	}
+	if r := az.Requests(); slices.ContainsFunc(r, func(r string) bool { return !strings.HasPrefix(r, "GET ") || !strings.HasSuffix(r, "/versions") }) {
+		t.Errorf("asked for %v", r)
+	}
+}
+
 // An older version comes back as a copy of itself, which is then the current
 // one. The versions that are there stay as they are.
 func TestMakeCurrent(t *testing.T) {

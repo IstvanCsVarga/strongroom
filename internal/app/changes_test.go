@@ -1017,6 +1017,52 @@ func TestSaveSecretKeepsWhatOthersChange(t *testing.T) {
 	}
 }
 
+// What belongs to a certificate is Azure's to look after. Strongroom leaves it
+// out when it changes several secrets, and it does so with one: no new
+// version, no other properties, no switch, no older version and no deletion.
+// The page offers none of them for such a secret, but Go does not count on
+// the page. Nobody is asked about what does not happen.
+func TestTheSecretOfACertificateStaysAsItIs(t *testing.T) {
+	const vault, name = "payments-prod", "web"
+	on := azure.Properties{Enabled: true, ContentType: "application/x-pkcs12"}
+	for what, change := range map[string]func(f *fixture, version string) (bool, error){
+		"a new version": func(f *fixture, _ string) (bool, error) {
+			i, err := f.SaveSecret(t.Context(), vault, name, "hunter2", &on, on)
+			return i != nil, err
+		},
+		"other properties": func(f *fixture, version string) (bool, error) {
+			i, err := f.SaveProperties(t.Context(), vault, name, version, on, azure.Properties{Enabled: true, ContentType: "text/plain"})
+			return i != nil, err
+		},
+		"a switch": func(f *fixture, version string) (bool, error) {
+			i, err := f.SaveProperties(t.Context(), vault, name, version, on, azure.Properties{ContentType: on.ContentType})
+			return i != nil, err
+		},
+		"an older version": func(f *fixture, version string) (bool, error) {
+			i, err := f.MakeCurrent(t.Context(), vault, name, version)
+			return i != nil, err
+		},
+		"a deletion": func(f *fixture, _ string) (bool, error) { return f.DeleteSecret(t.Context(), vault, name) },
+	} {
+		t.Run(what, func(t *testing.T) {
+			f := certified(t)
+			versions, err := f.Versions(t.Context(), vault, azure.Secret, name)
+			if err != nil || len(versions) != 1 || !versions[0].Managed {
+				t.Fatalf("got %+v, %v", versions, err)
+			}
+			if done, err := change(f, versions[0].Version); done || reason(err) != azure.Other || !strings.Contains(err.Error(), "web belongs to a certificate") {
+				t.Errorf("got %v, %v", done, err)
+			}
+			if len(f.questions) != 0 || len(f.changes()) != 0 {
+				t.Errorf("asked %+v and sent %v", f.questions, f.changes())
+			}
+			if now, err := f.Versions(t.Context(), vault, azure.Secret, name); err != nil || len(now) != 1 || now[0].Version != versions[0].Version || !now[0].Enabled || now[0].ContentType != on.ContentType {
+				t.Errorf("it has %+v by now, %v", now, err)
+			}
+		})
+	}
+}
+
 func TestQuestionsSayWhatChanges(t *testing.T) {
 	at := time.Date(2027, 3, 4, 15, 6, 0, 0, time.Local)
 	later := at.AddDate(1, 0, 0)

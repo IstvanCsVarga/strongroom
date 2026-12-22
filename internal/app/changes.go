@@ -137,6 +137,10 @@ func (s *Service) SaveSecret(ctx context.Context, vault, name, value string, fro
 	q := Question{Title: "Create " + name + "?", Text: "In " + vault + ", with a value of " + size + ".", Action: "Create"}
 	save := func() (azure.Item, error) { return c.azure.CreateSecret(ctx, vault, name, value, to) }
 	if from != nil {
+		// Nobody is asked about a version for the secret of a certificate.
+		if err := c.azure.Changeable(ctx, vault, name); err != nil {
+			return nil, s.fail(c, err)
+		}
 		q.Title, q.Action = "Save a new version of "+name+"?", "Save"
 		q.Text += " Everything that reads this secret gets the new value."
 		save = func() (azure.Item, error) { return c.azure.AddVersion(ctx, vault, name, value, was, to) }
@@ -172,6 +176,10 @@ func (s *Service) SaveProperties(ctx context.Context, vault, name, version strin
 		return nil, s.fail(c, errors.Join(err, errors.New("only a version of a secret can be changed")))
 	}
 	if err := checkContentType(from, to); err != nil {
+		return nil, s.fail(c, err)
+	}
+	// Nor about a change to one of its versions, which a switch is as well.
+	if err := c.azure.Changeable(ctx, vault, name); err != nil {
 		return nil, s.fail(c, err)
 	}
 	q := Question{Title: "Change " + name + "?", Text: "In " + vault + ", version " + version + ".\n" + describe(from, to), Action: "Change"}

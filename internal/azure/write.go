@@ -54,20 +54,41 @@ func (c *Client) CreateSecret(ctx context.Context, vault, name, value string, p 
 // AddVersion adds a version, which becomes the current one. It gets what to
 // says, except where that is what the user saw in the version before, which is
 // from: a content type or a tag that they have not touched is taken over as it
-// is now, because others may have changed it meanwhile.
+// is now, because others may have changed it meanwhile. Its errors before
+// anything is sent are those of Changeable.
 func (c *Client) AddVersion(ctx context.Context, vault, name, value string, from, to Properties) (Item, error) {
-	now, err := c.Versions(ctx, vault, Secret, name)
+	now, err := c.changeable(ctx, vault, name)
 	if err != nil {
 		return Item{}, err
-	}
-	if len(now) == 0 {
-		return Item{}, gone(vault, name)
 	}
 	p := to
 	if from.ContentType == to.ContentType {
 		p.ContentType = now[0].ContentType
 	}
 	return c.set(ctx, vault, name, value, p, tags(now[0].Tags, from.Tags, to.Tags))
+}
+
+// Changeable has an error if the secret is not there, or if Strongroom gives
+// it no version and changes none of its versions: what belongs to a
+// certificate, whose versions Azure makes and looks after.
+func (c *Client) Changeable(ctx context.Context, vault, name string) error {
+	_, err := c.changeable(ctx, vault, name)
+	return err
+}
+
+// changeable lists the versions of a secret that Strongroom would change, the
+// newest first. Its errors are those of Changeable.
+func (c *Client) changeable(ctx context.Context, vault, name string) ([]Item, error) {
+	versions, err := c.Versions(ctx, vault, Secret, name)
+	switch {
+	case err != nil:
+		return nil, err
+	case len(versions) == 0:
+		return nil, gone(vault, name)
+	case slices.ContainsFunc(versions, func(v Item) bool { return v.Managed }):
+		return nil, fmt.Errorf("%s belongs to a certificate, and Strongroom leaves those as they are", name)
+	}
+	return versions, nil
 }
 
 // Restorable is an older version of a secret that can become the current one
