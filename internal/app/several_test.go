@@ -1213,8 +1213,9 @@ func TestACallThatIsGivenUpWaitsForNoOtherCallsVaults(t *testing.T) {
 	}
 }
 
-// A copy, an import and a change of several secrets can wait for another
-// call's list of vaults as well. Nobody can give up on them, and the other
+// Whatever changes something can wait for another call's list of vaults as
+// well: a copy, an import and a change of several secrets, and every change
+// of one thing. The window does not give up on all of them, and the other
 // call's answer can stall for as long as the window waits for it. So that wait
 // has two minutes, as the list itself has. Then the window hears that Azure
 // did not answer and that nothing was sent, and the session is free for the
@@ -1230,10 +1231,11 @@ func TestAChangeWaitsTwoMinutesForAnotherCallsVaults(t *testing.T) {
 	}
 	// Whoever has opened a vault before needs no list to reach it.
 	const opened = `{"signIn":"cli","opened":["payments-prod"]}`
-	for what, tt := range map[string]struct {
+	type change struct {
 		saved string
 		run   func(*fixture, context.Context) error
-	}{
+	}
+	all := map[string]change{
 		"a deletion": {"", func(f *fixture, ctx context.Context) error {
 			return nothing(f.DeleteSecrets(ctx, "payments-prod", names))
 		}},
@@ -1249,7 +1251,11 @@ func TestAChangeWaitsTwoMinutesForAnotherCallsVaults(t *testing.T) {
 		"a copy, the vaults that Azure lists": {opened, func(f *fixture, ctx context.Context) error {
 			return nothing(f.CopySecrets(ctx, "payments-prod", names, "payments-dev", ""))
 		}},
-	} {
+	}
+	for what, run := range single {
+		all["of one thing: "+what] = change{"", run}
+	}
+	for what, tt := range all {
 		t.Run(what, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := start(t, tt.saved)

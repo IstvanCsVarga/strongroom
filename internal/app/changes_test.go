@@ -532,6 +532,70 @@ func TestAYesThatCameTooLate(t *testing.T) {
 	}
 }
 
+// errorOf is the error of a call, for a test that looks at nothing else of it.
+func errorOf[T any](_ T, err error) error { return err }
+
+// single has every change of one thing in payments-prod: of a secret, a key
+// or a certificate, of who can use the vault and of its firewall.
+var single = map[string]func(*fixture, context.Context) error{
+	"a new secret or version": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.SaveSecret(ctx, "payments-prod", "new-one", "hunter2", nil, azure.Properties{Enabled: true}))
+	},
+	"other properties": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.SaveProperties(ctx, "payments-prod", "api-key-00", versionA, azure.Properties{Enabled: true}, azure.Properties{}))
+	},
+	"an older version": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.MakeCurrent(ctx, "payments-prod", "api-key-00", versionA))
+	},
+	"a deletion": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.DeleteSecret(ctx, "payments-prod", "api-key-00"))
+	},
+	"a deletion of a key": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.DeleteKey(ctx, "payments-prod", "signing"))
+	},
+	"a deletion of a certificate": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.DeleteCertificate(ctx, "payments-prod", "web"))
+	},
+	"bringing a secret back": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.RecoverSecret(ctx, "payments-prod", "old-key"))
+	},
+	"bringing a key back": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.RecoverKey(ctx, "payments-prod", "old-key"))
+	},
+	"bringing a certificate back": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.RecoverCertificate(ctx, "payments-prod", "old-cert"))
+	},
+	"a purge": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.PurgeSecret(ctx, "payments-prod", "old-key"))
+	},
+	"a purge of a key": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.PurgeKey(ctx, "payments-prod", "old-key"))
+	},
+	"a purge of a certificate": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.PurgeCertificate(ctx, "payments-prod", "old-cert"))
+	},
+	"access":       func(f *fixture, ctx context.Context) error { return errorOf(f.GrantAccess(ctx, "payments-prod")) },
+	"the firewall": func(f *fixture, ctx context.Context) error { return errorOf(f.AllowAddress(ctx, "payments-prod")) },
+	"an access policy": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.AllowMe(ctx, "payments-prod", []azure.Want{{Kind: azure.Secret, Level: azure.Read}}))
+	},
+	"a role for a time": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.ActivateRole(ctx, "payments-prod", "a role", 60, "on call"))
+	},
+	"a new key": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.CreateKey(ctx, "payments-prod", azure.KeySpec{Name: "new-key", Kind: "RSA", Size: 3072}))
+	},
+	"a new version of a key": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.NewKeyVersion(ctx, "payments-prod", "signing"))
+	},
+	"a new certificate": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.CreateCertificate(ctx, "payments-prod", azure.CertificateSpec{Name: "new-cert"}))
+	},
+	"an imported certificate": func(f *fixture, ctx context.Context) error {
+		return errorOf(f.ImportCertificate(ctx, "payments-prod", "imported", "hunter2"))
+	},
+}
+
 // Whatever changes something may have to ask Azure for its list of vaults
 // first, to know whether the window may reach the vault. That answer can stall
 // like any other, and the window does not give up on every change. So each
@@ -539,50 +603,7 @@ func TestAYesThatCameTooLate(t *testing.T) {
 // hears that Azure did not answer and that nothing was sent: nobody was asked,
 // and nothing has left.
 func TestEveryChangeHasAnEndForTheFirstListOfVaults(t *testing.T) {
-	const vault = "payments-prod"
-	item := func(_ *azure.Item, err error) error { return err }
-	done := func(_ bool, err error) error { return err }
-	for what, run := range map[string]func(*fixture, context.Context) error{
-		"a new secret or version": func(f *fixture, ctx context.Context) error {
-			return item(f.SaveSecret(ctx, vault, "new-one", "hunter2", nil, azure.Properties{Enabled: true}))
-		},
-		"other properties": func(f *fixture, ctx context.Context) error {
-			return item(f.SaveProperties(ctx, vault, "api-key-00", versionA, azure.Properties{Enabled: true}, azure.Properties{}))
-		},
-		"an older version": func(f *fixture, ctx context.Context) error {
-			return item(f.MakeCurrent(ctx, vault, "api-key-00", versionA))
-		},
-		"a deletion":                  func(f *fixture, ctx context.Context) error { return done(f.DeleteSecret(ctx, vault, "api-key-00")) },
-		"a deletion of a key":         func(f *fixture, ctx context.Context) error { return done(f.DeleteKey(ctx, vault, "signing")) },
-		"a deletion of a certificate": func(f *fixture, ctx context.Context) error { return done(f.DeleteCertificate(ctx, vault, "web")) },
-		"bringing a secret back":      func(f *fixture, ctx context.Context) error { return done(f.RecoverSecret(ctx, vault, "old-key")) },
-		"bringing a key back":         func(f *fixture, ctx context.Context) error { return done(f.RecoverKey(ctx, vault, "old-key")) },
-		"bringing a certificate back": func(f *fixture, ctx context.Context) error { return done(f.RecoverCertificate(ctx, vault, "old-cert")) },
-		"a purge":                     func(f *fixture, ctx context.Context) error { return done(f.PurgeSecret(ctx, vault, "old-key")) },
-		"a purge of a key":            func(f *fixture, ctx context.Context) error { return done(f.PurgeKey(ctx, vault, "old-key")) },
-		"a purge of a certificate":    func(f *fixture, ctx context.Context) error { return done(f.PurgeCertificate(ctx, vault, "old-cert")) },
-		"access":                      func(f *fixture, ctx context.Context) error { return done(f.GrantAccess(ctx, vault)) },
-		"the firewall":                func(f *fixture, ctx context.Context) error { return done(f.AllowAddress(ctx, vault)) },
-		"an access policy": func(f *fixture, ctx context.Context) error {
-			_, err := f.AllowMe(ctx, vault, []azure.Want{{Kind: azure.Secret, Level: azure.Read}})
-			return err
-		},
-		"a role for a time": func(f *fixture, ctx context.Context) error {
-			_, err := f.ActivateRole(ctx, vault, "a role", 60, "on call")
-			return err
-		},
-		"a new key": func(f *fixture, ctx context.Context) error {
-			return item(f.CreateKey(ctx, vault, azure.KeySpec{Name: "new-key", Kind: "RSA", Size: 3072}))
-		},
-		"a new version of a key": func(f *fixture, ctx context.Context) error { return item(f.NewKeyVersion(ctx, vault, "signing")) },
-		"a new certificate": func(f *fixture, ctx context.Context) error {
-			_, err := f.CreateCertificate(ctx, vault, azure.CertificateSpec{Name: "new-cert"})
-			return err
-		},
-		"an imported certificate": func(f *fixture, ctx context.Context) error {
-			return item(f.ImportCertificate(ctx, vault, "imported", "hunter2"))
-		},
-	} {
+	for what, run := range single {
 		t.Run(what, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := start(t, "")
