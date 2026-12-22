@@ -946,6 +946,8 @@ func (held) Close() error { return nil }
 // meanwhile. So each page of that list has two minutes, and so has each page
 // of the other lists that a copy and an import read first: the deleted
 // secrets of the vault that gets new ones, and the vaults that Azure lists.
+// All three ask Azure for that list as well if the session has none, to know
+// whether the window may reach the vault, and it has the same end there.
 // Then the window hears that Azure did not answer and that nothing was sent,
 // and the session is free for the next one.
 func TestAListForAChangeThatNeverEnds(t *testing.T) {
@@ -1004,6 +1006,12 @@ func TestAListForAChangeThatNeverEnds(t *testing.T) {
 		"a copy, what is deleted there":                {copied("payments-dev"), "payments-dev", deleted, 1, "", 0},
 		"a copy, what is deleted there, after the yes": {copied("payments-dev"), "payments-dev", deleted, 2, "", 1},
 		// The first list of vaults is for whether the window may reach the vault.
+		// The session has none yet, so each of them asks Azure for it.
+		"a deletion, whether the window may reach the vault":    {several("a deletion"), "management", vaults, 1, "", 0},
+		"switching off, whether the window may reach the vault": {several("switching off"), "management", vaults, 1, "", 0},
+		"a copy, whether the window may reach the vault":        {copied(""), "management", vaults, 1, "", 0},
+		"an import, whether the window may reach the vault":     {imported, "management", vaults, 1, "", 0},
+		// The second one is for where a copy may go.
 		"a copy, the vaults that Azure lists": {copied(""), "management", vaults, 2, "", 0},
 		"an import, the list":                 {imported, "payments-prod", secrets, 1, "", 0},
 		"an import, a later page":             {imported, "payments-prod", secrets, 1, "25", 0},

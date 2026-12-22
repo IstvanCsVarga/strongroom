@@ -58,7 +58,9 @@ type copies struct {
 // Giving up on this call would cut off a change that is on its way, and lose
 // what was done. So the window asks for an end with StopCreating instead.
 func (s *Service) CopySecrets(ctx context.Context, from string, names []string, to, as string) (*Copied, error) {
-	c, err := s.with(ctx, from)
+	// Nobody can give up on a copy. So if the session has to ask Azure for its
+	// list of vaults first, that list has an end of its own.
+	c, err := s.with(azure.ForChange(ctx), from)
 	if err != nil {
 		return nil, err
 	}

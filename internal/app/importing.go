@@ -45,7 +45,9 @@ type Imported struct {
 // Giving up on this call would cut off a change that is on its way, and lose
 // what was done. So the window asks for an end with StopCreating instead.
 func (s *Service) ImportSecrets(ctx context.Context, vault string) (*Imported, error) {
-	c, err := s.with(ctx, vault)
+	// Nobody can give up on an import. So if the session has to ask Azure for
+	// its list of vaults first, that list has an end of its own.
+	c, err := s.with(azure.ForChange(ctx), vault)
 	if err != nil || s.o.OpenPath == nil {
 		return nil, err
 	}
