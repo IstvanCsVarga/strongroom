@@ -3,6 +3,9 @@ package main
 import (
 	"cmp"
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"maps"
 	"os"
 	"os/exec"
@@ -64,6 +67,27 @@ func TestTheDemoCannotOpenATerminal(t *testing.T) {
 				t.Errorf("%s: with the tags %q it gave %v and\n%s", name, tags, err, out)
 			}
 		}
+	}
+}
+
+// The button for a terminal calls what main gives the service. Without it,
+// the button would end Strongroom.
+func TestTheServiceGetsWhatOpensATerminal(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	given := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		if set, ok := n.(*ast.AssignStmt); ok && len(set.Lhs) == 1 && len(set.Rhs) == 1 {
+			to, _ := set.Lhs[0].(*ast.SelectorExpr)
+			what, _ := set.Rhs[0].(*ast.Ident)
+			given = given || to != nil && what != nil && to.Sel.Name == "OpenTerminal" && what.Name == "openTerminal"
+		}
+		return true
+	})
+	if !given {
+		t.Error("main.go does not give the service openTerminal")
 	}
 }
 

@@ -75,3 +75,23 @@ func TestAProgramIsOnlyTakenFromAFolderWithAFullPath(t *testing.T) {
 		}
 	}
 }
+
+// What Open knows about the computer is what the computer says: the terminal
+// that the user names, their own folder, and where Windows is. It looks for
+// programs in its own way.
+func TestTheComputerThatStrongroomIsOn(t *testing.T) {
+	home, apart := t.TempDir(), t.TempDir()
+	for name, value := range map[string]string{"HOME": home, "USERPROFILE": home, "TERMINAL": "wezterm", "SystemRoot": `C:\Windows`, "PATH": "." + string(os.PathListSeparator) + apart} {
+		t.Setenv(name, value)
+	}
+	program(t, home, "konsole")
+	konsole := program(t, apart, "konsole")
+	t.Chdir(home)
+	s := own()
+	if s.OS != runtime.GOOS || s.Terminal != "wezterm" || s.Home != home || s.Root != `C:\Windows` || s.Temp != "" {
+		t.Errorf("got %+v", s)
+	}
+	if got := s.Find("konsole"); got != konsole {
+		t.Errorf("konsole is found at %q, want %q", got, konsole)
+	}
+}

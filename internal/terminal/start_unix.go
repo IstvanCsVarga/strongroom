@@ -12,6 +12,10 @@ import (
 	"time"
 )
 
+// patience is how long start waits for a program to end. Only the tests
+// change it: a busy computer takes longer to start their program.
+var patience = time.Second
+
 // start runs the plan's program. It waits a little, because what cannot open a
 // terminal says so right away: open on macOS always ends at once, and so do
 // some terminals of Linux, which only ask another program for a window.
@@ -40,7 +44,7 @@ func start(p Plan) error {
 			return fmt.Errorf("%w: %s", err, text)
 		}
 		return err
-	case <-time.After(time.Second):
+	case <-time.After(patience):
 		return nil
 	}
 }

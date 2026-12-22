@@ -15,9 +15,12 @@ import (
 // the variables that it has there. A demo has no Open and nothing that starts a
 // program: its vaults are made up, and az in a terminal for one would ask
 // whoever has that name in the real Azure.
-func Open(v Values) ([]string, error) {
+func Open(v Values) ([]string, error) { return open(own(), v, start) }
+
+// own is the computer that Strongroom is on.
+func own() System {
 	home, _ := os.UserHomeDir() // without one, the terminal starts where Strongroom is
-	return open(System{OS: runtime.GOOS, Find: look, Terminal: os.Getenv("TERMINAL"), Root: os.Getenv("SystemRoot"), Home: home}, v, start)
+	return System{OS: runtime.GOOS, Find: look, Terminal: os.Getenv("TERMINAL"), Root: os.Getenv("SystemRoot"), Home: home}
 }
 
 // errNoFullPath is what start says to a program that is not named by its full

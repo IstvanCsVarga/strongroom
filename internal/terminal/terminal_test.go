@@ -373,6 +373,26 @@ func TestTheScriptIsForTheUserAlone(t *testing.T) {
 	}
 }
 
+// Each terminal has a folder of its own for its script, with a name that
+// nobody knows before. One name for all would be there for somebody else to
+// make first.
+func TestEveryScriptHasAFolderOfItsOwn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no script")
+	}
+	s := on("darwin", nil)
+	s.Temp = t.TempDir()
+	seen := map[string]bool{}
+	for range 3 {
+		if _, err := open(s, listed, func(p Plan) error { seen[filepath.Dir(p.Args[0])] = true; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if left := folders(t, s.Temp); len(seen) != 3 || len(left) != 3 {
+		t.Errorf("three terminals have their scripts in %v, and there are %v", seen, left)
+	}
+}
+
 // Some terminals only ask a program that runs already for a window, and that
 // one is in another folder. A path from where Strongroom is would lead nowhere
 // there, so the script is named by its full path, also if the folder for
