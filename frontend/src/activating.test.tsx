@@ -1052,6 +1052,29 @@ test("a key that is still down when Azure answers does not close what the dialog
   expect(go.ActivateRole).toHaveBeenCalledOnce();
 });
 
+// Enter on the button sends the form, again and again while it is held.
+test("a key that is still down when a request gets no clear answer does not send the request again", async () => {
+  await asked();
+  const enter = (repeat: boolean) => {
+    const on = document.activeElement!;
+    if (fireEvent.keyDown(on, { key: "Enter", code: "Enter", repeat })) fireEvent.click(on);
+  };
+  const sent = request();
+  act(() => send().focus());
+  enter(false);
+  enter(true);
+  await sent.fail(trouble(Reason.Unsure));
+  expect(box().getByRole("alert").textContent).toMatch(/The role may be active/);
+  enter(true);
+  enter(true);
+  expect(go.ActivateRole).toHaveBeenCalledOnce();
+  expect(box().getByRole("alert").textContent).toMatch(/The role may be active/);
+  // Tab still leads on, and once the key has come up, it is a new press.
+  expect(fireEvent.keyDown(document.activeElement!, { key: "Tab", code: "Tab", repeat: true })).toBe(true);
+  enter(false);
+  expect(go.ActivateRole).toHaveBeenCalledTimes(2);
+});
+
 test("what Azure has made of one request says nothing about another", async () => {
   const user = await asked();
   for (const change of [() => user.click(pick("Key Vault Administrator")), () => user.selectOptions(time(), "2 hours"), () => user.type(reason(), "x")]) {

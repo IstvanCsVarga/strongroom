@@ -283,11 +283,12 @@ export function ActivateDialog({ vault, found, secrets, unasked, hold, active, c
               Cancel
             </button>
           )}
-          <button ref={submit} className={sent ? undefined : "primary"} aria-disabled={!ready}>
+          {/* Enter presses again and again while it is held. Whoever holds it to send would send again as soon as
+              an answer is there, and take away what that answer was. Tab still leads on. */}
+          <button ref={submit} className={sent ? undefined : "primary"} aria-disabled={!ready} onKeyDown={(e) => e.repeat && e.key !== "Tab" && e.preventDefault()}>
             {busy ? "Activating…" : "Activate…"}
           </button>
-          {/* It takes the keyboard when Azure has answered. Enter presses again and again while it is held, and would
-              close what nobody has read yet. Tab still leads on. */}
+          {/* It takes the keyboard when Azure has answered. A key that is held would close what nobody has read yet. */}
           {sent && (
             <button ref={done} type="button" className="primary" onKeyDown={(e) => e.repeat && e.key !== "Tab" && e.preventDefault()} onClick={leave}>
               Done
