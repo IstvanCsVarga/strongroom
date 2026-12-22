@@ -138,8 +138,9 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   };
   // The details of an item say what went wrong with a change of it. Whoever has turned to something else by then
   // hears it from the vault. unclear and refused end the sentence about what may have happened, and about what has not.
+  // What is not there any more leaves the list with the next reading, and its details with it, so the vault says that to everybody.
   const apart = (of: Pick<Item, "kind" | "name">, { reason }: Problem, unclear: string, refused: string) => {
-    if (shows(of)) return;
+    if (shows(of) && reason !== Reason.NotFound) return;
     const text =
       reason === Reason.Unsure
         ? `It is not clear whether ${called(of)} ${unclear} Its details say more.`
@@ -323,7 +324,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
       (e) => {
         const problem = tried(e);
         setRemoval({ item: gone, problem });
-        if (problem.reason === Reason.Unsure) refresh();
+        // It may have worked all the same, or the thing is not what the window shows any more.
+        if ([Reason.Unsure, Reason.NotFound, Reason.Other].includes(problem.reason)) refresh();
         apart(gone, problem, "was deleted: it may be gone.", "was not deleted");
       },
     );

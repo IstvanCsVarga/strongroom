@@ -1068,6 +1068,7 @@ test("a key and a certificate that were not deleted stay, and say why where a se
     ["pay", "Delete certificate", go.DeleteCertificate, "certificate", "Key Vault Certificates Officer", "List, Get and Delete"],
   ] as const) {
     await user.click(await row(called));
+    await waitFor(() => expect(go.Versions.mock.calls.some(([, , of]) => of === called)).toBe(true)); // its details have read them
     const button = () => details(called).findByRole("button", { name: label });
     call.mockResolvedValueOnce(false); // a no
     await user.click(await button());
@@ -1076,20 +1077,23 @@ test("a key and a certificate that were not deleted stay, and say why where a se
     for (const [problem, text, looks] of [
       [trouble(Reason.NoRole), new RegExp(`^You may not change ${kind}s here.*${officer}`), false],
       [trouble(Reason.NoPolicy), new RegExp(`Ask someone who manages it for the permissions ${permissions} for ${kind}s\\.`), false],
-      // Go looks once more before it deletes, and says in its own words what it has found.
-      [trouble(Reason.Other, { message: `${called} has changed meanwhile, so it was not deleted. Look at it once more` }), /^That did not work\s*\w+ has changed meanwhile, so it was not deleted\. Look at it once more$/, false],
+      // Go looks once more before it deletes, and says in its own words what it has found. The window shows what
+      // was before, so it reads the vault again: nobody can look once more at what is not shown.
+      [trouble(Reason.Other, { message: `${called} has changed meanwhile, so it was not deleted. Look at it once more` }), /^That did not work\s*\w+ has changed meanwhile, so it was not deleted\. Look at it once more$/, true],
+      [trouble(Reason.NotFound), /^It is not there any more\s*Somebody may have deleted it\./, true],
       // Nobody knows how far it got, so the window looks, and sends nothing again.
       [trouble(Reason.Unsure), new RegExp(`^It is not clear whether that worked\\s*The ${kind} may be gone\\. If it is still in the list in a minute, try again\\.`), true],
     ] as const) {
       const read = reads();
+      const looked = go.Versions.mock.calls.length;
       call.mockClear().mockRejectedValueOnce(problem);
       await user.click(await button());
       const alert = await details(called).findByRole("alert");
       expect(alert.textContent).toMatch(text);
       expect(alert.previousElementSibling!.textContent).toBe(label); // under its button
       expect(screen.queryByText(/Its details say/)).toBeNull(); // they do, and they are open
-      await later(100);
-      expect(reads() - read, `${text}`).toBe(looks ? 1 : 0);
+      await later(200); // the details wait a moment before they read
+      expect([reads() - read, go.Versions.mock.calls.length - looked], `${text}`).toEqual(looks ? [1, 1] : [0, 0]); // the list, and the versions in the details
       expect(call).toHaveBeenCalledOnce();
     }
     expect(rows()).toHaveLength(5);
@@ -1111,6 +1115,36 @@ test("a deletion of a key without a clear answer shows what the vault has then",
   await user.click(await details("signing").findByRole("button", { name: "Delete key" }));
   await waitFor(() => expect(rows()).not.toContain("signing"));
   expect(go.DeleteKey).toHaveBeenCalledOnce();
+});
+
+// Its row leaves the list with the next reading, and with it the details that have said so.
+test("what is not there any more when it is to be deleted or to get a new version leaves the list, and the vault says so", async () => {
+  contents["payments-prod"].push(item(Kind.Key, "wrapping"));
+  const user = await open("payments-prod");
+  await waitFor(() => expect(rows()).toHaveLength(6));
+  const arrive = lists();
+  for (const [called, label, call, said] of [
+    ["signing", "New version", go.NewKeyVersion, "The key signing is not there any more. Somebody may have deleted it."],
+    ["wrapping", "Delete key", go.DeleteKey, "The key wrapping is not there any more. Somebody may have deleted it."],
+    ["pay", "Delete certificate", go.DeleteCertificate, "The certificate pay is not there any more. Somebody may have deleted it."],
+    ["db-password", "Delete secret", go.DeleteSecret, "db-password is not there any more. Somebody may have deleted it."],
+  ] as const) {
+    await user.click(await row(called));
+    call.mockImplementationOnce(async (vault: string) => {
+      contents[vault] = contents[vault].filter((i) => i.name !== called);
+      throw trouble(Reason.NotFound);
+    });
+    await user.click(await details(called).findByRole("button", { name: label }));
+    expect((await details(called).findByRole("alert")).textContent).toMatch(/^It is not there any more/);
+    const line = () => screen.getByText(said).closest("p")!;
+    expect(line().closest("[role=status]")).toBeTruthy();
+    await arrive();
+    expect(rows()).not.toContain(called);
+    expect(screen.queryByRole("region", { name: called })).toBeNull();
+    expect([line().className, line().querySelector("svg") !== null], said).toEqual(["partly", true]); // not as what has worked
+    expect(within(line()).queryByRole("button")).toBeNull();
+  }
+  expect(screen.queryByText(/was deleted|has a new version/)).toBeNull();
 });
 
 /** lists holds every list of the vault back from now on, until what it returns is called for its kind, or for all. */
