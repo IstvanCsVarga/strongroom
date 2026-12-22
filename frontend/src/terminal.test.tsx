@@ -149,6 +149,18 @@ test("the menu of a vault opens a terminal for it, and does not open the vault",
   expect(await screen.findByText("A terminal was opened less than a second ago")).toBeTruthy();
 });
 
+// The list of vaults has no line that could say what the demo does in place of a terminal, as an open vault has.
+test("in the demo, the menu of a vault says that it opens no terminal, and asks Go for none", async () => {
+  go.Settings.mockResolvedValue({ ...settings, demo: true });
+  const user = start();
+  await screen.findByRole("button", { name: "payments-prod" });
+  await rightClick(user, vault("web-prod"));
+  expect(entry("Open a terminal").getAttribute("aria-disabled")).toBe("true");
+  expect(entry("Open a terminal").title).toBe("The demo opens no terminal.");
+  await user.click(entry("Open a terminal"));
+  expect(go.OpenTerminal).not.toHaveBeenCalled();
+});
+
 // The shortcut is for the vault in front, so only its menu names it.
 test("the menu names the shortcut for the vault in front", async () => {
   const user = await open("payments-prod");

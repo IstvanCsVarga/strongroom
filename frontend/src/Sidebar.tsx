@@ -262,11 +262,12 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare
               { label: "Copy address", ...copies, run: () => app.copyAddress({ vault: menu.vault }) },
             ],
             // What an open vault has buttons for. As there, Go only finds the place in the portal of one that Azure lists.
-            // The shortcut for a terminal is for the vault in front.
+            // The shortcut for a terminal is for the vault in front. The demo opens none, and only an open vault has a
+            // line to say so, so its entry here is off and says why.
             [
               { label: "Compare with another vault…", ...copies, run: () => compare(menu.vault) },
               listed(menu.vault) && { label: "Open in the Azure portal", run: () => void service.OpenPortal(menu.vault, Kind.$zero, "").then(null, app.fail) },
-              { label: "Open a terminal", ...copies, ...(menu.vault.toLowerCase() === active && { keys: ["mod", "T"] }), run: () => void service.OpenTerminal(menu.vault).then(null, app.fail) },
+              { label: "Open a terminal", ...copies, ...(app.settings.demo && { off: true, why: "The demo opens no terminal." }), ...(menu.vault.toLowerCase() === active && { keys: ["mod", "T"] }), run: () => void service.OpenTerminal(menu.vault).then(null, app.fail) },
             ],
             [!exact && all.length > 0 && { label: `Look inside all vaults${wanted && ` for ${wanted}`}`, run: inside }],
           ]}
