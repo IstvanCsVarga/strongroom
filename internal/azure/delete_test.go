@@ -314,6 +314,47 @@ func TestOneOfSeveralWithTwoNewestVersions(t *testing.T) {
 	}
 }
 
+// A secret or a key belongs to a certificate if its newest version does. Of
+// two newest versions from the same second nobody can tell which is the
+// current one, and Azure lists them in an order of its own. So if one of them
+// belongs to a certificate, the thing is taken for a certificate's whichever
+// comes first: it is neither deleted nor switched, and says why.
+func TestOneOfTwoNewestVersionsIsACertificates(t *testing.T) {
+	made := t0.Add(time.Hour)
+	for _, first := range []bool{true, false} { // whether Azure lists the certificate's one first
+		pair := func(o *fakeazure.Object) *fakeazure.Object {
+			o.Versions[2].Managed = true
+			if first {
+				o.Versions[1], o.Versions[2] = o.Versions[2], o.Versions[1]
+			}
+			return o
+		}
+		v := vault("myvault")
+		v.Secrets = []*fakeazure.Object{pair(secret("a", &fakeazure.Version{Created: t0, Updated: t0}, &fakeazure.Version{Created: made, Updated: made}, &fakeazure.Version{Created: made, Updated: made}))}
+		v.Keys = []*fakeazure.Object{pair(key("k", &fakeazure.Version{Created: t0, Updated: t0}, &fakeazure.Version{Created: made, Updated: made}, &fakeazure.Version{Created: made, Updated: made}))}
+		az := fakeazure.New(v)
+		client, _ := connect(az)
+		seen := all(t, client, "myvault", Secret)[0]
+		_, look := client.Deletable(t.Context(), "myvault", "a")
+		_, lookAtKey := client.DeletableKey(t.Context(), "myvault", "k")
+		for what, err := range map[string]error{
+			"the look before a deletion":          look,
+			"one of several that are deleted":     client.DeleteListed(t.Context(), "myvault", seen),
+			"one of several that are switched":    client.Enable(t.Context(), "myvault", seen, false),
+			"the look before a key is deleted":    lookAtKey,
+			"the deletion of a key after the yes": client.DeleteKey(t.Context(), "myvault", "k", Removable{}),
+		} {
+			var stays *NotChanged
+			if !errors.As(err, &stays) || !stays.Managed || !strings.Contains(err.Error(), "belongs to a certificate") {
+				t.Errorf("the certificate's one first %t, %s: got %v", first, what, err)
+			}
+		}
+		if c := changes(az); len(c) != 0 {
+			t.Errorf("the certificate's one first %t: sent %v", first, c)
+		}
+	}
+}
+
 func TestDeletedSecretsOnEveryPage(t *testing.T) {
 	v := vault("myvault")
 	for i := range 60 {

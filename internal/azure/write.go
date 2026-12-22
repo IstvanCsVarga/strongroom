@@ -382,7 +382,7 @@ func (c *Client) Enable(ctx context.Context, vault string, listed Item, enabled 
 		return late(looking, err)
 	case len(versions) == 0:
 		return gone(vault, name)
-	case versions[0].Managed:
+	case managed(versions):
 		return &NotChanged{Err: fmt.Errorf("%s belongs to a certificate, and Strongroom leaves those as they are", name), Managed: true}
 	// As for older: Azure lists versions from the same second in an order of its own.
 	case len(versions) > 1 && versions[0].Created.Equal(versions[1].Created):
