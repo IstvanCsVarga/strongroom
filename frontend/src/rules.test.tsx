@@ -45,6 +45,12 @@ test("a time of the organization's that the settings do not offer is the one tha
   expect(line("Clear a copied secret after")).toContain("Your organization allows at most 45 seconds.");
 });
 
+// For a time that it did not understand, Go takes 10 seconds: the shortest that these settings offer. If they offer a shorter one, Go has to follow.
+test("the strictest time is the shortest that the settings offer", async () => {
+  const { select } = await under({ clipboardSeconds: 10 }, { clipboardSeconds: 10 });
+  expect(offered(select("Clear a copied secret after"))).toEqual(["10 seconds"]);
+});
+
 test("updates that the organization has switched off stay off", async () => {
   const { line, select } = await under({ updates: "off" }, { updates: "off", canInstall: false });
   expect(select("New versions").disabled).toBe(true);
