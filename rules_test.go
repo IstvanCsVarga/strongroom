@@ -10,15 +10,22 @@ import (
 	"github.com/IstvanCsVarga/strongroom/internal/policy"
 )
 
+// source reads a file of this repository as text with plain line ends. On
+// Windows git checks the files out with the line ends of Windows.
+func source(t *testing.T, name string) string {
+	t.Helper()
+	src, err := os.ReadFile(filepath.FromSlash(name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.ReplaceAll(string(src), "\r\n", "\n")
+}
+
 // Strongroom keeps to the rules of the computer that it runs on. No test
 // starts the real backend, which opens the user's own settings, so this one
 // reads how it opens them.
 func TestTheAppReadsTheRulesOfItsComputer(t *testing.T) {
-	src, err := os.ReadFile("backend.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(src), `store.OpenUnder(filepath.Join(dir, "Strongroom", "settings.json"), policy.Read())`) {
+	if !strings.Contains(source(t, "backend.go"), `store.OpenUnder(filepath.Join(dir, "Strongroom", "settings.json"), policy.Read())`) {
 		t.Error("the settings are not opened under the rules that policy.Read finds")
 	}
 }
@@ -33,12 +40,9 @@ func TestWhereTheRulesComeFrom(t *testing.T) {
 		"policy_linux.go":   {`func Read() Rules { return fromFile("/etc/strongroom/policy.json", 0) }`},
 		"policy_darwin.go":  {`const bundle = "io.github.istvancsvarga.strongroom"`, `func Read() Rules { return fromPreferences(bundle) }`},
 	} {
-		src, err := os.ReadFile(filepath.Join("internal", "policy", file))
-		if err != nil {
-			t.Fatal(err)
-		}
+		src := source(t, "internal/policy/"+file)
 		for _, line := range lines {
-			if !strings.Contains(string(src), "\n"+line+"\n") {
+			if !strings.Contains(src, "\n"+line+"\n") {
 				t.Errorf("%s does not have the line %q", file, line)
 			}
 		}
@@ -53,11 +57,7 @@ func TestTheStrictestTimeIsTheShortestOffered(t *testing.T) {
 		"frontend/src/SettingsDialog.tsx": fmt.Sprintf("\nconst times = [%d, ", policy.Shortest),
 		"docs/ADMINISTRATORS.md":          fmt.Sprintf("\n| `ClipboardSeconds` | %d seconds, the shortest time that the settings offer |", policy.Shortest),
 	} {
-		src, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(src), line) {
+		if !strings.Contains(source(t, file), line) {
 			t.Errorf("%s does not have %q", file, line)
 		}
 	}
@@ -69,16 +69,13 @@ func TestTheStrictestTimeIsTheShortestOffered(t *testing.T) {
 // about a rule gets two lines of one length and never one word alone, and
 // the ID of an app does not break.
 func TestTheSettingsGiveRulesTheirLines(t *testing.T) {
-	css, err := os.ReadFile("frontend/src/style.css")
-	if err != nil {
-		t.Fatal(err)
-	}
+	css := source(t, "frontend/src/style.css")
 	for class, wants := range map[string][]string{
 		".settings dd.hint":  {"grid-column: 1 / -1;", "text-align: right;", "text-wrap: balance;"},
 		".settings dd.whole": {"grid-column: 1 / -1;", "white-space: nowrap;"},
 		".welcome .whole":    {"white-space: nowrap;"},
 	} {
-		_, rule, _ := strings.Cut(string(css), "\n"+class+" {\n")
+		_, rule, _ := strings.Cut(css, "\n"+class+" {\n")
 		rule, _, _ = strings.Cut(rule, "}")
 		for _, want := range wants {
 			if !strings.Contains(rule, want) {
