@@ -1092,6 +1092,36 @@ test.each([
   }
 });
 
+// What Azure has is the request as it was sent. A change that is taken back makes it that request again.
+test("a request that Azure has is not sent again by a change that is taken back", async () => {
+  const user = await asked();
+  go.ActivateRole.mockResolvedValue(became(Outcome.Waiting, waits));
+  await user.type(reason(), "on call");
+  await user.click(send());
+  await waitFor(() => expect(said()).toBe(waits));
+  for (const [change, back] of [
+    [() => user.type(reason(), "x"), () => user.type(reason(), "{Backspace}")],
+    [() => user.selectOptions(time(), "2 hours"), () => user.selectOptions(time(), "1 hour")],
+    [() => user.click(pick("Key Vault Administrator")), () => user.click(pick("Key Vault Secrets User"))],
+  ]) {
+    await change();
+    expect(said()).toBe("");
+    expect(buttons()).toEqual([["Cancel", ""], ["Activate…", "primary"]]);
+    expect(send().getAttribute("aria-disabled")).toBe("false");
+    await back();
+    expect(said()).toBe(waits);
+    expect(buttons()).toEqual([["Activate…", ""], ["Done", "primary"]]);
+    expect(send().getAttribute("aria-disabled")).toBe("true");
+    await user.click(send());
+    expect(go.ActivateRole).toHaveBeenCalledOnce();
+  }
+  // The keyboard stays with whoever types: the button that comes back does not take it.
+  await user.type(reason(), "x{Backspace}");
+  expect(document.activeElement).toBe(reason());
+  await user.keyboard("{Enter}");
+  expect(go.ActivateRole).toHaveBeenCalledOnce();
+});
+
 const another = "The role that was chosen is not offered any more. Check which one is chosen, then activate it.";
 
 // The role that is chosen is what Go's question will be about. Nobody may find another one there unawares.
@@ -1115,6 +1145,27 @@ test("when the chosen role is not offered any more after the vault was read agai
   expect(said()).toBe("");
   await user.click(send());
   expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Kk55Ll", 60, "on call"]);
+});
+
+// Azure has the request for the role that was chosen then. It says nothing about the one that is chosen now.
+test.each([
+  ["another role", role("Key Vault Crypto User", { handle: "Kk55Ll", reads: [Kind.Key] })],
+  ["the same role for another place", { ...wide, handle: "Kk55Ll", place: Place.InGroup, where: "the whole resource group rg-payments" }],
+])("a request that Azure has does not keep the only role that is left from being asked for: %s", async (_, left) => {
+  const { user, end } = await meanwhile[0][1]();
+  await user.click(await offer());
+  go.ActivateRole.mockResolvedValueOnce(became(Outcome.Waiting, waits));
+  await user.click(send());
+  await waitFor(() => expect(said()).toBe(waits));
+  expect(send().getAttribute("aria-disabled")).toBe("true");
+  go.EligibleRoles.mockResolvedValue({ roles: [left], problem: null }); // the other one is active by now
+  await end();
+  await waitFor(() => expect(said()).toBe(another));
+  expect(chosen()).toEqual([left.name]);
+  expect(send().getAttribute("aria-disabled")).toBe("false");
+  expect(buttons()).toEqual([["Cancel", ""], ["Activate…", "primary"]]);
+  await user.click(send());
+  expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Kk55Ll", 60, ""]);
 });
 
 test("a time that Azure does not give is said at the time, where the keyboard goes", async () => {

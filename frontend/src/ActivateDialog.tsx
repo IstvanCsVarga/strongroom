@@ -96,13 +96,19 @@ export function ActivateDialog({ vault, found, secrets, unasked, hold, active, c
   const [why, setWhy] = useState("");
   const [busy, setBusy] = useState(false);
   const [trouble, setTrouble] = useState<Problem | null>(null);
-  const [said, setSaid] = useState<Activation | null>(null); // what has become of a request after which the dialog stays
+  // What has become of a request after which the dialog stays, and what the request was for. It is said as long as
+  // that is what is chosen: a change that the user takes back makes it the same request again, which Azure has.
+  const [answer, setAnswer] = useState<{ got: Activation; role: EligibleRole; minutes: number; why: string } | null>(null);
+  // Where there is no role to choose any more, the last one that was chosen counts.
+  const last = role ?? wanted;
+  const said = answer && last?.name === answer.role.name && last.where === answer.role.where && minutes === answer.minutes && why === answer.why ? answer.got : null;
   // Whether the roles are read once more, because Go did not know the one that was asked for. That begins a moment
   // after the dialog has asked for it. Until then they are not the roles that Go has found when it looked again.
   const [again, setAgain] = useState<"" | "asked" | "begun">("");
   if (again === "asked" && (found.busy || !roles.length)) setAgain("begun");
   const unsure = useRef(false); // whether a request has got no clear answer here, so that a role may be active
   const submit = useRef<HTMLButtonElement>(null);
+  const done = useRef<HTMLButtonElement>(null);
   const time = useRef<HTMLSelectElement>(null);
   const reason = useRef<HTMLInputElement>(null);
   const label = useId();
@@ -110,15 +116,16 @@ export function ActivateDialog({ vault, found, secrets, unasked, hold, active, c
   // Azure's no to something that the user can change here is said at that field, and the keyboard goes there.
   const tooLong = said?.refusal === Refusal.TooLong;
   const noReason = said?.refusal === Refusal.NeedsReason;
+  const sent = !!said && said.outcome !== Outcome.Refused; // Azure has the request, so there is nothing to cancel
+  // The keyboard goes there when Azure has answered, and not when the user's typing makes it that request again.
   useEffect(() => {
     if (tooLong) time.current!.focus();
     if (noReason) reason.current!.focus();
-  }, [said]);
-  const sent = !!said && said.outcome !== Outcome.Refused; // Azure has the request, so there is nothing to cancel
-  // What was said is about the choice that it was said for.
-  const forget = () => {
+    if (sent) done.current!.focus();
+  }, [answer]);
+  // What went wrong, and what the dialog has looked for, was about the choice as it was then.
+  const changed = () => {
     setTrouble(null);
-    setSaid(null);
     setAgain("");
     setMoved(false);
   };
@@ -133,12 +140,13 @@ export function ActivateDialog({ vault, found, secrets, unasked, hold, active, c
     submit.current!.focus(); // the fields are about to let go of the keyboard
     setBusy(true);
     hold(true);
-    forget();
+    changed();
+    setAnswer(null);
     service.ActivateRole(vault, role.handle, minutes, why).then(
       (got) => {
         setBusy(false);
         if (!got) return hold(false); // the user has said no
-        if (got.outcome !== Outcome.Active && got.refusal !== Refusal.AlreadyActive) return setSaid(got);
+        if (got.outcome !== Outcome.Active && got.refusal !== Refusal.AlreadyActive) return setAnswer({ got, role, minutes, why });
         active(got.message, opens(role));
       },
       (e) => {
@@ -175,7 +183,7 @@ export function ActivateDialog({ vault, found, secrets, unasked, hold, active, c
                   checked={r === role}
                   onChange={() => {
                     want(r);
-                    forget();
+                    changed();
                   }}
                 />
                 <bdi>{r.name}</bdi>{" "}
@@ -196,7 +204,7 @@ export function ActivateDialog({ vault, found, secrets, unasked, hold, active, c
                   value={minutes}
                   onChange={(e) => {
                     setMinutes(Number(e.target.value));
-                    forget();
+                    changed();
                   }}
                 >
                   {times.map((m) => (
@@ -219,7 +227,7 @@ export function ActivateDialog({ vault, found, secrets, unasked, hold, active, c
                 value={why}
                 onChange={(e) => {
                   setWhy(e.target.value);
-                  forget();
+                  changed();
                 }}
               />
             )}
@@ -281,7 +289,7 @@ export function ActivateDialog({ vault, found, secrets, unasked, hold, active, c
           {/* It takes the keyboard when Azure has answered. Enter presses again and again while it is held, and would
               close what nobody has read yet. Tab still leads on. */}
           {sent && (
-            <button type="button" autoFocus className="primary" onKeyDown={(e) => e.repeat && e.key !== "Tab" && e.preventDefault()} onClick={leave}>
+            <button ref={done} type="button" className="primary" onKeyDown={(e) => e.repeat && e.key !== "Tab" && e.preventDefault()} onClick={leave}>
               Done
             </button>
           )}
