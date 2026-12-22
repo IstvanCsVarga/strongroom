@@ -250,4 +250,6 @@ test("where the organization's app can be used, the page for signing in names it
   start();
   expect((await screen.findByText(/Microsoft's own sign-in page/)).textContent).toContain(`The browser opens Microsoft's own sign-in page, for your company's app ${theirs.appId}. If you have run “az login”`);
   expect(document.body.textContent).not.toMatch(/cannot use/);
+  // An ID that breaks in the middle is hard to compare, so it stays in one piece.
+  expect(screen.getByText(theirs.appId).className).toBe("whole");
 });

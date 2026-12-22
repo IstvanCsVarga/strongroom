@@ -1672,6 +1672,10 @@ dialog:has(.comparison) {
 .welcome section small {
   margin-top: 8px;
 }
+/* An ID that breaks in the middle is hard to compare. */
+.welcome .whole {
+  white-space: nowrap;
+}
 
 /* High contrast on Windows takes away all colours and shadows, also those that
    show what is chosen. */

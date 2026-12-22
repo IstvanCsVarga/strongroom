@@ -76,6 +76,7 @@ func TestTheSettingsGiveRulesTheirLines(t *testing.T) {
 	for class, wants := range map[string][]string{
 		".settings dd.hint":  {"grid-column: 1 / -1;", "text-align: right;", "text-wrap: balance;"},
 		".settings dd.whole": {"grid-column: 1 / -1;", "white-space: nowrap;"},
+		".welcome .whole":    {"white-space: nowrap;"},
 	} {
 		_, rule, _ := strings.Cut(string(css), "\n"+class+" {\n")
 		rule, _, _ = strings.Cut(rule, "}")

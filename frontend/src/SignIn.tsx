@@ -32,7 +32,7 @@ export function Welcome({ notices }: { notices: ReactNode }) {
             // Go refuses the browser then, in these words.
             "Your organization's rules name an app that Strongroom cannot use, so only the session of the Azure CLI works here. For that, run “az login” on this computer first."
           ) : (
-            <>The browser opens Microsoft's own sign-in page{appId && <>, for your company's app {appId}</>}. If you have run “az login” on this computer, the Azure CLI's session works as well.</>
+            <>The browser opens Microsoft's own sign-in page{appId && <>, for your company's app <span className="whole">{appId}</span></>}. If you have run “az login” on this computer, the Azure CLI's session works as well.</>
           )}{" "}
           Strongroom talks to Azure{rules.updates !== "off" && ", and asks GitHub whether there is a newer version"}.
         </small>
