@@ -43,6 +43,7 @@ type Props = {
   /** unread tells the vault when it has refused a value so, and with 0 that the details do not say so any more. */
   unread: (at: number) => void;
   due: number; // changes when the user has got a role that reads values: what was refused before says nothing about now
+  allowed: number; // changes when Go has said that the user's access policy allows what they ticked: nor does what was refused for lack of a permission
   close: () => void;
 };
 
@@ -56,7 +57,7 @@ export type Restoring = { name: string; version: string; problem?: Problem };
 export type Renewing = { name: string; problem?: Problem };
 
 /** Details is the panel about one item. Its value is hidden, and gone with it. */
-export function Details({ vault, item, version: wanted = "", turned, again, looks, made, write, copy, remove, removal, restore, restoring, renew, renewing, seen, held, allow, menu, closed, unread, due, close }: Props) {
+export function Details({ vault, item, version: wanted = "", turned, again, looks, made, write, copy, remove, removal, restore, restoring, renew, renewing, seen, held, allow, menu, closed, unread, due, allowed, close }: Props) {
   const app = useContext(AppContext);
   // What a change lacks in the vault's access policies, the user may be able to give themselves. Go decides whether they can.
   const policy = (p: Problem, kind: Kind, level: Level) => (allow && p.reason === Reason.NoPolicy ? { label: "Give yourself an access policy…", run: () => allow(kind, level) } : undefined);
@@ -182,7 +183,7 @@ export function Details({ vault, item, version: wanted = "", turned, again, look
         </p>
       )}
       {item.kind === Kind.Secret && (
-        <Value key={`${app.session.connection} ${version || current.created}`} vault={vault} name={item.name} version={version} older={older} offer={offer} fix={reading} closed={closed} unread={unread} due={due} />
+        <Value key={`${app.session.connection} ${version || current.created}`} vault={vault} name={item.name} version={version} older={older} offer={offer} fix={reading} closed={closed} unread={unread} due={due} allowed={allowed} />
       )}
       {offered}
       {trouble}
@@ -330,7 +331,7 @@ function selectedIn(e: Element): string {
 type Fix = (p: Problem) => Action | undefined;
 
 /** Value shows a secret when asked, for a short time, and never by itself. offer takes what the menu of the secret has from here. */
-function Value({ vault, name, version, older, offer, fix, closed, unread, due }: { vault: string; name: string; version: string; older: boolean; offer: (value: Entry[]) => void; fix: Fix } & Pick<Props, "closed" | "unread" | "due">) {
+function Value({ vault, name, version, older, offer, fix, closed, unread, due, allowed }: { vault: string; name: string; version: string; older: boolean; offer: (value: Entry[]) => void; fix: Fix } & Pick<Props, "closed" | "unread" | "due" | "allowed">) {
   const app = useContext(AppContext);
   const [value, setValue] = useState<string | null>(null);
   const [trouble, setTrouble] = useState<Problem | null>(null);
@@ -371,6 +372,8 @@ function Value({ vault, name, version, older, offer, fix, closed, unread, due }:
   }, [trouble]);
   // What Azure has refused before such a role was the user's says nothing about now. Nobody asks again but the user.
   useEffect(() => setTrouble((old) => (old?.reason === Reason.NoRole ? null : old)), [due]);
+  // Nor does what it has refused for lack of a permission, once the policy allows more.
+  useEffect(() => setTrouble((old) => (old?.reason === Reason.NoPolicy ? null : old)), [allowed]);
 
   // The browser would put it on the clipboard unmarked and for good. It asks
   // where the selection starts, so that can be anywhere in the window. And this

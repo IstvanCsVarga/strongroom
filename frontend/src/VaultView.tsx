@@ -280,6 +280,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
   // what the vault refuses in view, or with what it takes to read a thing or to change it, where the policies did
   // not allow that. Go decides whether the vault is one that a policy helps with: this only offers.
   const [granting, grant] = useState<Want[] | null>(null); // what the dialog for an access policy begins with
+  const [allowed, setAllowed] = useState(0); // how often Go has said that the user's access policy allows what was ticked
   // Only a vault that Azure lists can be changed.
   const fix = !vault
     ? undefined
@@ -301,6 +302,16 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
   // was ticked, no list can tell whether it goes by the policy yet, so the vault only says Go's words, as news.
   const granted = (says: string, wants: Want[]) => {
     grant(null);
+    // What the details say that the vault has refused for lack of a permission was about the policy as it was. It
+    // goes with the dialog, as the refusal of a value goes with the role for it, and the details read again what
+    // they read by themselves, which is never a value. The button that the dialog gives the keyboard back to goes
+    // as well, so the keyboard goes where it goes for a role.
+    const old = <T extends { problem?: Problem }>(was: T | null) => (was?.problem?.reason === Reason.NoPolicy ? null : was);
+    setRemoval(old);
+    setRestoring(old);
+    setRenewing(old);
+    setAllowed((n) => n + 1);
+    park((n) => n + 1);
     const now = latest.current;
     const reads = kinds.filter((k) => wants.some((w) => w.kind === k && w.level === Level.Read));
     const kept = reads.filter((k) => now[k].problem);
@@ -887,7 +898,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
                 )}
               </Table>
               {active && item && <Edge label="Width of the details" value={width} min={sizes.details[0]} max={widest} left follow={beside.follow} keep={beside.keep} />}
-              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} turned={turned} vault={name} item={item} again={again} looks={looks(item.kind)} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item)} removal={removal && id(removal.item) === id(item) ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} renew={() => renew(item.name)} renewing={item.kind === Kind.Key && renewing?.name === item.name ? renewing : undefined} seen={item.kind === Kind.Key && unseen.includes(item.name) ? () => setUnseen((old) => old.filter((k) => k !== item.name)) : undefined} held={held} allow={vault ? (kind, level) => grant([...new Set([Level.Read, level])].map((level) => ({ kind, level }))) : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} closed={unread ? has(unread) : undefined} unread={setUnread} due={due} close={() => select("")} />}
+              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} turned={turned} vault={name} item={item} again={`${again} ${allowed}`} looks={looks(item.kind)} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item)} removal={removal && id(removal.item) === id(item) ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} renew={() => renew(item.name)} renewing={item.kind === Kind.Key && renewing?.name === item.name ? renewing : undefined} seen={item.kind === Kind.Key && unseen.includes(item.name) ? () => setUnseen((old) => old.filter((k) => k !== item.name)) : undefined} held={held} allow={vault ? (kind, level) => grant([...new Set([Level.Read, level])].map((level) => ({ kind, level }))) : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} closed={unread ? has(unread) : undefined} unread={setUnread} due={due} allowed={allowed} close={() => select("")} />}
             </div>
             {/* Below the list and across it, so that the rows stay where they are. What is selected is certain, also in a list that is not
                 complete. It is in one element with the list, so the keyboard goes on in the list when the bar goes away with it. */}

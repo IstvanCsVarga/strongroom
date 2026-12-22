@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { expect, test } from "vitest";
+import { expect, onTestFinished, test } from "vitest";
 import { Kind, Level, Reason, type PolicyChange, type Want } from "./api";
 import { cancelled, contents, go, item, trouble } from "./test/go";
 import { later, open, start } from "./test/setup";
@@ -68,6 +68,30 @@ const escape = () => {
   fireEvent(dialog, new Event("close"));
   return true;
 };
+
+/** handsBack gives the test a dialog as browsers have it: it takes the keyboard, and gives it back when it closes to what had it before, if that is still there. */
+function handsBack() {
+  const { showModal, close } = HTMLDialogElement.prototype;
+  const had = new WeakMap<HTMLDialogElement, Element | null>();
+  HTMLDialogElement.prototype.showModal = function () {
+    had.set(this, document.activeElement);
+    showModal.call(this);
+    this.querySelector<HTMLElement>("input, select, button")?.focus();
+  };
+  HTMLDialogElement.prototype.close = function () {
+    close.call(this);
+    const before = had.get(this);
+    if (before?.isConnected) (before as HTMLElement).focus();
+  };
+  onTestFinished(() => void Object.assign(HTMLDialogElement.prototype, { showModal, close }));
+}
+
+/** key presses Enter where the keyboard is: a button is pressed when the key goes down, and again and again while it is held. */
+const key = (repeat: boolean) => {
+  const on = document.activeElement!;
+  if (fireEvent.keyDown(on, { key: "Enter", code: "Enter", repeat })) fireEvent.click(on);
+};
+const refresh = () => panel().getByRole("button", { name: "Refresh" });
 
 test("a vault that refuses for lack of an access policy offers one, and nothing is asked before the dialog", async () => {
   const user = await refused();
@@ -747,30 +771,142 @@ test.each<[string, string, string, () => { mockRejectedValueOnce: (e: unknown) =
 });
 
 test("after an access policy for a change the vault says Go's words and waits for nothing, and the change is not sent by itself", async () => {
+  handsBack();
   const user = await open("payments-prod", "db-password");
   const alert = await lacking(user, "db-password", "Delete secret", go.DeleteSecret);
-  const button = within(alert).getByRole("button", { name: "Give yourself an access policy…" });
-  await user.click(button);
-  go.AllowMe.mockResolvedValueOnce({ changed: true, message: changed });
+  act(() => within(alert).getByRole("button", { name: "Give yourself an access policy…" }).focus());
+  key(false);
+  let answer!: (got: PolicyChange) => void;
+  go.AllowMe.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
   const reads = go.Items.mock.calls.length;
-  await user.click(send());
-  await closed();
+  act(() => send().focus());
+  key(false);
+  key(true);
+  await act(async () => answer({ changed: true, message: changed }));
+  expect(screen.queryByRole("dialog")).toBeNull();
   expect(go.AllowMe).toHaveBeenCalledExactlyOnceWith("payments-prod", [
     { kind: Kind.Secret, level: Level.Read },
     { kind: Kind.Secret, level: Level.Delete },
   ]);
   const line = screen.getByText(changed).closest("p")!;
   expect([line.className, !!line.closest("[role=status]")]).toEqual(["partly done", true]);
+  // The refusal was about the policy as it was, so it goes with the dialog. The keyboard would come back to its
+  // button, and goes to one that stays and that changes nothing.
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(document.activeElement).toBe(refresh());
+  key(true); // the key is still down
+  key(true);
   await later(30_000);
   expect(go.Items.mock.calls.length).toBe(reads); // the vault is open, so no list tells whether it goes by the policy yet
   expect(screen.queryByText(/Waiting for Azure|still missing|open now/)).toBeNull();
   expect(go.DeleteSecret).toHaveBeenCalledOnce(); // whether to delete now is for the user to say
   expect(rows()).toHaveLength(5);
-  // The refusal stays, with the button that the keyboard comes back to, until the user tries again.
-  expect(details("db-password").getByRole("alert").contains(button)).toBe(true);
   await user.click(details("db-password").getByRole("button", { name: "Delete secret" }));
   await waitFor(() => expect(rows()).toHaveLength(4));
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+// What the vault has refused for lack of a permission says nothing about the policy as it is now.
+test.each<[string, string, (user: User) => Promise<HTMLElement>, () => { mock: { calls: unknown[] } }]>([
+  ["a deletion", "db-password", (user) => lacking(user, "db-password", "Delete secret", go.DeleteSecret), () => go.DeleteSecret],
+  ["a new version of a key", "signing", (user) => lacking(user, "signing", "New version", go.NewKeyVersion), () => go.NewKeyVersion],
+  ["an older version that was to be the current one", "db-password", async (user) => {
+    await user.click(await screen.findByTitle("1".repeat(32)));
+    return lacking(user, "db-password", "Make current", go.MakeCurrent);
+  }, () => go.MakeCurrent],
+  ["a value", "db-password", (user) => lacking(user, "db-password", "Show value", go.Reveal), () => go.Reveal],
+])("the refusal of %s goes with the dialog after a yes, and nothing is asked for again by itself", async (_, name, refuse, call) => {
+  const user = await open("payments-prod", name);
+  await user.click(within(await refuse(user)).getByRole("button", { name: "Give yourself an access policy…" }));
+  go.AllowMe.mockResolvedValueOnce({ changed: false, message: already });
+  await user.click(send());
+  await closed();
+  expect(details(name).queryByRole("alert")).toBeNull();
+  expect(status()).toBe(already);
+  await later(30_000);
+  expect(call().mock.calls).toHaveLength(1);
+  expect(details(name).queryByRole("alert")).toBeNull();
+});
+
+// What a key or a certificate is like and which versions a thing has is no secret, and the details read it by themselves.
+test.each<[string, string, () => typeof go.KeyDetails | typeof go.CertificateDetails | typeof go.Versions, () => HTMLElement | null]>([
+  ["what a key is like", "signing", () => go.KeyDetails, () => details("signing").queryByRole("heading", { name: "Key" })],
+  ["what a certificate is like", "pay", () => go.CertificateDetails, () => details("pay").queryByRole("heading", { name: "Certificate" })],
+  ["the versions of a key", "signing", () => go.Versions, () => details("signing").queryByRole("group", { name: "Versions" })],
+])("the refusal of %s goes with the dialog after a yes, and the details read it again once", async (_, name, call, read) => {
+  (call() as typeof go.Versions).mockRejectedValueOnce(trouble(Reason.NoPolicy));
+  const user = await open("payments-prod", name);
+  await user.click(within(await details(name).findByRole("alert")).getByRole("button", { name: "Give yourself an access policy…" }));
+  expect(read()).toBeNull();
+  const lists = go.Items.mock.calls.length;
+  go.AllowMe.mockResolvedValueOnce({ changed: true, message: changed });
+  await user.click(send());
+  await closed();
+  expect(details(name).queryByRole("alert")).toBeNull();
+  await waitFor(() => expect(read()).toBeTruthy());
+  await later(30_000);
+  expect(call().mock.calls).toHaveLength(2);
+  expect(go.Items.mock.calls.length).toBe(lists); // the vault lists all of it, as before
+  expect(details(name).queryByRole("alert")).toBeNull();
+  expect(status()).toBe(changed);
+});
+
+// A vault that does not go by the policy yet refuses again, and says so as before.
+test("what the details read again after a yes and the vault still refuses is refused as before, with its offer", async () => {
+  go.KeyDetails.mockRejectedValue(trouble(Reason.NoPolicy));
+  const user = await open("payments-prod", "signing");
+  await user.click(within(await details("signing").findByRole("alert")).getByRole("button", { name: "Give yourself an access policy…" }));
+  go.AllowMe.mockResolvedValueOnce({ changed: true, message: changed });
+  await user.click(send());
+  await closed();
+  expect(details("signing").queryByRole("alert")).toBeNull(); // until the vault has answered
+  expect(within(await details("signing").findByRole("alert")).getAllByRole("button").map((b) => b.textContent)).toEqual(["Give yourself an access policy…", "Try again"]);
+  await later(30_000);
+  expect(go.KeyDetails).toHaveBeenCalledTimes(2);
+});
+
+// Only a refusal for lack of a permission was about the policy.
+test("what the details say was refused for another reason stays after a yes", async () => {
+  const user = await open("payments-prod", "db-password");
+  const alerts = () => details("db-password").queryAllByRole("alert").map((alert) => alert.textContent);
+  await user.click(await screen.findByTitle("1".repeat(32))); // an older version
+  go.Reveal.mockRejectedValueOnce(trouble(Reason.Firewall));
+  await user.click(details("db-password").getByRole("button", { name: "Show value" }));
+  go.DeleteSecret.mockRejectedValueOnce(trouble(Reason.NoRole));
+  await user.click(details("db-password").getByRole("button", { name: "Delete secret" }));
+  go.MakeCurrent.mockRejectedValueOnce(trouble(Reason.NoPolicy));
+  await user.click(details("db-password").getByRole("button", { name: "Make current" }));
+  await waitFor(() => expect(alerts()).toHaveLength(3));
+  await user.click(details("db-password").getByRole("button", { name: "Give yourself an access policy…" }));
+  go.AllowMe.mockResolvedValueOnce({ changed: true, message: changed });
+  await user.click(send());
+  await closed();
+  expect(alerts()).toEqual([expect.stringMatching(/^The vault's firewall keeps you out/), expect.stringMatching(/^You may not change secrets hereThe vault uses Azure roles/)]);
+});
+
+// The refusal goes, and with it the button that the dialog would give the keyboard back to. What is nearest then
+// can be a button that makes something.
+test.each<[string, Partial<Record<Kind, Reason>>, "All" | "Keys"]>([
+  ["everything", shut, "All"],
+  ["its keys", { [Kind.Key]: Reason.NoPolicy }, "Keys"],
+])("after a yes to the offer of a vault that keeps %s back, the keyboard is on the button that reads the vault again", async (_, kept, kind) => {
+  handsBack();
+  keeps(kept);
+  const user = await open("payments-prod");
+  if (kind !== "All") await view(user, kind);
+  const offered = await offer();
+  act(() => offered.focus());
+  key(false);
+  let answer!: (got: PolicyChange) => void;
+  go.AllowMe.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+  act(() => send().focus());
+  key(false);
+  key(true);
+  await act(async () => answer({ changed: true, message: changed }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(document.activeElement).toBe(refresh());
+  expect(go.AllowMe).toHaveBeenCalledOnce();
 });
 
 // Go says that the policy allows it, and the vault has refused it all the same: it may not go by the policy yet.
@@ -885,6 +1021,7 @@ test.each<[string, string, () => { mockRejectedValue: (e: unknown) => unknown },
 });
 
 test("after an access policy for a value, no value is read or copied by itself", async () => {
+  handsBack();
   go.Reveal.mockRejectedValueOnce(trouble(Reason.NoPolicy));
   const user = await open("payments-prod", "db-password");
   await user.click(await details("db-password").findByRole("button", { name: "Show value" }));
@@ -893,6 +1030,8 @@ test("after an access policy for a value, no value is read or copied by itself",
   await user.click(send());
   await closed();
   expect(status()).toBe(changed);
+  // The keyboard is not on the buttons of the value, which are next to where the offer was.
+  expect(document.activeElement).toBe(refresh());
   await later(30_000);
   expect(go.Reveal).toHaveBeenCalledOnce();
   expect(go.Copy).not.toHaveBeenCalled();
