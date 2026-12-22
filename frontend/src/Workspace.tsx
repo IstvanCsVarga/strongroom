@@ -97,7 +97,7 @@ export function Workspace({ notices }: { notices: ReactNode }) {
 
   return (
     <div className="workspace">
-      <Sidebar vaults={vaults} active={active} open={open} search={search} ask={setDialog} look={setInside} />
+      <Sidebar vaults={vaults} tabs={tabs} active={active} open={open} search={search} ask={setDialog} look={setInside} />
       <main>
         <div className="tabs" role="tablist" aria-label="Open vaults" onKeyDown={keys}>
           {tabs.map((tab) => (

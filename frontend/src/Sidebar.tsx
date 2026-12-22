@@ -13,6 +13,7 @@ export const typed = { autoComplete: "off", autoCorrect: "off", autoCapitalize: 
 
 type Props = {
   vaults: Loaded<Vault[] | null>;
+  tabs: string[]; // the vaults that are open
   active: string;
   open: (name: string, item?: Target) => void;
   search: RefObject<HTMLInputElement | null>;
@@ -21,7 +22,7 @@ type Props = {
   look: (query: string) => void;
 };
 
-export function Sidebar({ vaults, active, open, search, ask, look }: Props) {
+export function Sidebar({ vaults, tabs, active, open, search, ask, look }: Props) {
   const app = useContext(AppContext);
   const lists = useId();
   const [query, setQuery] = useState("");
@@ -84,6 +85,10 @@ export function Sidebar({ vaults, active, open, search, ask, look }: Props) {
     },
   });
   const fixed = pins.some((p) => p.toLowerCase() === menu?.vault.toLowerCase());
+  // Go copies the name and the address of a vault that Azure lists here, or that
+  // the user has opened. A pinned one can be neither: pins are kept for all tenants.
+  const strange = !!menu && !listed(menu.vault) && !tabs.includes(menu.vault.toLowerCase());
+  const copies = strange ? { off: true, why: "Azure has not listed this vault for you in this tenant. Open it first." } : {};
 
   return (
     <nav className="sidebar" aria-label="Vaults">
@@ -193,8 +198,8 @@ export function Sidebar({ vaults, active, open, search, ask, look }: Props) {
               { label: fixed ? "Unpin" : "Pin", run: () => pin(app, menu.vault, !fixed) },
             ],
             [
-              { label: "Copy name", run: () => app.copyName({ vault: menu.vault }) },
-              { label: "Copy address", run: () => app.copyAddress({ vault: menu.vault }) },
+              { label: "Copy name", ...copies, run: () => app.copyName({ vault: menu.vault }) },
+              { label: "Copy address", ...copies, run: () => app.copyAddress({ vault: menu.vault }) },
             ],
             // As in an open vault: Go only finds the place in the portal of one that Azure lists.
             [listed(menu.vault) && { label: "Open in the Azure portal", run: () => void service.OpenPortal(menu.vault, Kind.$zero, "").then(null, app.fail) }],

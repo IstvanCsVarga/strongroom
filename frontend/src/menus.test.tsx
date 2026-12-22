@@ -388,6 +388,33 @@ test("a vault that Azure does not list has no entry for the portal", async () =>
   expect(entries()).toEqual(["Open", "Unpin", "Copy name", "Copy address", "Look inside all vaults"]);
 });
 
+// A pin is kept for all tenants, and the page can pin any name. Go copies the name and
+// the address of a vault that Azure lists here, or that the user has opened.
+test("the name and the address of a pinned vault that Azure does not list are copied once it is open", async () => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["Build-Agents"] });
+  const user = start();
+  await screen.findByRole("button", { name: "payments-prod" });
+  await rightClick(user, vault("Build-Agents"));
+  for (const copy of [entry("Copy name"), entry("Copy address")]) {
+    expect(copy.getAttribute("aria-disabled")).toBe("true");
+    expect(copy.title).toBe("Azure has not listed this vault for you in this tenant. Open it first.");
+    await user.click(copy);
+  }
+  expect(menu()).toBeTruthy();
+  for (const listed of [entry("Open"), entry("Unpin")]) expect([listed.getAttribute("aria-disabled"), listed.title]).toEqual([null, ""]);
+  await user.click(entry("Open")); // Go asks the user about this one
+  expect(go.AllowVault).toHaveBeenCalledExactlyOnceWith("build-agents");
+  await waitFor(() => expect(tabs()).toEqual(["build-agents (open)"]));
+  for (const name of ["Copy name", "Copy address"]) {
+    await rightClick(user, vault("Build-Agents"));
+    expect([entry(name).getAttribute("aria-disabled"), entry(name).title]).toEqual([null, ""]);
+    await user.click(entry(name));
+    expect(menu()).toBeNull();
+  }
+  expect(go.CopyName.mock.calls).toEqual([["Build-Agents", Kind.$zero, ""]]);
+  expect(go.CopyAddress.mock.calls).toEqual([["Build-Agents", Kind.$zero, "", "", false]]);
+});
+
 test("without a list of vaults there is nothing to look inside", async () => {
   go.Settings.mockResolvedValue({ ...settings, pins: ["build-agents"] });
   go.Vaults.mockResolvedValue([]);
