@@ -608,6 +608,20 @@ test("what Go refuses closes the dialog, is said in its words, and leaves the se
   expect(news()).not.toMatch(/were|was/);
 });
 
+// The way to Go can break while Go is at it. Nobody knows then how far it has come.
+test("a change that ends without an answer of Go has the list read again", async () => {
+  const user = await some("api-token", "db-password", "old-token");
+  go.DeleteSecrets.mockImplementationOnce(async (vault) => {
+    contents[vault] = contents[vault].filter((i) => i.name !== "api-token");
+    throw new TypeError("Load failed");
+  });
+  await user.click(button("Delete…"));
+  expect((await screen.findByRole("alert")).textContent).toBe("That did not workLoad failed");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await waitFor(() => expect(rows()).toEqual(["db-password", "old-token Disabled", "pay", "signing"]));
+  expect(selected()).toEqual(["db-password", "old-token"]);
+});
+
 // A vault that Azure does not list opens when Go says yes to it, and that can be while a change runs in another tab.
 test("a change that runs stays in sight when another vault opens meanwhile", async () => {
   go.Settings.mockResolvedValue({ ...(await go.Settings()), pins: ["build-agents"] });

@@ -270,6 +270,9 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
       (e) => {
         setChanging(null);
         app.fail(e);
+        // What Go refuses comes with its reason, and it has not begun then. Anything else is no answer of Go,
+        // so nobody knows how far it has come, and only the vault can tell.
+        if (!(e as { cause?: unknown } | undefined)?.cause) refresh();
       },
     );
   };
