@@ -2,6 +2,7 @@ import { useContext, useId, useImperativeHandle, useLayoutEffect, useRef, useSta
 import { Kind, type Item } from "./api";
 import { AppContext } from "./context";
 import { away, moment, validity } from "./format";
+import { character, mac } from "./hooks";
 import * as Icon from "./icons";
 import { columns as all, id, tagged, type Column, type Order } from "./items";
 import { asks, pointer, under, type At } from "./Menu";
@@ -39,9 +40,11 @@ type Props = {
   choose: () => void; // other columns
   order: Order;
   sort: (o: Order) => void;
-  selected: string;
-  select: (item: string) => void;
-  /** menu is called for the menu of an item, which is the selected one by then. */
+  selected: string; // the row that the keyboard is on: the selected one, or of several the one that was selected last
+  several: ReadonlySet<string>; // all the selected rows, if there is more than one
+  /** select is for one row alone, or with all of them for several, of which it is the last. */
+  select: (item: string, all?: ReadonlySet<string>) => void;
+  /** menu is called for the menu of an item, which is the selected one by then, or without an item for the menu of several. */
   menu: (item: string, at: At) => void;
   handle: Ref<TableHandle>;
   children: ReactNode; // what to show without any items
@@ -50,7 +53,7 @@ type Props = {
 const find = (items: Item[], it: string) => (it ? items.findIndex((i) => id(i) === it) : -1);
 
 /** Table draws only the rows that can be seen, so that size does not matter. */
-export function Table({ vault, items, busy, asked, columns, choose, order, sort, selected, select, menu, handle, children }: Props) {
+export function Table({ vault, items, busy, asked, columns, choose, order, sort, selected, several, select, menu, handle, children }: Props) {
   const app = useContext(AppContext);
   const box = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ top: 0, height: 800, width: 0 });
@@ -58,6 +61,7 @@ export function Table({ vault, items, busy, asked, columns, choose, order, sort,
   const at = find(items, selected);
   const place = useRef(-1); // the row to go on from, also after the details are closed
   if (at >= 0) place.current = at;
+  const start = useRef(""); // of several rows, the one that Shift selects from
   const pointed = useRef(""); // the item under the pointer
 
   // An effect that comes later would still be measuring when the table is gone.
@@ -83,6 +87,30 @@ export function Table({ vault, items, busy, asked, columns, choose, order, sort,
     const row = Math.max(0, Math.min(items.length - 1, to));
     select(id(items[row]));
     reveal(row);
+  };
+  // From the row that was selected before Shift went down to this one, as the list has them.
+  const reach = (to: number) => {
+    if (!items.length) return;
+    const row = Math.max(0, Math.min(items.length - 1, to));
+    if (!several.size) start.current = selected;
+    const from = find(items, start.current);
+    if (from < 0 || from === row) return go(row);
+    select(id(items[row]), new Set(items.slice(Math.min(from, row), Math.max(from, row) + 1).map(id)));
+    reveal(row);
+  };
+  // One row more, or one less. It is where Shift selects from then, also if it is out.
+  const toggle = (row: number) => {
+    const it = id(items[row]);
+    const all = new Set(several.size ? several : at >= 0 ? [selected] : []);
+    if (!all.delete(it)) all.add(it);
+    start.current = it;
+    if (all.size > 1) select(it, all);
+    else select([...all][0] ?? "");
+  };
+  const everything = () => {
+    if (items.length < 2) return go(0);
+    start.current = selected;
+    select(selected, new Set(items.map(id)));
   };
   useImperativeHandle(handle, () => ({
     focus: () => box.current!.focus(),
@@ -118,17 +146,22 @@ export function Table({ vault, items, busy, asked, columns, choose, order, sort,
   }, [items, asked, selected]);
 
   const keys = (e: KeyboardEvent) => {
-    // The key for menus is about the selected row, as the arrows are.
-    if (asks(e) && at >= 0) {
+    // The key for menus is about what is selected, as the arrows are.
+    if (asks(e) && (several.size || at >= 0)) {
       e.preventDefault(); // the system would open its own
-      return menu(selected, under(document.getElementById(`${rowId}${at}`) ?? box.current!));
+      return menu(several.size ? "" : selected, under(document.getElementById(`${rowId}${at}`) ?? box.current!));
+    }
+    // Only here, where no field has the keyboard: a field selects its own text with this.
+    if ((mac ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey && character(e.nativeEvent) === "a") {
+      e.preventDefault(); // the browser would select all text in the window
+      return everything();
     }
     const page = Math.max(1, Math.floor(view.height / height) - 2);
     const from = place.current;
     const to = { ArrowDown: from + 1, ArrowUp: from - 1, PageDown: from + page, PageUp: from - page, Home: 0, End: items.length - 1 }[e.key];
     if (to === undefined || e.metaKey || e.ctrlKey || e.altKey) return;
     e.preventDefault();
-    go(to);
+    (e.shiftKey ? reach : go)(to);
   };
 
   const first = Math.max(0, Math.floor(view.top / height) - spare);
@@ -161,6 +194,7 @@ export function Table({ vault, items, busy, asked, columns, choose, order, sort,
       className="table"
       role="grid"
       aria-label={`Contents of ${vault}`}
+      aria-multiselectable="true"
       aria-rowcount={busy ? -1 : items.length + 1} // -1 means that nobody knows yet
       aria-activedescendant={at >= first && at < last ? `${rowId}${at}` : undefined}
       tabIndex={0}
@@ -194,15 +228,19 @@ export function Table({ vault, items, busy, asked, columns, choose, order, sort,
               role="row"
               className="row"
               aria-rowindex={row + 2}
-              aria-selected={row === at}
+              aria-selected={several.size ? several.has(id(item)) : row === at}
+              data-active={row === at || undefined}
               style={{ ...widths, transform: `translateY(${row * height}px)` }}
-              onClick={() => go(row)}
+              // On a Mac, Ctrl and a click are the other button of the mouse, which asks for the menu.
+              onClick={(e) => (e.shiftKey ? reach(row) : (mac ? e.metaKey : e.ctrlKey) ? toggle(row) : go(row))}
               onContextMenu={(e) => {
                 e.preventDefault();
+                // On one of several selected rows it is about all of them.
+                if (several.has(id(item))) return menu("", pointer(e));
                 // As a click would, but not on the row that is selected already. That
                 // would be turning to it anew, and its details may show another
                 // version than the current one, which the menu is about then.
-                if (row !== at) go(row);
+                if (several.size || row !== at) go(row);
                 menu(id(item), pointer(e));
               }}
               onMouseEnter={() => (pointed.current = id(item))}

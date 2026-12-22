@@ -837,10 +837,11 @@ button.quiet:hover {
   overflow-anchor: none; /* the table sees to that itself */
   outline-offset: -2px;
 }
-.table:focus-visible:has([aria-selected="true"]) {
+/* The keyboard is on one row, also when several are selected. */
+.table:focus-visible:has([data-active]) {
   outline: 0;
 }
-.table:focus-visible [aria-selected="true"] {
+.table:focus-visible [data-active] {
   box-shadow: inset 0 0 0 2px var(--accent);
 }
 .nothing,
@@ -1643,7 +1644,7 @@ dialog:has(.comparison) {
     background: none !important;
     color: inherit !important;
   }
-  .table:focus-visible:has([aria-selected="true"]) {
+  .table:focus-visible:has([data-active]) {
     outline: 2px solid Highlight;
   }
 }

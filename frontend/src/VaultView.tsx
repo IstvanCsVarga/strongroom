@@ -23,6 +23,8 @@ import { capital, help, roleFor, Trouble } from "./Trouble";
 /** listed names kinds at the start of a sentence. */
 const listed = (these: Kind[]) => capital(these.map((k) => plural[k].toLowerCase()).join(" and "));
 
+const none: ReadonlySet<string> = new Set();
+
 const pause = 10_000; // between two looks at whether a vault lets the user in by now
 const patience = 600_000; // which is what Azure says that new roles can take
 
@@ -66,7 +68,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const [importing, setImporting] = useState(false);
   const [copying, copy] = useState<Copying | null>(null);
   const [comparing, compare] = useState(false);
-  const [picked, pick] = useState("");
+  const [picked, pick] = useState(""); // the selected item, or of several the one that was selected last
+  const [more, setMore] = useState(none); // all the selected ones, if they are several
   const [sought, seek] = useState(goal); // until the user turns to something else
   const [writing, write] = useState<Writing | null>(null);
   const [saved, setSaved] = useState<Item>();
@@ -91,15 +94,28 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   // The secret and the key of a certificate are not in the list, but it is.
   const same = (kind: Kind) => everything.find((i) => i.kind === kind && i.name.toLowerCase() === sought?.name.toLowerCase());
   const target = sought && (same(sought.kind) ?? same(Kind.Certificate));
-  const selected = sought ? (target ? id(target) : "") : picked;
-  const select = (id: string) => {
+  // Of several, only those count that the list shows: nobody acts on what they cannot see.
+  const picks = useMemo(() => (more.size ? shown.filter((i) => more.has(id(i))) : []), [more, shown]);
+  const several = picks.length > 1;
+  const chosen = useMemo(() => (picks.length < more.size ? new Set(picks.map(id)) : more), [picks]);
+  // What has left the list has left the selection, and does not come back with it. One that is left is selected as one is.
+  const one = more.size && !several ? (picks[0] ? id(picks[0]) : "") : picked;
+  useEffect(() => {
+    if (chosen === more) return;
+    setMore(several ? chosen : none);
+    pick(one);
+  }, [chosen]);
+  const selected = sought ? (target ? id(target) : "") : one;
+  const select = (id: string, all = none) => {
     seek(null);
     pick(id);
+    setMore(all);
     setRemoval((old) => (old?.problem ? null : old));
     setRestoring((old) => (old?.problem ? null : old));
     setNews(null);
   };
-  const item = shown.find((i) => id(i) === selected);
+  // The details are about one item, and so are their buttons.
+  const item = several ? undefined : shown.find((i) => id(i) === selected);
   // What takes the details of an item away takes its menu along, and that does not come back with them.
   const about = active && item ? selected : "";
   useEffect(() => setMenu((old) => (old?.of === about ? old : null)), [about]);
@@ -108,6 +124,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     if (!goal) return;
     seek(goal);
     pick("");
+    setMore(none);
     setQuery("");
     setKind(Kind.$zero);
     keep([]);
@@ -288,7 +305,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
           "mod+f": () => enter(search.current),
           "mod+r": refresh,
           f5: refresh,
-          escape: () => (selected || sought ? select("") : setQuery("")),
+          escape: () => (selected || sought || several ? select("") : setQuery("")),
         }
       : {},
   );
@@ -392,6 +409,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
             </p>
           )}
           {problem ? <p className="partly">{capital(problem.message)}</p> : found && settled && <p className="unseen">{shown.length || "Nothing"} found</p>}
+          {several && <p className="unseen">{picks.length.toLocaleString("en")} selected</p>}
           {lost && (
             <p className="partly">
               <Icon.Warning />
@@ -437,7 +455,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
           </div>
         ) : (
           <div className="contents">
-            <Table vault={name} items={shown} busy={busy} asked={asked} columns={columns} choose={() => choose(true)} order={order} sort={setOrder} selected={selected} select={select} menu={(of, at) => setMenu({ of, at })} handle={table}>
+            <Table vault={name} items={shown} busy={busy} asked={asked} columns={columns} choose={() => choose(true)} order={order} sort={setOrder} selected={selected} several={several ? chosen : none} select={select} menu={(of, at) => of && setMenu({ of, at })} handle={table}>
               {busy ? (
                 <div className="skeleton">
                   <span className="unseen">Loading {name}…</span>
