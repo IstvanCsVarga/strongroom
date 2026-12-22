@@ -115,6 +115,9 @@ Use Ctrl instead of ⌘ on Windows and Linux.
 | ⌘R | Refresh |
 | ⌘W | Close the vault |
 | ⌘, | Settings |
+| ⇧F10 | The menu that a right click opens |
+
+A right click on a vault, on a tab or on something in a vault opens a menu with what you can do there.
 
 ## Security
 
