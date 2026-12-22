@@ -54,6 +54,15 @@ func (s *Service) CreateCertificate(ctx context.Context, vault string, spec azur
 	// the quotes.
 	q := Question{Title: "Create the certificate " + spec.Name + "?", Action: "Create"}
 	q.Text = fmt.Sprintf("In %s, for %q, with %s. It signs itself: no certificate authority stands behind it.", vault, spec.CommonName, sized(spec.Key()))
+	months := "1 month"
+	if spec.Months != 1 {
+		months = strconv.Itoa(spec.Months) + " months"
+	}
+	q.Text += "\nIt is valid for " + months + " and is switched on at once. Azure renews it by itself when 80% of that time is over, with a new key." +
+		"\nIts private key can be exported as a PKCS #12 file by whoever may read the secrets of " + vault + "."
+	// The host names come from the window as well, and there can be many
+	// long ones. They come last, so that they push nothing out of sight
+	// that Strongroom itself says.
 	switch len(spec.Names) {
 	case 0:
 		q.Text += "\nIt is for no host names."
@@ -62,12 +71,6 @@ func (s *Service) CreateCertificate(ctx context.Context, vault string, spec azur
 	default:
 		q.Text += "\nIt is for the host names " + strings.Join(spec.Names, ", ") + "."
 	}
-	months := "1 month"
-	if spec.Months != 1 {
-		months = strconv.Itoa(spec.Months) + " months"
-	}
-	q.Text += "\nIt is valid for " + months + " and is switched on at once. Azure renews it by itself when 80% of that time is over, with a new key." +
-		"\nIts private key can be exported as a PKCS #12 file by whoever may read the secrets of " + vault + "."
 	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {
 		return nil, s.fail(c, err)
 	}

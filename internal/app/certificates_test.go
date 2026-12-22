@@ -78,8 +78,8 @@ func TestCreateCertificate(t *testing.T) {
 	}
 	const rest = " Azure renews it by itself when 80% of that time is over, with a new key.\nIts private key can be exported as a PKCS #12 file by whoever may read the secrets of payments-prod."
 	if want := []Question{
-		{"Create the certificate new-cert?", "In payments-prod, for \"shop.contoso.com\", with an EC key on the curve P-384. It signs itself: no certificate authority stands behind it.\nIt is for the host names shop.contoso.com, *.shop.contoso.com.\nIt is valid for 12 months and is switched on at once." + rest, "Create"},
-		{"Create the certificate for-a-month?", "In payments-prod, for \"Build agents\", with an RSA key of 2048 bits. It signs itself: no certificate authority stands behind it.\nIt is for no host names.\nIt is valid for 1 month and is switched on at once." + rest, "Create"},
+		{"Create the certificate new-cert?", "In payments-prod, for \"shop.contoso.com\", with an EC key on the curve P-384. It signs itself: no certificate authority stands behind it.\nIt is valid for 12 months and is switched on at once." + rest + "\nIt is for the host names shop.contoso.com, *.shop.contoso.com.", "Create"},
+		{"Create the certificate for-a-month?", "In payments-prod, for \"Build agents\", with an RSA key of 2048 bits. It signs itself: no certificate authority stands behind it.\nIt is valid for 1 month and is switched on at once." + rest + "\nIt is for no host names.", "Create"},
 	}; !reflect.DeepEqual(f.questions, want) {
 		t.Errorf("asked %+v", f.questions)
 	}
@@ -111,6 +111,32 @@ func TestCreateCertificate(t *testing.T) {
 	spec.Name = "another"
 	if got, err := f.CreateCertificate(ctx, vault, spec); got != nil || reason(err) != azure.NoRole {
 		t.Errorf("got %+v, %v", got, err)
+	}
+}
+
+// The host names of a new certificate come from the window, and ten of them
+// can have 2,500 characters. Whoever reads a long question may stop before
+// its end. So everything that Strongroom itself says about the certificate
+// stands in front of them, and they come last, as what a file says about
+// itself does in the question about an import.
+func TestTheHostNamesOfANewCertificateComeLast(t *testing.T) {
+	f := signedIn(t)
+	f.answer = func(Question) bool { return false }
+	label := strings.Repeat("a", 60)
+	var names []string
+	for i := range 10 {
+		names = append(names, fmt.Sprintf("%d%s.%s.%s.%s.com", i, label, label, label, label))
+	}
+	got, err := f.CreateCertificate(t.Context(), "payments-prod", azure.CertificateSpec{Name: "many", CommonName: "shop.contoso.com", Names: names, Months: 12, Kind: "EC", Curve: "P-256"})
+	if got != nil || err != nil || len(f.questions) != 1 {
+		t.Fatalf("got %+v, %v after %d questions", got, err, len(f.questions))
+	}
+	want := "In payments-prod, for \"shop.contoso.com\", with an EC key on the curve P-256. It signs itself: no certificate authority stands behind it." +
+		"\nIt is valid for 12 months and is switched on at once. Azure renews it by itself when 80% of that time is over, with a new key." +
+		"\nIts private key can be exported as a PKCS #12 file by whoever may read the secrets of payments-prod." +
+		"\nIt is for the host names " + strings.Join(names, ", ") + "."
+	if f.questions[0].Text != want {
+		t.Errorf("asked %q", f.questions[0].Text)
 	}
 }
 
