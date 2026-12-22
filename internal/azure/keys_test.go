@@ -98,6 +98,10 @@ var keyChanges = map[string]struct {
 		_, err := c.NewKeyVersion(ctx, "myvault", "k", Renewable{Like: KeySpec{Name: "k", Kind: "EC", Curve: "P-256"}, Operations: []string{"sign", "verify"}, version: only})
 		return err
 	}, "keys/create/action"},
+	"CreateCertificate": {func(ctx context.Context, c *Client) error {
+		_, err := c.CreateCertificate(ctx, "myvault", wanted(nil))
+		return err
+	}, "certificates/create/action"},
 }
 
 // A change to a key or a certificate that Azure refuses is told as what the

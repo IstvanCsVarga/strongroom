@@ -965,7 +965,8 @@ func TestWritesAreRefused(t *testing.T) {
 	err12 := keyChanges["DeleteCertificate"].do(t.Context(), client)
 	err13 := keyChanges["CreateKey"].do(t.Context(), client)
 	err14 := keyChanges["NewKeyVersion"].do(t.Context(), client)
-	for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8, err9, err10, err11, err12, err13, err14} {
+	err15 := keyChanges["CreateCertificate"].do(t.Context(), client)
+	for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8, err9, err10, err11, err12, err13, err14, err15} {
 		if p := Explain(err); p == nil || p.Reason != NoRole {
 			t.Errorf("%d: got %+v", i, p)
 		}
@@ -1022,7 +1023,8 @@ func TestWritesCheckNames(t *testing.T) {
 		_, err19 := client.CreateKey(t.Context(), tt[0], KeySpec{Name: tt[1], Kind: "RSA", Size: 2048})
 		_, err20 := client.Renewable(t.Context(), tt[0], tt[1])
 		_, err21 := client.NewKeyVersion(t.Context(), tt[0], tt[1], Renewable{Like: KeySpec{Name: tt[1], Kind: "RSA", Size: 2048}})
-		if err2 == nil || err3 == nil || err4 == nil || err5 == nil || err6 == nil || err7 == nil || err8 == nil || err9 == nil || err10 == nil || err11 == nil || err12 == nil || err13 == nil || err14 == nil || err15 == nil || err16 == nil || err17 == nil || err18 == nil || err19 == nil || err20 == nil || err21 == nil {
+		_, err22 := client.CreateCertificate(t.Context(), tt[0], wanted(func(s *CertificateSpec) { s.Name = tt[1] }))
+		if err2 == nil || err3 == nil || err4 == nil || err5 == nil || err6 == nil || err7 == nil || err8 == nil || err9 == nil || err10 == nil || err11 == nil || err12 == nil || err13 == nil || err14 == nil || err15 == nil || err16 == nil || err17 == nil || err18 == nil || err19 == nil || err20 == nil || err21 == nil || err22 == nil {
 			t.Errorf("wrote %v", tt)
 		}
 	}
@@ -1180,6 +1182,9 @@ func TestAChangeThatWasNotSent(t *testing.T) {
 		}, false, "/certificates/cert/"},
 		"CreateKey":     {func(c *Client, _ Vault) error { return keyChanges["CreateKey"].do(t.Context(), c) }, false, "/keys/new/versions"},
 		"NewKeyVersion": {func(c *Client, _ Vault) error { return keyChanges["NewKeyVersion"].do(t.Context(), c) }, false, "/keys/k/"},
+		"CreateCertificate": {func(c *Client, _ Vault) error {
+			return keyChanges["CreateCertificate"].do(t.Context(), c)
+		}, false, "/certificates/new/versions"},
 	} {
 		for how, tt := range map[string]struct {
 			token  error                          // what asking for the change's token ends in
@@ -1281,6 +1286,9 @@ func TestAChangeThatWasGivenUpBeforeItWasSent(t *testing.T) {
 		}, false, "/certificates/cert/"},
 		"CreateKey":     {func(ctx context.Context, c *Client, _ Vault) error { return keyChanges["CreateKey"].do(ctx, c) }, false, "/keys/new/versions"},
 		"NewKeyVersion": {func(ctx context.Context, c *Client, _ Vault) error { return keyChanges["NewKeyVersion"].do(ctx, c) }, false, "/keys/k/"},
+		"CreateCertificate": {func(ctx context.Context, c *Client, _ Vault) error {
+			return keyChanges["CreateCertificate"].do(ctx, c)
+		}, false, "/certificates/new/versions"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := vault("myvault")
@@ -1367,6 +1375,9 @@ func TestAChangeThatAzureWantsANewSignInFor(t *testing.T) {
 		}, false},
 		"CreateKey":     {func(c *Client, _ Vault) error { return keyChanges["CreateKey"].do(t.Context(), c) }, false},
 		"NewKeyVersion": {func(c *Client, _ Vault) error { return keyChanges["NewKeyVersion"].do(t.Context(), c) }, false},
+		"CreateCertificate": {func(c *Client, _ Vault) error {
+			return keyChanges["CreateCertificate"].do(t.Context(), c)
+		}, false},
 	} {
 		for how, tt := range map[string]struct {
 			tries []func(http.ResponseWriter) // what each try gets, and every later one what the last one got
@@ -1548,6 +1559,9 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 		"GrantReading":  {func(c *Client, v Vault) error { return c.GrantReading(t.Context(), v, user) }, true, true},
 		"AllowAddress":  {func(c *Client, v Vault) error { return c.AllowAddress(t.Context(), v, fakeazure.Address) }, true, false},
 		"Activate":      {func(c *Client, v Vault) error { return activate(t.Context(), c, v) }, false, false},
+		"CreateCertificate": {func(c *Client, _ Vault) error {
+			return keyChanges["CreateCertificate"].do(t.Context(), c)
+		}, true, false},
 	} {
 		for how, tt := range map[string]struct {
 			status  int
@@ -1669,6 +1683,7 @@ func TestAChangeWhoseAnswerNeverEnds(t *testing.T) {
 		"NewKeyVersion":     {keyChanges["NewKeyVersion"].do, 2},
 		"DeleteKey":         {keyChanges["DeleteKey"].do, 2},
 		"DeleteCertificate": {keyChanges["DeleteCertificate"].do, 1}, // its secret goes with it
+		"CreateCertificate": {keyChanges["CreateCertificate"].do, 2}, // Azure makes it, and its secret, later
 	} {
 		change := tt.change
 		t.Run(name, func(t *testing.T) {
@@ -1784,6 +1799,9 @@ func TestAReadForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 		}, true},
 		"DeleteCertificate, the certificate": {keyChanges["DeleteCertificate"].do, func(r *http.Request) bool {
 			return r.URL.Path == "/certificates/cert/"
+		}, true},
+		"CreateCertificate, the name": {keyChanges["CreateCertificate"].do, func(r *http.Request) bool {
+			return r.URL.Path == "/certificates/new/versions"
 		}, true},
 	} {
 		t.Run(name, func(t *testing.T) {

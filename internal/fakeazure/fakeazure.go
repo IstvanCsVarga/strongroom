@@ -80,6 +80,12 @@ type Azure struct {
 	// NoLicence means that the tenant has no licence for roles that are given
 	// for a time, so that Azure answers no question about them.
 	NoLicence bool
+	// Looks is how often somebody has to ask how far a certificate is before
+	// the vault has made it. Once if it is zero.
+	Looks int
+	// Ends is how the making of a certificate ends if not in a certificate:
+	// Fails, Stopped, or Stalls if it does not end.
+	Ends string
 }
 
 type Vault struct {
@@ -112,6 +118,7 @@ type Vault struct {
 	NoPurge             bool // the user may not purge, whatever else they may do
 
 	changed time.Time // when its roles or its firewall changed
+	making  []*making // the certificates that it was asked to make
 }
 
 // Deleted is a secret that a vault still keeps.
@@ -124,6 +131,9 @@ type Deleted struct {
 type Object struct {
 	Name     string
 	Versions []*Version
+	// Policy is the policy of a certificate that the vault has made, as it was
+	// asked for.
+	Policy map[string]any
 
 	back time.Time // when it was brought back
 }
@@ -169,6 +179,8 @@ func New(vaults ...*Vault) *Azure {
 	a.data.HandleFunc("POST /keys/{name}/create", a.createKey)
 	a.data.HandleFunc("DELETE /keys/{name}", a.remove("keys"))
 	a.data.HandleFunc("DELETE /certificates/{name}", a.remove("certificates"))
+	a.data.HandleFunc("POST /certificates/{name}/create", a.createCertificate)
+	a.data.HandleFunc("GET /certificates/{name}/pending", a.pendingCertificate)
 	for _, kind := range []string{"secrets", "keys", "certificates"} {
 		a.data.HandleFunc("GET /"+kind, a.list(kind))
 		a.data.HandleFunc("GET /deleted"+kind, a.listDeleted(kind))
@@ -304,6 +316,8 @@ func action(r *http.Request) string {
 		return "Microsoft.KeyVault/vaults/" + kind + "/delete"
 	case r.Method == http.MethodPost && kind == "keys" && strings.HasSuffix(r.URL.Path, "/create"):
 		return "Microsoft.KeyVault/vaults/keys/create/action"
+	case r.Method == http.MethodPost && kind == "certificates" && strings.HasSuffix(r.URL.Path, "/create"):
+		return "Microsoft.KeyVault/vaults/certificates/create/action"
 	}
 	return "Microsoft.KeyVault/vaults/secrets/setSecret/action"
 }
@@ -515,6 +529,9 @@ func whole(v *Vault, kind string, o *Object, ver *Version) map[string]any {
 // policyOf is the one policy that a certificate has for all its versions. It does
 // not come along with a version that was asked for.
 func policyOf(o *Object) map[string]any {
+	if o.Policy != nil {
+		return o.Policy
+	}
 	last := o.Versions[len(o.Versions)-1]
 	return map[string]any{
 		"key_props":    map[string]any{"exportable": !last.Locked},
