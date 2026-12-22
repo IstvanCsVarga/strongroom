@@ -143,9 +143,26 @@ func (s *Service) fail(c *connection, err error) error {
 	return failure{s.explain(c, err, "")}
 }
 
+// mostSaid is how many bytes of what went wrong the window gets, which is far
+// more than Azure's words take. An error can hold what the window has sent,
+// or what something has answered in Azure's place. Either can be megabytes,
+// and an error goes to the window and into the log.
+const (
+	mostSaid = 4000
+	leftOut  = "… Strongroom has left the rest out."
+)
+
 // explain sorts an error. If the user has to sign in, they go to tenant
 // afterwards, or back to where they are if it is empty.
 func (s *Service) explain(c *connection, err error, tenant auth.TenantID) *Problem {
+	p := s.sorted(c, err, tenant)
+	if p != nil && len(p.Message) > mostSaid {
+		p.Message = strings.ToValidUTF8(p.Message[:mostSaid], "") + leftOut
+	}
+	return p
+}
+
+func (s *Service) sorted(c *connection, err error, tenant auth.TenantID) *Problem {
 	if err == nil {
 		return nil
 	}
