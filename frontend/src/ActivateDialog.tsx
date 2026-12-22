@@ -1,5 +1,5 @@
 import { useContext, useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { Outcome, Place, problem, Reason, Refusal, service, type Activation, type Eligibility, type EligibleRole, type Problem } from "./api";
+import { Outcome, Place, problem, Reason, Refusal, service, type Activation, type Eligibility, type EligibleRole, type Kind, type Problem } from "./api";
 import { AppContext } from "./context";
 import { Dialog } from "./Dialog";
 import { date } from "./format";
@@ -20,10 +20,11 @@ type Props = {
   /** hold keeps the dialog whatever becomes of the vault: a request is with Go, and only the dialog says what comes of it. */
   hold: () => void;
   /**
-   * active gets what Go says once a role is active: the vault can take some minutes to open then. It gets nothing if
-   * the role only may be active. Either way the vault is read again, and the dialog goes.
+   * active gets what Go says once a role is active, and what of the vault that role opens: that can take some
+   * minutes then. It gets nothing if the role only may be active. Either way the vault is read again, and the
+   * dialog goes.
    */
-  active: (says?: string) => void;
+  active: (says?: string, opens?: Kind[]) => void;
   close: () => void;
 };
 
@@ -104,7 +105,7 @@ export function ActivateDialog({ vault, found, hold, active, close }: Props) {
         setBusy(false);
         if (!got) return; // the user has said no
         if (got.outcome !== Outcome.Active && got.refusal !== Refusal.AlreadyActive) return setSaid(got);
-        active(got.message);
+        active(got.message, opens(role));
       },
       (e) => {
         setBusy(false);

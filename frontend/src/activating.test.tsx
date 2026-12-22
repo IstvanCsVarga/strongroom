@@ -613,6 +613,49 @@ test.each([
   expect(heard()).toMatch(/payments-prod is open now/);
 });
 
+// Nothing opens that the role does not read, however long anybody waits.
+test.each([
+  ["Azure says that the role is active", became(Outcome.Active, active)],
+  ["Azure says that it was active already", became(Outcome.Refused, already, Refusal.AlreadyActive)],
+])("when %s for a role that opens a part of the vault, the window waits for that part and the rest refuses as before", async (_, outcome) => {
+  const user = await asked();
+  const told = screen.getAllByRole("status");
+  const heard = () => told.map((e) => e.textContent).join(" ");
+  go.ActivateRole.mockResolvedValueOnce(outcome);
+  go.EligibleRoles.mockResolvedValue({ roles: [wide], problem: null }); // the other one is active now
+  await user.click(send());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await later(1000);
+  // The vault does not say that it will open: its keys and certificates will not.
+  expect(screen.queryByText(/Waiting for Azure to let you in/)).toBeNull();
+  expect(screen.queryByText(/vault opens/)).toBeNull();
+  expect(panel().getByRole("status").textContent).toBe(
+    `${outcome.message} Secrets are still missing. They come by themselves, as soon as Azure lets you see them.Keys and certificates are missing. You don't have access to this.Details`,
+  );
+  // Only what the role opens is looked at again.
+  const [secrets, others] = [read(Kind.Secret), read(Kind.Key) + read(Kind.Certificate)];
+  for (let i = 0; i < 3; i++) await later(10_100);
+  expect(read(Kind.Secret)).toBe(secrets + 3);
+  expect(read(Kind.Key) + read(Kind.Certificate)).toBe(others);
+  // The rest is refused as it was, and offers what opens it.
+  await user.click(panel().getByRole("button", { name: "Details" }));
+  expect(await offer()).toBeTruthy();
+  expect(ways()).toEqual(["Activate a role…", "Give yourself access", "Try again"]);
+  expect(offered()).toBe("You can activate a role that opens its keys for a time.");
+  await view(user, "Secrets");
+  expect(panel().getByRole("heading", { name: "Waiting for Azure to let you in" }).parentElement!.textContent).toBe(`Waiting for Azure to let you in${outcome.message} The secrets open here by themselves.`);
+  await view(user, "All");
+  keeps({ [Kind.Key]: Reason.NoRole, [Kind.Certificate]: Reason.NoRole });
+  await later(10_100);
+  expect(rows()).toHaveLength(3);
+  expect(heard()).toMatch(/Secrets are open now/);
+  expect(heard()).not.toMatch(/payments-prod is open now|still missing/);
+  expect(panel().getByRole("status").textContent).toMatch(/Keys and certificates are missing\. You don't have access to this\.Details$/);
+  const all = go.Items.mock.calls.length;
+  await later(30_000);
+  expect(go.Items.mock.calls.length).toBe(all);
+});
+
 test("waiting for an active role ends after ten minutes, with what there is to activate then", async () => {
   const user = await asked();
   go.ActivateRole.mockResolvedValueOnce(became(Outcome.Active, active));

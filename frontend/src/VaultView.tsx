@@ -146,19 +146,21 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   // vault can open in parts, because each role starts to work by itself. Until
   // then its lists are checked every ten seconds. Nothing else is read again
   // for that, and what the window shows stays until Azure answers otherwise.
-  const [allowed, setAllowed] = useState<{ reason: Reason; until: number; says?: string } | null>(null);
+  // The change is for some kinds of what is in the vault, and nobody waits for
+  // the others: a role that reads secrets never opens the keys.
+  const [allowed, setAllowed] = useState<{ reason: Reason; until: number; kinds: Kind[]; says?: string } | null>(null);
   const late = (k: Kind) => {
     const { problem, busy, items } = lists[k];
-    return !!allowed && Date.now() < allowed.until && (problem ? problem.reason === allowed.reason : busy && !items.length);
+    return !!allowed && allowed.kinds.includes(k) && Date.now() < allowed.until && (problem ? problem.reason === allowed.reason : busy && !items.length);
   };
   const waiting = kinds.some(late);
   const reading = kinds.some((k) => lists[k].busy);
   const [opened, setOpened] = useState(false);
   useEffect(() => {
     if (!allowed || reading) return;
-    setOpened(!waiting && !kinds.some((k) => lists[k].problem));
+    setOpened(!waiting && !allowed.kinds.some((k) => lists[k].problem));
     if (!waiting) return;
-    const timer = setTimeout(() => check(kinds), pause);
+    const timer = setTimeout(() => check(allowed.kinds), pause);
     return () => clearTimeout(timer);
   }, [allowed, waiting, reading]);
 
@@ -186,7 +188,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
       const done = (yes?: boolean) => {
         setAllowing(false);
         if (!yes) return;
-        setAllowed({ reason, until: Date.now() + patience });
+        setAllowed({ reason, until: Date.now() + patience, kinds });
         refresh();
       };
       change(name).then(done, (e) => {
@@ -232,11 +234,11 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const first = opening.length
     ? { label: "Activate a role…", text: `You can activate a role that opens ${most.length === kinds.length ? "this vault" : `its ${named(most)}`} for a time.`, run: () => activate("choosing") }
     : undefined;
-  // A role that is active takes Azure a while as well, and Go has said so in its own words. Without them, only the
-  // vault knows whether a role is active.
-  const activated = (says?: string) => {
+  // A role that is active takes Azure a while as well, and Go has said so in its own words. The wait is for what
+  // that role opens. Without Go's words, only the vault knows whether a role is active.
+  const activated = (says?: string, opens: Kind[] = []) => {
     activate("");
-    if (says) setAllowed({ reason: Reason.NoRole, until: Date.now() + patience, says });
+    if (says) setAllowed({ reason: Reason.NoRole, until: Date.now() + patience, kinds: opens, says });
     refresh();
   };
 
@@ -484,7 +486,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
         </div>
         <div role="status" aria-atomic="false">
           {shut && <p className="unseen">Waiting for Azure to let you in</p>}
-          {opened && <p className="unseen">{name} is open now</p>}
+          {opened && <p className="unseen">{allowed!.kinds.length < kinds.length ? `${listed(allowed!.kinds)} are` : `${name} is`} open now</p>}
           {saved && (
             <p key={saved.updated} className="unseen">
               {saved.name} was saved
@@ -516,7 +518,10 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
           {missing.length > 0 && !shut && (
             <p className="partly">
               <Icon.Warning />
-              <span>{listed(missing)} are still missing. They come by themselves, as soon as Azure lets you see them.</span>
+              <span>
+                {allowed!.says && `${allowed!.says} `}
+                {listed(missing)} are still missing. They come by themselves, as soon as Azure lets you see them.
+              </span>
             </p>
           )}
           {!refused &&
@@ -542,7 +547,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
                 (allowed!.reason === Reason.Firewall
                   ? "The firewall has its new rule. It can take a few minutes until it works."
                   : "You have the roles now. It can take up to ten minutes until they work.")}{" "}
-              The vault opens here by itself.
+              {allowed!.kinds.length < kinds.length ? `The ${named(missing)} open here by themselves.` : "The vault opens here by itself."}
             </p>
           </div>
         ) : refused ? (
