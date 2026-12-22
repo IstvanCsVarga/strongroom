@@ -12,6 +12,10 @@ const wide = role("Key Vault Administrator", { handle: "p9XuB2", place: Place.In
 // What Go says of an activation. The window has no words of its own for these.
 const active = "The role is active. Azure can take some minutes until the vault opens.";
 const already = "Azure says that this role is active already. It can take some minutes until the vault opens.";
+const waits = "Azure has the request, but somebody has to approve it before the role is active. Ask whoever approves this role, then try the vault again.";
+const started = "Azure has the request, but has not said yet that the role is active. Try the vault again in a few minutes.";
+const tooLong = "Azure does not give this role for so long. Choose a shorter time.";
+const noReason = "Azure wants a reason for this role. Say why you need it.";
 const became = (outcome: Outcome, message: string, refusal = Refusal.$zero): Activation => ({ outcome, refusal, message });
 
 const rows = () => screen.queryAllByRole("row").slice(1).map((r) => within(r).getAllByRole("gridcell")[0].textContent!.trim());
@@ -186,6 +190,7 @@ test("the dialog says where each role will be active before anything is asked", 
   const own = role("Key Vault Reader");
   await asked([own, narrow, wide]);
   expect(screen.getByRole("dialog", { name: "Activate a role for payments-prod" })).toBeTruthy();
+  expect(box().getByText("A role stays active for the time that you choose, and Strongroom cannot end it before then. It asks you once more before it asks Azure for the role.")).toBeTruthy();
   const roles = within(box().getByRole("radiogroup", { name: "Role" })).getAllByRole<HTMLInputElement>("radio");
   // A role for more than the vault says so in words.
   expect(roles.map((r) => [r.closest("label")!.textContent, r.checked])).toEqual([
@@ -248,6 +253,31 @@ test("Go gets what stands for the role, the time and the reason, and nothing els
   expect(go.ActivateRole).toHaveBeenCalledTimes(2);
 });
 
+test("the roles are one group for the keyboard, which the arrows go through", async () => {
+  const user = await asked();
+  // A browser takes radio buttons of one name for a group, and each one without a name for a group of its own.
+  const names = box().getAllByRole<HTMLInputElement>("radio").map((r) => r.name);
+  expect(names[0]).not.toBe("");
+  expect(names).toEqual([names[0], names[0]]);
+  pick("Key Vault Secrets User").focus();
+  await user.keyboard("{ArrowDown}");
+  expect(chosen()).toEqual(["Key Vault Administrator"]);
+  expect(document.activeElement).toBe(pick("Key Vault Administrator"));
+  await user.keyboard("{ArrowUp}");
+  expect(chosen()).toEqual(["Key Vault Secrets User"]);
+});
+
+// Azure can give somebody the same role for the same place twice, for example through two groups.
+test("two roles that read the same are told apart by what stands for them", async () => {
+  const user = await asked([{ ...narrow, handle: "Aa11Bb" }, { ...narrow, handle: "Cc22Dd" }]);
+  const checked = () => box().getAllByRole<HTMLInputElement>("radio").map((r) => r.checked);
+  expect(checked()).toEqual([true, false]);
+  await user.click(box().getAllByRole("radio")[1]);
+  expect(checked()).toEqual([false, true]);
+  await user.click(send());
+  expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Cc22Dd", 60, ""]);
+});
+
 test("while Go asks and sends, the dialog stays and nothing is asked twice", async () => {
   const user = await asked();
   let answer!: (a: Activation | null) => void;
@@ -268,6 +298,7 @@ test("while Go asks and sends, the dialog stays and nothing is asked twice", asy
   dialog.close(); // what some browsers do at the second Escape
   fireEvent(dialog, new Event("close"));
   expect(screen.getByRole<HTMLDialogElement>("dialog").open).toBe(true);
+  expect(box().getByRole("button", { name: "Cancel" }).getAttribute("aria-disabled")).toBe("true");
   await user.click(box().getByRole("button", { name: "Cancel" }));
   expect(screen.getByRole("dialog")).toBeTruthy();
   expect(cancelled).not.toContain("ActivateRole"); // nor does the window give up on a request that may be on its way
@@ -286,6 +317,26 @@ test("while Go asks and sends, the dialog stays and nothing is asked twice", asy
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(go.Items.mock.calls.length).toBe(tries);
   expect(ways()).toEqual(["Activate a role…", "Give yourself access", "Try again"]);
+});
+
+// A vault that Azure does not list opens when Go says yes to it, and that can be while Go asks about a role in another tab.
+test("a request that is on its way stays in sight when another vault opens meanwhile", async () => {
+  go.Settings.mockResolvedValue({ ...(await go.Settings()), pins: ["build-agents"] });
+  let allow!: (yes: boolean) => void;
+  go.AllowVault.mockImplementationOnce(() => new Promise((resolve) => (allow = resolve)) as never);
+  const user = await refused();
+  await user.click(screen.getByRole("button", { name: "build-agents" }));
+  await user.click(await offer());
+  let answer!: (a: Activation) => void;
+  go.ActivateRole.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+  await user.click(send());
+  await act(async () => allow(true));
+  expect(screen.getByRole("tab", { name: "build-agents, not looked at yet" })).toBeTruthy();
+  expect(box().getByRole("button", { name: "Activating…" })).toBeTruthy();
+  await act(async () => answer(became(Outcome.Waiting, waits)));
+  expect(said()).toBe(waits);
+  await user.click(box().getByRole("button", { name: "Done" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 test.each([
@@ -337,10 +388,6 @@ test("waiting for an active role ends after ten minutes, with what there is to a
   expect(chosen()).toEqual(["Key Vault Administrator"]);
 });
 
-const waits = "Azure has the request, but somebody has to approve it before the role is active. Ask whoever approves this role, then try the vault again.";
-const started = "Azure has the request, but has not said yet that the role is active. Try the vault again in a few minutes.";
-const tooLong = "Azure does not give this role for so long. Choose a shorter time.";
-const noReason = "Azure wants a reason for this role. Say why you need it.";
 const buttons = () => box().getAllByRole("button").map((b) => [b.textContent, b.className]);
 
 test.each([
@@ -558,11 +605,14 @@ test("a role that Go does not know any more has the roles read again, and the di
   expect(send().getAttribute("aria-disabled")).toBe("true");
   await user.click(send());
   expect(go.ActivateRole).toHaveBeenCalledOnce();
-  // Go has made up something new to stand for each role.
-  await answer({ roles: [{ ...narrow, handle: "Aa11Bb" }, { ...wide, handle: "Cc22Dd" }], problem: null });
+  // Go has made up something new to stand for each role. The same role for less, and another one for as much, are other roles.
+  const nearer = role(wide.name, { handle: "Ee33Ff", place: Place.InGroup, where: "the whole resource group rg-payments" });
+  const other = role("Key Vault Reader", { handle: "Gg44Hh", place: wide.place, where: wide.where });
+  await answer({ roles: [{ ...narrow, handle: "Aa11Bb" }, nearer, other, { ...wide, handle: "Cc22Dd" }], problem: null });
   expect(said()).toBe(lookedAgain);
   expect(time().closest("fieldset")!.disabled).toBe(false);
   expect([chosen(), time().value, reason().value]).toEqual([["Key Vault Administrator"], "120", "on call"]);
+  expect(box().getAllByRole<HTMLInputElement>("radio").map((r) => r.checked)).toEqual([false, false, false, true]);
   await user.click(send());
   expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Cc22Dd", 120, "on call"]);
   expect(go.EligibleRoles).toHaveBeenCalledTimes(2);
