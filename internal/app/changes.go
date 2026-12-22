@@ -533,6 +533,14 @@ func (s *Service) ExportKey(ctx context.Context, vault, name, version string) (*
 // needs a password, which goes to the clipboard and never to the window. It
 // returns nil if the user doesn't choose a place.
 func (s *Service) ExportCertificate(ctx context.Context, vault, name, version string, private bool) (*Exported, error) {
+	// The password takes its turn when the export is asked for, as a secret
+	// does in Copy. Azure can take a while, and so can the user over where to
+	// save the file. What is copied meanwhile is asked for later, and stays.
+	// A file without a password copies nothing, and takes no turn.
+	var this int64
+	if private {
+		this = s.copies.Add(1)
+	}
 	c, err := s.with(ctx, vault)
 	if err != nil {
 		return nil, err
@@ -557,7 +565,7 @@ func (s *Service) ExportCertificate(ctx context.Context, vault, name, version st
 	if path == "" {
 		return nil, s.fail(c, err)
 	}
-	seconds, err := s.toClipboard(c, s.copies.Add(1), password.Reveal(), true)
+	seconds, err := s.toClipboard(c, this, password.Reveal(), true)
 	if err != nil {
 		_ = os.Remove(path) // nobody could ever open it
 		return nil, s.fail(c, err)
