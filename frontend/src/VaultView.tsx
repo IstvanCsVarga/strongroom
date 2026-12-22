@@ -371,7 +371,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
       waitFor(wait, opens.filter((k) => !listed.includes(k)));
       waitFor({ ...wait, quiet: true }, listed);
     }
-    if (says && values) {
+    if (values) {
       reads();
       park((n) => n + 1);
     }

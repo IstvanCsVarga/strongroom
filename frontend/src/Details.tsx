@@ -33,7 +33,7 @@ type Props = {
   closed?: Closed;
   /** unread tells the vault when it has refused a value so, and with 0 that the details do not say so any more. */
   unread: (at: number) => void;
-  due: number; // changes when a role that reads values is active: what was refused before says nothing about now
+  due: number; // changes when the user has got a role that reads values: what was refused before says nothing about now
   close: () => void;
 };
 
@@ -321,9 +321,8 @@ function Value({ vault, name, version, older, offer, closed, unread, due }: { va
     unread(Date.now());
     return () => unread(0);
   }, [trouble]);
-  // What Azure has refused before such a role was active says nothing about now. Nobody asks again but the user.
-  // The refusal goes before anything else happens: the dialog of the role gives the keyboard back to its button.
-  useLayoutEffect(() => setTrouble((old) => (old?.reason === Reason.NoRole ? null : old)), [due]);
+  // What Azure has refused before such a role was the user's says nothing about now. Nobody asks again but the user.
+  useEffect(() => setTrouble((old) => (old?.reason === Reason.NoRole ? null : old)), [due]);
 
   // The browser would put it on the clipboard unmarked and for good. It asks
   // where the selection starts, so that can be anywhere in the window. And this
@@ -371,7 +370,7 @@ function Value({ vault, name, version, older, offer, closed, unread, due }: { va
       )}
       {value && ends(value) && <p className="hint">This value {ends(value)}. Copying keeps that.</p>}
       {value === "" && <p className="hint">This value is empty.</p>}
-      {trouble && <Trouble problem={trouble} vault={vault} {...(trouble.reason === Reason.NoRole ? closed : undefined)} />}
+      {trouble && <Trouble problem={trouble} vault={vault} {...closed} />}
       {/* A value is copied or shown at a press that was made for it, and never because Enter is still down from something else. */}
       <div className="buttons">
         <button className="primary" title={`Copy (${shortcut("mod", "shift", "C")})`} onKeyDown={unheld} onClick={copy}>

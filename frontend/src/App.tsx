@@ -105,7 +105,7 @@ export default function App() {
     copy,
     // The bar with the clipboard is no part of a vault, and only a vault knows which roles there are for its values.
     uncopied: clipboard.copied.last?.refused,
-    explain: (vault, closed) => setHas((old) => (closed ? { vault, closed } : old?.vault === vault ? undefined : old)),
+    explain: (vault, closed) => setHas(closed && { vault, closed }),
     forget: clipboard.forget,
     copyAddress,
     copyName,
