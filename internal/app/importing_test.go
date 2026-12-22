@@ -101,10 +101,14 @@ func TestImportRefusesTheWholeFile(t *testing.T) {
 			}
 		})
 	}
+	// A file that cannot be read is said without where it is, and it is not the
+	// network that is in trouble.
 	f := signedIn(t)
-	f.pick = f.folder
-	if got, err := f.ImportSecrets(t.Context(), "payments-prod"); got != nil || err == nil || strings.Contains(err.Error(), f.folder) {
-		t.Errorf("a folder: got %+v, %v", got, err)
+	for _, pick := range []string{f.folder, filepath.Join(f.folder, "gone.csv")} {
+		f.pick = pick
+		if got, err := f.ImportSecrets(t.Context(), "payments-prod"); got != nil || err == nil || strings.Contains(err.Error(), f.folder) || reason(err) != azure.Other {
+			t.Errorf("%s: got %+v, %v, which is called %q", pick, got, err, reason(err))
+		}
 	}
 	f.pick = ""
 	if got, err := f.ImportSecrets(t.Context(), "payments-prod"); got != nil || err != nil {
