@@ -7,6 +7,7 @@ If your problem is not here, [ask](https://github.com/IstvanCsVarga/strongroom/d
 - [Vaults](#vaults)
 - [Networks and proxies](#networks-and-proxies)
 - [Copying](#copying)
+- [The terminal](#the-terminal)
 - [The log](#the-log)
 - [Remove Strongroom](#remove-strongroom)
 
@@ -79,6 +80,18 @@ If your company looks into encrypted traffic, its certificate has to be among th
 **Your clipboard manager keeps secrets.** Strongroom marks them as secret, and most managers respect that. If yours does not, look for a setting that ignores Strongroom.
 
 **"This desktop does not let Strongroom use the clipboard in the background."** GNOME on Wayland only lets the window in front use the clipboard, so a secret could not be cleared. Install `xwayland` with your package manager, on Fedora `xorg-x11-server-Xwayland`, then start Strongroom again.
+
+## The terminal
+
+**Open a terminal** opens your system's own terminal, with the vault's name in `KEY_VAULT_NAME`, its subscription in `AZURE_SUBSCRIPTION_ID` and your tenant in `AZURE_TENANT_ID`. A vault that Azure does not list for you has no subscription there. `az` in that terminal is your own, with its own sign-in. Strongroom gives it none.
+
+**`az` is not found there.** Strongroom does not bring it. [Install the Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli), then open the terminal again.
+
+**`az` is signed in somewhere else, or not at all.** Run `az login --tenant "$AZURE_TENANT_ID"`. In PowerShell that is `az login --tenant $env:AZURE_TENANT_ID`.
+
+**One of the three names has another value.** The start-up files of your shell run after Strongroom has set the names. If they set one of them as well, theirs counts.
+
+**"There is no terminal that Strongroom knows."** On Linux, Strongroom looks for `xdg-terminal-exec` and `x-terminal-emulator`, then for what the variable `TERMINAL` names, then for GNOME Terminal, Konsole, the terminal of Xfce, kitty, Alacritty, foot and xterm. If yours is another one, set `TERMINAL` to its name or its path where your desktop reads it when you sign in, and start Strongroom again. Strongroom starts it with `-e` and a command, as xterm takes it.
 
 ## The log
 
