@@ -89,6 +89,29 @@ func (c *Client) List(vault string, kind Kind) (*List, error) {
 	return nil, fmt.Errorf("unknown kind %q", kind)
 }
 
+// Secrets lists all secrets of a vault, for what is about to change some of
+// them. Nobody can give up on that, so each page has two minutes, as
+// everything has that is read before a change: an answer that has begun can
+// stall, and nothing else would end that.
+func (c *Client) Secrets(ctx context.Context, vault string) ([]Item, error) {
+	list, err := c.List(vault, Secret)
+	if err != nil {
+		return nil, err
+	}
+	var all []Item
+	for list.More() {
+		page, cancel := context.WithTimeout(ctx, patience)
+		items, err := list.Next(page)
+		err = late(page, err)
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, items...)
+	}
+	return all, nil
+}
+
 // Versions lists every version of an item, newest first.
 func (c *Client) Versions(ctx context.Context, vault string, kind Kind, name string) ([]Item, error) {
 	l, err := c.versions(vault, kind, name)

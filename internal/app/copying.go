@@ -274,7 +274,7 @@ func (c *connection) copies(ctx context.Context, from string, names []string, to
 	for _, name := range names {
 		wanted[strings.ToLower(name)] = true
 	}
-	ours, err := c.secrets(ctx, from)
+	ours, err := c.azure.Secrets(ctx, from)
 	if err != nil {
 		return found, from, err
 	}
@@ -298,7 +298,7 @@ func (c *connection) copies(ctx context.Context, from string, names []string, to
 	}
 
 	// If nobody knows what the other vault has, nothing goes there.
-	theirs, err := c.secrets(ctx, to)
+	theirs, err := c.azure.Secrets(ctx, to)
 	if err != nil {
 		return found, to, err
 	}
@@ -327,7 +327,9 @@ func (c *connection) copies(ctx context.Context, from string, names []string, to
 	return found, "", nil
 }
 
-// secrets lists all secrets of a vault.
+// secrets lists all secrets of a vault, for what only reads and ends when the
+// window gives up on it. What changes something afterwards has an end of its
+// own for that list, in azure.Client.Secrets.
 func (c *connection) secrets(ctx context.Context, vault string) ([]azure.Item, error) {
 	list, err := c.azure.List(vault, azure.Secret)
 	var all []azure.Item

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/IstvanCsVarga/strongroom/internal/azure"
+	"github.com/IstvanCsVarga/strongroom/internal/egress"
 	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
 )
 
@@ -765,6 +767,120 @@ func TestNoSecondChangeOfSeveralDuringAWrite(t *testing.T) {
 	}
 	if got, err := f.CopySecrets(t.Context(), "payments-prod", []string{"api-key-00", "api-key-01"}, "payments-dev", ""); err != nil || len(got.Created) != 2 || writes != 2 || len(f.questions) != 1 {
 		t.Errorf("a copy: got %+v, %v with %d writes, asked %+v", got, err, writes, f.questions)
+	}
+}
+
+// stalling is an Azure whose answer can begin and never end: its headers
+// come, and something on the way holds the rest.
+type stalling struct {
+	http.RoundTripper
+	stalls func(*http.Request) bool
+}
+
+func (s stalling) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := s.RoundTripper.RoundTrip(r)
+	if err == nil && r.Header.Get("Authorization") != "" && s.stalls(r) {
+		resp.Body = held{r.Context()}
+	}
+	return resp, err
+}
+
+// held is the rest of an answer that never comes. As on a real connection,
+// reading it only ends when somebody gives up on the request.
+type held struct{ ctx context.Context }
+
+func (h held) Read([]byte) (int, error) {
+	<-h.ctx.Done()
+	return 0, h.ctx.Err()
+}
+
+func (held) Close() error { return nil }
+
+// The list of a vault can stall like any other answer. Nobody can give up on a
+// change of several secrets or on a copy, a stop is for between two secrets,
+// and nothing else of that kind can begin in the session meanwhile. So each
+// page of that list has two minutes. Then the window hears that Azure did not
+// answer and that nothing was sent, and the session is free for the next one.
+func TestAListForAChangeThatNeverEnds(t *testing.T) {
+	names := []string{"api-key-00", "api-key-01"}
+	several := func(change string) func(*fixture, context.Context) (*Problem, error) {
+		return func(f *fixture, ctx context.Context) (*Problem, error) {
+			got, err := atOnce[change].do(f, ctx, names)
+			var told failure
+			if got != nil || !errors.As(err, &told) {
+				return nil, fmt.Errorf("got %+v, %v", got, err)
+			}
+			return told.Problem, nil
+		}
+	}
+	copied := func(f *fixture, ctx context.Context) (*Problem, error) {
+		got, err := f.CopySecrets(ctx, "payments-prod", names, "payments-dev", "")
+		if err != nil || got == nil || got.Problem == nil || !reflect.DeepEqual(got, &Copied{Vault: got.Vault, Problem: got.Problem}) {
+			return nil, fmt.Errorf("got %+v, %v", got, err)
+		}
+		return got.Problem, nil
+	}
+	for what, tt := range map[string]struct {
+		run   func(*fixture, context.Context) (*Problem, error)
+		vault string
+		list  int    // which list of that vault stalls
+		page  string // and which page of it, as Azure counts
+		asked int    // questions before that
+	}{
+		"a deletion, before the question": {several("a deletion"), "payments-prod", 1, "", 0},
+		"a deletion, a later page":        {several("a deletion"), "payments-prod", 1, "25", 0},
+		"a deletion, after the yes":       {several("a deletion"), "payments-prod", 2, "", 1},
+		"switching off, after the yes":    {several("switching off"), "payments-prod", 2, "25", 1},
+		"a copy, where they are":          {copied, "payments-prod", 1, "", 0},
+		"a copy, where they go":           {copied, "payments-dev", 1, "", 0},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := start(t, "")
+				lists := 0
+				f.o.HTTP = egress.New(stalling{f.azure, func(r *http.Request) bool {
+					if r.URL.Path != "/secrets" || !strings.HasPrefix(r.URL.Hostname(), tt.vault+".") {
+						return false
+					}
+					if r.URL.Query().Get("$skiptoken") == "" {
+						lists++
+					}
+					return lists == tt.list && r.URL.Query().Get("$skiptoken") == tt.page
+				}})
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				ctx, giveUp := context.WithCancel(t.Context())
+				defer giveUp()
+				from, ended := time.Now(), make(chan struct{})
+				var p *Problem
+				var err error
+				go func() {
+					p, err = tt.run(f, ctx)
+					close(ended)
+				}()
+				select {
+				case <-ended:
+					if err != nil || p.Reason != azure.Unreachable || !strings.Contains(p.Message, "did not answer in time") {
+						t.Errorf("got %+v, %v, want that Azure did not answer", p, err)
+					}
+					if took := time.Since(from).Truncate(time.Second); took != 2*time.Minute {
+						t.Errorf("it ended after %v, want 2 minutes", took)
+					}
+				case <-time.After(24 * time.Hour):
+					t.Error("it has not ended after a day")
+					giveUp()
+					<-ended
+				}
+				if len(f.questions) != tt.asked || len(f.changes()) != 0 {
+					t.Errorf("asked %+v and sent %q", f.questions, f.changes())
+				}
+				// The next one can begin, and the list is read as ever.
+				if got, err := f.EnableSecrets(t.Context(), "payments-prod", names, false); err != nil || !reflect.DeepEqual(got, &Changed{Done: names}) {
+					t.Errorf("the next one: got %+v, %v", got, err)
+				}
+			})
+		})
 	}
 }
 

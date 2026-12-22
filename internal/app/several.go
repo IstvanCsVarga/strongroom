@@ -251,7 +251,7 @@ func (c *connection) sorted(ctx context.Context, vault string, names []string, s
 	for _, name := range names {
 		wanted[strings.ToLower(name)] = true
 	}
-	all, err := c.secrets(ctx, vault)
+	all, err := c.azure.Secrets(ctx, vault)
 	if err != nil {
 		return nil, nil, err
 	}
