@@ -104,7 +104,7 @@ What you can do in a vault depends on your roles there:
 
 A vault that Azure does not list for you can still be opened: type its full name where it says **Find a vault**.
 
-Vaults with access policies instead of roles work as well. If one keeps you out and you manage it, Strongroom can add a policy for you, with what you tick. If something does not work, see [Troubleshooting](docs/TROUBLESHOOTING.md).
+Vaults with access policies instead of roles work as well. If something does not, see [Troubleshooting](docs/TROUBLESHOOTING.md).
 
 ## Shortcuts
 

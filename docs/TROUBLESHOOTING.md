@@ -56,7 +56,7 @@ In Strongroom, sign out, choose **Use an app of your company**, and enter both. 
 
 **A vault is missing.** Look at the tenant at the bottom left. Click it to see your other tenants. If the vault is in this one, Azure may not list it for you, for example if you only have the role Key Vault Secrets User. Type its full name where it says **Find a vault**, then press Enter.
 
-**"You don't have access to this."** The window says what you need. A new role can take ten minutes to work. If you manage the vault, **Give yourself access** adds the roles Key Vault Secrets User and Key Vault Reader. If it uses access policies instead of roles and you manage it, Strongroom can add a policy for you. You tick what it should allow: reading, writing and deleting, for secrets, keys and certificates. Purging is never among that, and takes the Azure portal. If you do not manage the vault, somebody has to add you there.
+**"You don't have access to this."** The window says what you need. A new role can take ten minutes to work. If you manage the vault, **Give yourself access** adds the roles Key Vault Secrets User and Key Vault Reader. If it uses access policies instead of roles, somebody has to add you in the Azure portal.
 
 **"The vault's firewall keeps you out."** Connect through a network that it accepts, such as your company's VPN. If you manage the vault, **Let this address through** adds a rule for yours. Remember to remove it again in the Azure portal when you no longer need it.
 
