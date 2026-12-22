@@ -32,9 +32,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"software.sslmate.com/src/go-pkcs12"
 
+	"github.com/IstvanCsVarga/strongroom/internal/egress"
 	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
 )
 
@@ -1029,6 +1031,53 @@ func TestTheSDKWritesNoAnswerDown(t *testing.T) {
 	client, _ := connect(az)
 	if _, err := client.ImportCertificate(t.Context(), "myvault", "new", chosen); err == nil || len(changes(az)) != 1 {
 		t.Fatalf("got %v after %v", err, changes(az))
+	}
+}
+
+// Go's own code for HTTP/2 writes down what it sends and gets for whoever
+// starts a program with GODEBUG=http2debug set: every header, so the token,
+// and where that is 2 the beginning of every body, which for an import has
+// the password and the first of the file. It writes with the standard logger,
+// and Strongroom lets that one write nothing. Go reads the variable as the
+// program starts, so this test starts itself once more with it, sends an
+// import through the transport that Strongroom uses, over HTTP/2, and looks at
+// what that writes.
+func TestGoWritesNoRequestDown(t *testing.T) {
+	if os.Getenv(startedAgain) == "" {
+		token := must(fakeazure.Credential{}.GetToken(t.Context(), policy.TokenRequestOptions{})).Token
+		for _, level := range []string{"1", "2"} {
+			again := exec.Command(os.Args[0], "-test.run=^TestGoWritesNoRequestDown$")
+			again.Env = append(os.Environ(), "GODEBUG=http2debug="+level, startedAgain+"=1")
+			var wrote bytes.Buffer
+			again.Stderr = &wrote
+			err := again.Run()
+			for what, secret := range map[string]string{"the token": token, "the password": "hunter2", "the file": chosen.content.Reveal()[:40]} {
+				if strings.Contains(wrote.String(), secret) {
+					t.Errorf("http2debug=%s: Go wrote %s down, in %d bytes", level, what, wrote.Len())
+				}
+			}
+			if err != nil {
+				t.Errorf("http2debug=%s: %v: %.2000s", level, err, wrote.String())
+			}
+		}
+		return
+	}
+	az := &losing{Azure: fakeazure.New(vault("myvault")), lost: func(*http.Request) bool { return false }}
+	sent := 0
+	az.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+		if writes(r) && r.ProtoMajor == 2 {
+			sent++
+		}
+		return false
+	}
+	// The server of the test has a certificate and an address of its own.
+	server := wire(t, az).(*http.Transport)
+	transport := egress.Transport()
+	transport.Proxy, transport.DialContext = nil, server.DialContext
+	transport.TLSClientConfig.RootCAs, transport.TLSClientConfig.ServerName = server.TLSClientConfig.RootCAs, server.TLSClientConfig.ServerName
+	client := New(&fakeCredential{}, egress.New(transport))
+	if _, err := client.ImportCertificate(t.Context(), "myvault", "new", chosen); err != nil || sent != 1 {
+		t.Fatalf("got %v, and %d imports came over HTTP/2", err, sent)
 	}
 }
 

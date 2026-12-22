@@ -25,14 +25,17 @@ var files embed.FS
 
 var version = "dev" // set by the release build
 
+// stderr is for what Strongroom itself has to say on the terminal. The
+// standard logger writes nothing: see internal/egress.
+var stderr = log.New(os.Stderr, "", 0)
+
 func main() {
-	log.SetFlags(0)
 	o, err := backend()
 	if err != nil {
-		log.Fatal(err)
+		stderr.Fatal(err)
 	}
 	if err := run(o, files, newBoard()); err != nil {
-		log.Fatal(err)
+		stderr.Fatal(err)
 	}
 }
 
@@ -116,7 +119,7 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 			return
 		}
 		if err := application.InvokeSyncWithError(refuseNavigation); err != nil {
-			log.Fatal(err)
+			stderr.Fatal(err)
 		}
 		window = wails.Window.NewWithOptions(windowOptions(showTheme()))
 		// Closing the window quits as well, and on Windows Wails does not ask

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -22,6 +23,14 @@ import (
 	"time"
 	"unicode"
 )
+
+// Go's own code for HTTP writes with the standard logger. For whoever starts
+// a program with GODEBUG=http2debug set, it writes every request down: the
+// token in its header, and the beginning of what is sent, which can be a
+// secret, a password or a file with a private key. So the standard logger
+// writes nothing in a program that sends requests through here. What
+// Strongroom itself has to say on the terminal has a logger of its own.
+func init() { log.SetOutput(io.Discard) }
 
 // New returns a client that sends requests for Azure through base.
 func New(base http.RoundTripper) *http.Client {

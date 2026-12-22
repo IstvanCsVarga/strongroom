@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -90,6 +91,44 @@ func TestTheServiceGetsWhatOpensATerminal(t *testing.T) {
 	})
 	if !given {
 		t.Error("main.go does not give the service openTerminal")
+	}
+}
+
+// The standard logger writes nothing in Strongroom: see internal/egress. So
+// what Strongroom itself has to say on the terminal goes through a logger
+// that it has made. Through the standard one, nobody would see it.
+func TestNothingIsSaidThroughTheStandardLogger(t *testing.T) {
+	err := filepath.WalkDir(".", func(at string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if at != "." && filepath.ToSlash(at) != "internal" && !strings.HasPrefix(filepath.ToSlash(at), "internal/") {
+				return filepath.SkipDir // the page, and the tools that build
+			}
+			return nil
+		}
+		if !strings.HasSuffix(at, ".go") || strings.HasSuffix(at, "_test.go") {
+			return nil
+		}
+		files := token.NewFileSet()
+		file, err := parser.ParseFile(files, at, nil, 0)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			if use, ok := n.(*ast.SelectorExpr); ok {
+				of, _ := use.X.(*ast.Ident)
+				if of != nil && of.Name == "log" && use.Sel.Name != "New" && use.Sel.Name != "SetOutput" {
+					t.Errorf("%s uses log.%s", files.Position(use.Pos()), use.Sel.Name)
+				}
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
