@@ -331,6 +331,39 @@ func TestSeveralDeletionsAreWaitedForOnce(t *testing.T) {
 	})
 }
 
+// The look at what is deleted can stall like any other answer: its headers
+// come, and something on the way holds the rest. Whoever deletes several
+// secrets does not give up on it, so the wait has an end of its own.
+func TestTheWaitForDeletionsEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		v := vault("myvault")
+		v.Secrets = []*fakeazure.Object{secret("a")}
+		az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
+		az.stuck = func(r *http.Request) bool { return strings.HasPrefix(r.URL.Path, "/deletedsecrets/") }
+		client := New(&fakeCredential{}, egress.New(az))
+		if err := client.DeleteListed(t.Context(), "myvault", "a"); err != nil {
+			t.Fatal(err)
+		}
+		ctx, giveUp := context.WithCancel(t.Context())
+		defer giveUp()
+		start, ended := time.Now(), make(chan struct{})
+		go func() {
+			client.Settled(ctx, "myvault", []string{"a"})
+			close(ended)
+		}()
+		select {
+		case <-ended:
+			if took := time.Since(start).Truncate(time.Second); took != 2*time.Minute {
+				t.Errorf("it ended after %v, want 2 minutes", took)
+			}
+		case <-time.After(24 * time.Hour):
+			t.Error("it has not ended after a day")
+			giveUp()
+			<-ended
+		}
+	})
+}
+
 // Azure says yes before it is done. Until then the secret is in no list, and it
 // would look as if it had not worked.
 func TestRecoverWaitsUntilItIsThere(t *testing.T) {
