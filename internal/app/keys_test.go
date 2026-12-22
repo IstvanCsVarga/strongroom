@@ -163,6 +163,29 @@ func TestDeleteKeyAndCertificate(t *testing.T) {
 	}
 }
 
+// An EC key in a vault signs, and encrypts nothing. What an RSA key has
+// encrypted is only read by what names the version that did it: whatever names
+// none takes the new one. The question says what holds for the key.
+func TestNewKeyVersionOfAnRSAKey(t *testing.T) {
+	const vault = "payments-prod"
+	f := signedIn(t)
+	if _, err := f.CreateKey(t.Context(), vault, azure.KeySpec{Name: "wrapping", Kind: "RSA", Size: 2048}); err != nil {
+		t.Fatal(err)
+	}
+	f.questions = nil
+	if _, err := f.NewKeyVersion(t.Context(), vault, "wrapping"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []Question{{
+		"Create a new version of the key wrapping?",
+		"In payments-prod, as an RSA key of 2048 bits, like the current version. Whatever uses this key without naming a version takes the new one. " +
+			"The versions that are there stay, so what was encrypted with them can still be read by whatever names their version.\nIt gets the tags of the current version, and it does not expire.",
+		"Create",
+	}}; !reflect.DeepEqual(f.questions, want) {
+		t.Errorf("asked %+v", f.questions)
+	}
+}
+
 // The window says what a new key should be like, and Go checks all of it
 // before it asks anybody: the name, the kind, the size or the curve, and the
 // date. The question says where the key is made and what it is. A name that
@@ -240,8 +263,8 @@ func TestCreateKey(t *testing.T) {
 
 // "The key is two years old." A new version is a key like the current one, and
 // the question says what that means for those who use the key: they take the
-// new one, and what was encrypted with the others can still be read. The key
-// of a certificate gets its versions from Azure, so nobody is asked about one.
+// new one, and the others stay for what was made with them. The key of a
+// certificate gets its versions from Azure, so nobody is asked about one.
 func TestNewKeyVersion(t *testing.T) {
 	const vault = "payments-prod"
 	f := certified(t)
@@ -262,7 +285,7 @@ func TestNewKeyVersion(t *testing.T) {
 	if want := []Question{{
 		"Create a new version of the key signing?",
 		"In payments-prod, as an EC key on the curve P-256, like the current version. Whatever uses this key without naming a version takes the new one. " +
-			"The versions that are there stay, so what was encrypted with them can still be read.\nIt gets the tags of the current version, and it does not expire.",
+			"The versions that are there stay. Signatures made with them can still be checked.\nIt gets the tags of the current version, and it does not expire.",
 		"Create",
 	}}; !reflect.DeepEqual(f.questions, want) {
 		t.Errorf("asked %+v", f.questions)

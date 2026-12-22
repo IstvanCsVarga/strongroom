@@ -310,7 +310,7 @@ var (
 		"a new version of a key": {func(f *fixture, ctx context.Context) (bool, error) {
 			i, err := f.NewKeyVersion(ctx, "payments-prod", "signing")
 			return i != nil, err
-		}, []string{"payments-prod", "new version of the key signing", "an EC key on the curve P-256", "stay", "can still be read", "takes the new one"}, 1},
+		}, []string{"payments-prod", "new version of the key signing", "an EC key on the curve P-256", "stay", "can still be checked", "takes the new one"}, 1},
 		"bringing a secret back": {func(f *fixture, ctx context.Context) (bool, error) {
 			old := &fakeazure.Object{Name: "old-key", Versions: []*fakeazure.Version{{ID: versionA, Value: "x"}}}
 			f.azure.Change(func() { f.vaults[0].Deleted = []*fakeazure.Deleted{{Object: old}} })

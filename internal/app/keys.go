@@ -111,10 +111,16 @@ func (s *Service) NewKeyVersion(ctx context.Context, vault, name string) (*azure
 	if err != nil {
 		return nil, s.fail(c, err)
 	}
+	// An EC key in a vault encrypts nothing, and what an RSA key has encrypted
+	// is read with the version that did it.
+	stay := "The versions that are there stay, so what was encrypted with them can still be read by whatever names their version."
+	if like.Like.Kind == "EC" {
+		stay = "The versions that are there stay. Signatures made with them can still be checked."
+	}
 	q := Question{
 		Title: "Create a new version of the key " + name + "?",
 		Text: "In " + vault + ", as " + sized(like.Like) + ", like the current version. Whatever uses this key without naming a version takes the new one. " +
-			"The versions that are there stay, so what was encrypted with them can still be read.\nIt gets the tags of the current version, and it does not expire.",
+			stay + "\nIt gets the tags of the current version, and it does not expire.",
 		Action: "Create",
 	}
 	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {
