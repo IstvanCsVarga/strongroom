@@ -707,7 +707,9 @@ test("after no clear answer to two keys, the dialog and the vault say what has c
   // The alert is about the last try, and the line of the dialog about the one before.
   expect(box().getByRole("alert").textContent).toMatch(/^The list has no such key\s*The vault was read again, and it lists no key called tls-signing-2\./);
   expect(box().getByRole("status").textContent).toBe("The key tls-signing was created.");
-  expect(said("The key tls-signing was created. The vault was read again, and it lists no key called tls-signing-2.")).toBeTruthy();
+  // The vault has a line for each, and each line says how it went.
+  const lines = [...screen.getByRole("tabpanel").querySelectorAll("[role=status] .partly")].map((p) => [p.textContent, p.className]);
+  expect(lines).toEqual([["The key tls-signing was created.", "partly done"], ["The vault was read again, and it lists no key called tls-signing-2.", "partly"]]);
 });
 
 // Go asks, in a dialog of the system. It says there what the new version is like, so the page has nothing to ask.

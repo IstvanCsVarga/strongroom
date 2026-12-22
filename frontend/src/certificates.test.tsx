@@ -103,6 +103,9 @@ const file = () => within(box().getByRole("group", { name: "File" })).getAllByRo
 const mayBe = "The certificate tls may have been created. Strongroom reads the vault again to see whether it is there.";
 const notListed = "The vault was read again, and it lists no certificate called tls. Azure may still be making it: look again in a while.";
 
+/** says is what the vault in view says in its lines, one after the other. */
+const says = () => [...document.querySelectorAll("[role=tabpanel]:not([hidden]) [role=status] .partly")].map((p) => p.textContent);
+
 /** at is the field with a label, with all that stands at it. */
 const at = (label: string) => field(label).closest(".field")!;
 
@@ -668,6 +671,91 @@ test("a key that may have been made does not keep a certificate of its name from
   await keys();
   expect((await screen.findByText("The key tls was created.")).closest("[role=status]")).toBeTruthy();
   expect([go.CreateKey.mock.calls.length, go.CreateCertificate.mock.calls.length]).toEqual([1, 1]);
+});
+
+// Each list is there when it is there, and what the vault has said of one kind is not over when the other one is told.
+test("the vault says what has come of a key and of a certificate that were both in doubt, whichever list is there first", async () => {
+  const user = await open("payments-prod");
+  const keys = slowly(Kind.Key);
+  const certificates = slowly();
+  await user.click(await more());
+  await user.click(entry("New key…"));
+  await user.type(field("Name"), "k1");
+  go.CreateKey.mockRejectedValueOnce(trouble(Reason.Unsure));
+  await user.click(button("Create"));
+  await box().findByRole("alert");
+  await user.click(button("Cancel"));
+  await closed();
+  await begin(user, "c1");
+  unsure(false);
+  await user.click(button("Create…"));
+  await box().findByRole("alert");
+  await user.click(button("Cancel"));
+  await closed();
+  const key = "The key k1 may have been created. Strongroom reads the vault again to see whether it is there.";
+  expect(says()).toEqual([key, "The certificate c1 may have been created. Strongroom reads the vault again to see whether it is there."]);
+  await certificates();
+  const none = "The vault was read again, and it lists no certificate called c1. Azure may still be making it: look again in a while.";
+  await waitFor(() => expect(says()).toEqual([key, none]));
+  await keys();
+  await waitFor(() => expect(says()).toEqual([none, "The vault was read again, and it lists no key called k1."]));
+  // What else the vault says takes neither away, and a dialog that is opened and closed does not either.
+  await user.click(screen.getByRole("button", { name: "Open a terminal for this vault" }));
+  await waitFor(() => expect(says()).toHaveLength(3));
+  await begin(user);
+  await user.click(button("Cancel"));
+  await closed();
+  expect(says().slice(1)).toEqual([none, "The vault was read again, and it lists no key called k1."]);
+  // Whoever turns to something in the vault has had them in front of them.
+  await user.click(screen.getByRole("row", { name: /^db-password/ }));
+  expect(says()).toEqual([]);
+});
+
+// The dialog says "Asking Azure…" then, and closes with the second one: nobody has heard of the first.
+test("what has come of a certificate in doubt is still said after another one was imported while its list arrived", async () => {
+  const user = await open("payments-prod");
+  await bring(user, "first", secret);
+  const arrive = slowly();
+  uncertain(false);
+  await user.click(button("Import…"));
+  await box().findByRole("alert");
+  await user.click(button("Choose a file…"));
+  await user.clear(await box().findByLabelText("Name"));
+  await user.type(field("Name"), "second");
+  await user.type(field("Password"), secret);
+  let answer!: (imported: ReturnType<typeof item>) => void;
+  go.ImportCertificate.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+  await user.click(button("Import…"));
+  await arrive(); // the list has no "first"
+  expect(line()).toBe("Asking Azure…");
+  const made = item(Kind.Certificate, "second");
+  contents["payments-prod"] = [...contents["payments-prod"], made];
+  await act(async () => answer(made));
+  await closed();
+  await arrive();
+  await waitFor(() => expect(rows()).toContain("second"));
+  expect(says()).toEqual(["The certificate second was imported.", "The vault was read again, and it lists no certificate called first."]);
+  expect(go.ImportCertificate).toHaveBeenCalledTimes(2);
+});
+
+// One line for each thing: what the vault says of it last takes the place of what it has said before.
+test("the vault says one thing about a certificate at a time", async () => {
+  const user = await open("payments-prod");
+  await begin(user);
+  const arrive = slowly();
+  unsure(false);
+  await user.click(button("Create…"));
+  await box().findByRole("alert");
+  expect(says()).toEqual([mayBe]);
+  await arrive();
+  await waitFor(() => expect(says()).toEqual([notListed]));
+  // Asked for once more, it is made, and the dialog closes with it.
+  await user.click(button("Create…"));
+  await closed();
+  expect(says()).toEqual(["Azure has made the certificate tls."]);
+  await arrive();
+  await waitFor(() => expect(rows()).toContain("tls"));
+  expect(says()).toEqual(["Azure has made the certificate tls."]);
 });
 
 test("what goes wrong without a word of Go's is no clear answer to a new certificate", async () => {

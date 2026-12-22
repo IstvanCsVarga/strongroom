@@ -45,6 +45,11 @@ const patience = 600_000; // which is what Azure says that new roles can take
  * change was made: nobody hears that it has opened, unless the vault has kept it back since.
  */
 type Wait = { reason: Reason; until: number; says?: string; quiet?: boolean };
+/** Line is what the vault says of a key or a certificate that Azure may have made, or has begun to make. */
+type Line = Pick<Item, "kind" | "name"> & { text: string; wrong?: boolean };
+/** thing is what such a line is about. To Azure a name is the same one in any capitals. */
+const thing = (of: Pick<Item, "kind" | "name">) => id(of).toLowerCase();
+
 /** promised is what the window says of a change while all in view waits for it. */
 const promised = (wait: Wait) =>
   wait.says ?? (wait.reason === Reason.Firewall ? "The firewall has its new rule. It can take a few minutes until it works." : "You have the roles now. It can take up to ten minutes until they work.");
@@ -117,6 +122,13 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
   // What the deleted items say while they are not on screen: what is on its way there, or what has come of it. That can
   // be minutes after it was asked for. It is not news: nothing else takes it away, and it takes nothing else away.
   const [word, say] = useState<{ text: string; wrong?: boolean } | null>(null);
+  // What the vault says of the keys and certificates that Azure may have made, or has begun to make: that nobody
+  // knows, and then what has come of each. That can be while a dialog is open or another tab is in view. It is not
+  // news either: nothing else that the vault says takes a line away, and no line takes anything else away. Each
+  // stays until the user turns to something in the vault, which they do with it in front of them. A thing has one
+  // line: what is said of it last takes the place of what was said before.
+  const [lines, setLines] = useState<Line[]>([]);
+  const tell = (these: Line[]) => setLines((old) => [...old.filter((t) => !these.some((now) => thing(now) === thing(t))), ...these]);
   const [looking, look] = useState(false); // at what was deleted
   const [guarded, guard] = useState(false); // looking at how the vault is protected
   const [made, setMade] = useState(""); // the last version that the user has added
@@ -153,7 +165,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
   const selected = sought ? (target ? id(target) : "") : one;
   const shows = (of: Pick<Item, "kind" | "name">, drawn = open.current) => id(of) === drawn;
   const known = (kind: Kind) => lists[kind].read === again && !lists[kind].problem; // its list is whole, and from the last reading that was asked for
-  const select = (id: string, all = none) => {
+  // theirs is for what the user selects, with the vault in front of them, and not for what the window selects for them.
+  const select = (id: string, all = none, theirs = true) => {
     // Selecting the item that is selected already is not turning to it anew. Its
     // details stay as they are, and they may show the version of an address.
     if (!id || id !== selected || all.size) seek(null);
@@ -167,6 +180,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
     setRestoring((old) => (old?.problem ? null : old));
     setRenewing((old) => (old?.problem && shows({ kind: Kind.Key, name: old.name }, seen) ? null : old));
     setNews(null);
+    if (theirs) setLines([]);
   };
   // The details of an item say what went wrong with a change of it. Whoever has turned to something else by then
   // hears it from the vault. unclear and refused end the sentence about what may have happened, and about what has not.
@@ -499,7 +513,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
   const present = (name: string, of = Kind.Secret) => {
     setQuery("");
     if (kind !== of) setKind(Kind.$zero);
-    select(`${of}/${name}`);
+    select(`${of}/${name}`, none, false);
   };
   const save = (secret?: Item) => {
     const { item, edit, older } = writing!;
@@ -517,17 +531,19 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
     changed(made);
     present(made.name, made.kind);
     setNews({ text: says });
+    setLines((old) => old.filter((t) => thing(t) !== thing(made))); // what was said of it before is over
   };
   // Azure may have made a key or a certificate if there was no clear answer to it, or if somebody gave up while Go
   // asked. Only the vault can tell: its list of that kind, whole, from a reading that was asked for afterwards. Until
   // that is there, the thing stays in doubt, also when its dialog is closed, and no dialog asks for one of its kind
   // and name. Then the vault says what has come of it: whoever has closed the dialog is at something else by now,
-  // and stays there. A key does not wait for the list of certificates, nor a certificate for the keys.
+  // and stays there. A key does not wait for the list of certificates, nor a certificate for the keys, and what the
+  // vault has said of the one stays when it says what has come of the other.
   const [doubts, setDoubts] = useState<Doubt[]>([]); // by the names that were asked for
   const [came, setCame] = useState<Came[]>([]); // what the last such reading has said about each
   const doubt = (of: Doubt) => {
     setDoubts((old) => [...old, of]);
-    setNews({ text: `${called(of, "The")} may have been ${of.imported ? "imported" : "created"}. Strongroom reads the vault again to see whether it is there.`, wrong: true });
+    tell([{ kind: of.kind, name: of.name, text: `${called(of, "The")} may have been ${of.imported ? "imported" : "created"}. Strongroom reads the vault again to see whether it is there.`, wrong: true }]);
     refresh(); // which names a new reading, so the list that is there is not taken for it
   };
   useEffect(() => {
@@ -536,13 +552,13 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
     const now = told.map((d) => ({ ...d, item: lists[d.kind].items.find((i) => i.name.toLowerCase() === d.name.toLowerCase()) }));
     setDoubts((old) => old.filter((d) => !told.includes(d)));
     setCame(now);
-    setNews({ text: now.map(outcome).join(" "), wrong: now.some((c) => !c.item) });
+    tell(now.map((c) => ({ kind: c.kind, name: c.name, text: outcome(c), wrong: !c.item })));
   }, [again, lists[Kind.Key], lists[Kind.Certificate]]);
   // Azure has taken the request for a certificate, and Go has stopped looking before it knew what has become of
   // it. Go's words say to look again in a while. The vault is read once, for a certificate that is there by now,
   // and nobody looks again and again for the user.
-  const begun = (says: string) => {
-    setNews({ text: says, wrong: true });
+  const begun = (name: string, says: string) => {
+    tell([{ kind: Kind.Certificate, name, text: says, wrong: true }]);
     refresh();
   };
   /** unlisted is why the list of a kind could not be read since something of that kind came into doubt, if it could not. */
@@ -837,6 +853,12 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
               {news.bin && <button onClick={() => look(true)}>Deleted items</button>}
             </p>
           )}
+          {lines.map((t) => (
+            <p key={`${thing(t)} ${t.text}`} className={t.wrong ? "partly" : "partly done"}>
+              {t.wrong && <Icon.Warning />}
+              <span>{t.text}</span>
+            </p>
+          ))}
           {word && (
             <p className={word.wrong ? "partly" : "partly done"}>
               {word.wrong && <Icon.Warning />}
