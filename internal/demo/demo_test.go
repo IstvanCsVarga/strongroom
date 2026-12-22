@@ -1,6 +1,7 @@
 package demo_test
 
 import (
+	"context"
 	"encoding/json"
 	"path/filepath"
 	"slices"
@@ -668,6 +669,49 @@ func TestARoleForATimeInTheDemo(t *testing.T) {
 			t.Errorf("got %+v, %v", found, err)
 		}
 	})
+}
+
+// "I have given myself access, and the vault is still shut." Azure takes a
+// while to act on roles that somebody was given, and on a new rule of a vault's
+// firewall. The demo takes a while too, so whoever tries it sees the vault wait
+// and then open by itself.
+func TestAccessTakesAWhileInTheDemo(t *testing.T) {
+	for vault, change := range map[string]func(*app.Service, context.Context, string) (bool, error){
+		"people-prod":  (*app.Service).GrantAccess,
+		"finance-prod": (*app.Service).AllowAddress,
+	} {
+		t.Run(vault, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				settings, err := store.Open(filepath.Join(t.TempDir(), "settings.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				made := demo.Azure()
+				made.Delay = 0
+				s := app.New(app.Options{Auth: &demo.Auth{}, HTTP: egress.New(made), Store: settings, Demo: true, Confirm: func(app.Question) bool { return true }})
+				if state := s.Start(t.Context()); !state.SignedIn {
+					t.Fatalf("not signed in: %+v", state)
+				}
+				shut := func() bool {
+					_, err := s.Items(t.Context(), vault, azure.Secret, "")
+					return err != nil
+				}
+				if !shut() {
+					t.Fatal("the vault is open before anything was done about it")
+				}
+				if ok, err := change(s, t.Context(), vault); !ok || err != nil {
+					t.Fatalf("got %v, %v", ok, err)
+				}
+				if !shut() {
+					t.Error("the vault has opened at once, which Azure never does")
+				}
+				time.Sleep(time.Minute)
+				if shut() {
+					t.Error("the vault has stayed shut")
+				}
+			})
+		})
+	}
 }
 
 // One of the roles in the demo shows what is in the vault and reads no
