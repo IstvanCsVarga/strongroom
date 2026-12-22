@@ -43,6 +43,9 @@ type fakeCredential struct {
 	asked []policy.TokenRequestOptions
 	err   error
 	short bool // whether a token has run out as soon as it is there, so that every request asks for one
+	// elsewhere is the user's object ID in every other tenant than the fake's
+	// own, if it is not the same one.
+	elsewhere string
 }
 
 func (f *fakeCredential) GetToken(ctx context.Context, o policy.TokenRequestOptions) (azcore.AccessToken, error) {
@@ -52,7 +55,7 @@ func (f *fakeCredential) GetToken(ctx context.Context, o policy.TokenRequestOpti
 	if f.err != nil {
 		return azcore.AccessToken{}, f.err
 	}
-	token, err := fakeazure.Credential{}.GetToken(ctx, o)
+	token, err := fakeazure.Credential{Elsewhere: f.elsewhere}.GetToken(ctx, o)
 	if f.short {
 		token.ExpiresOn = time.Now().Add(-time.Second) // in the past, because a clock can stand still for a moment
 	}
@@ -61,7 +64,9 @@ func (f *fakeCredential) GetToken(ctx context.Context, o policy.TokenRequestOpti
 
 func connect(az *fakeazure.Azure) (*Client, *fakeCredential) {
 	cred := &fakeCredential{}
-	return New(cred, egress.New(az)), cred
+	client := New(cred, egress.New(az))
+	client.Tenant = fakeazure.Tenant
+	return client, cred
 }
 
 func vault(name string) *fakeazure.Vault {

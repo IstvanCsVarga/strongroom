@@ -26,6 +26,7 @@ type connection struct {
 	creating   sync.Mutex // held while secrets are copied to another vault or imported from a file, and while several are deleted or switched
 	comparing  sync.Mutex // held while the values of two vaults are compared
 	activating sync.Mutex // held while the user is asked about a role, and while Azure is asked to activate it
+	allowing   sync.Mutex // held from the look at the user's access policy until Azure has answered to its change
 
 	mu       sync.Mutex
 	vaults   []azure.Vault
@@ -51,10 +52,12 @@ type openList struct {
 }
 
 func newConnection(s *auth.Session, client *http.Client) *connection {
-	return &connection{
+	c := &connection{
 		session: s, azure: azure.New(s.Credential(), client),
 		seen: map[string]bool{}, open: map[string]*openList{}, texts: map[string]map[string][]string{}, roles: map[string]offered{},
 	}
+	c.azure.Tenant = s.Tenant
+	return c
 }
 
 // remember takes over what the same person has seen in the same tenant. Searches

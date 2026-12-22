@@ -108,6 +108,17 @@ func Azure() *fakeazure.Azure {
 		}),
 		vault("core-network-prod", production, "rg-network", func(v *fakeazure.Vault) { v.Refuse, v.PublicAccess = fakeazure.PrivateOnly, "Disabled" }),
 		vault("billing-legacy", production, "rg-billing", func(v *fakeazure.Vault) { v.Refuse, v.RBAC = fakeazure.NoPolicy, &no }),
+		// From before roles as well. Its access policies name a team and a
+		// service, and not the user. But the user may change the vault, and so
+		// can give themselves a policy.
+		vault("invoices-legacy", production, "rg-billing", func(v *fakeazure.Vault) {
+			web(v)
+			v.Refuse, v.RBAC, v.Manages = fakeazure.NoPolicy, &no, []string{fakeazure.VaultContributor}
+			v.Policies = []*fakeazure.Policy{
+				{ObjectID: "3d9a6c1e-5b7f-4e2a-9c84-1f0b6d7a2e53", Permissions: map[string][]string{"secrets": {"get", "list", "set", "delete"}, "keys": {"get", "list"}, "certificates": {"get", "list"}}},
+				{ObjectID: "a84e2f6b-0c3d-4a19-b7e5-9d2c1f8a6b40", Permissions: map[string][]string{"secrets": {"get"}}},
+			}
+		}),
 		vault("reports-2019", production, "rg-billing", func(v *fakeazure.Vault) { v.Refuse, v.RBAC = fakeazure.Gone, nil }),
 		vault("payments-stg", staging, "rg-payments-stg", func(v *fakeazure.Vault) { drifted(v); v.ReadOnly, v.Fixed = true, true }),
 		vault("web-stg", staging, "rg-web-stg", web),
@@ -121,7 +132,7 @@ func Azure() *fakeazure.Azure {
 		vault("fabrikam-shop", partner, "rg-shop", func(v *fakeazure.Vault) { web(v); v.Tenant = fabrikam }),
 	)
 	a.Delay = 120 * time.Millisecond
-	a.Propagation = 20 * time.Second // the real one takes minutes
+	a.Propagation = 20 * time.Second // the real one takes minutes for a role, and less for an access policy
 	a.Tenants = []map[string]string{
 		{"tenantId": fakeazure.Tenant, "displayName": "Contoso", "defaultDomain": "contoso.com"},
 		{"tenantId": fabrikam, "displayName": "Fabrikam", "defaultDomain": "fabrikam.com"},
