@@ -973,6 +973,88 @@ func TestACallThatIsOverAsksNothing(t *testing.T) {
 	}
 }
 
+// A dialog for a file is asked of the user as a question is. Whoever signs out
+// or signs in to another tenant while a call still reads what it needs has
+// left that call behind: the dialog would be about a vault of the session
+// before, and no file would be read or written for it. A call that is over
+// already has nobody who waits for the file either. So neither opens one.
+func TestWhatIsOverAsksForNoFile(t *testing.T) {
+	calls := map[string]struct {
+		reads string // what it asks Azure for last before the dialog
+		do    func(*fixture, context.Context) error
+	}{
+		"ImportSecrets": {"ResourceGraph", func(f *fixture, ctx context.Context) error {
+			return errorOf(f.ImportSecrets(ctx, "payments-prod"))
+		}},
+		"ChooseCertificateFile": {"ResourceGraph", func(f *fixture, ctx context.Context) error {
+			return errorOf(f.ChooseCertificateFile(ctx, "payments-prod"))
+		}},
+		"ExportCertificate": {"certificates/web", func(f *fixture, ctx context.Context) error {
+			return errorOf(f.ExportCertificate(ctx, "payments-prod", "web", "", false))
+		}},
+		"ExportCertificate with its key": {"certificates/web", func(f *fixture, ctx context.Context) error {
+			return errorOf(f.ExportCertificate(ctx, "payments-prod", "web", "", true))
+		}},
+		"ExportKey": {"keys/signing", func(f *fixture, ctx context.Context) error {
+			return errorOf(f.ExportKey(ctx, "payments-prod", "signing", ""))
+		}},
+		"ExportSecrets": {"secrets/api-key-00", func(f *fixture, ctx context.Context) error {
+			return errorOf(f.ExportSecrets(ctx, "payments-prod", []string{"api-key-00"}))
+		}},
+	}
+	// counted notes each dialog for a file that opens.
+	counted := func(f *fixture) *int {
+		dialogs, open, save := new(int), f.o.OpenPath, f.o.SavePath
+		f.o.OpenPath = func(title string, ext ...string) (string, error) { *dialogs++; return open(title, ext...) }
+		f.o.SavePath = func(title, name string) (string, error) { *dialogs++; return save(title, name) }
+		return dialogs
+	}
+	for what, leave := range map[string]func(*fixture){
+		"signed out":     func(f *fixture) { f.SignOut(t.Context()) },
+		"another tenant": func(f *fixture) { _, _ = f.SwitchTenant(t.Context(), string(other)) },
+	} {
+		for name, c := range calls {
+			t.Run(what+"/"+name, func(t *testing.T) {
+				f := start(t, "")
+				f.opens(t, "name,value\nnew-one,hunter2\n")
+				dialogs := counted(f)
+				asked, let := make(chan struct{}), make(chan struct{})
+				f.o.HTTP = egress.New(slow{f.azure, c.reads, sync.OnceFunc(func() { close(asked) }), let})
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				ended := make(chan struct{})
+				go func() {
+					_ = c.do(f, t.Context())
+					close(ended)
+				}()
+				<-asked
+				leave(f)
+				close(let)
+				<-ended
+				if *dialogs != 0 || len(f.changes()) != 0 {
+					t.Errorf("%d dialogs for a file, and sent %v", *dialogs, f.changes())
+				}
+			})
+		}
+	}
+	// What needs nothing of Azure before it asks for a file comes as far as
+	// its dialog.
+	for _, name := range []string{"ImportSecrets", "ChooseCertificateFile"} {
+		f := signedIn(t)
+		if _, err := f.Vaults(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		f.opens(t, "name,value\nnew-one,hunter2\n")
+		dialogs := counted(f)
+		ctx, giveUp := context.WithCancel(t.Context())
+		giveUp()
+		if _ = calls[name].do(f, ctx); *dialogs != 0 || len(f.questions) != 0 {
+			t.Errorf("%s, for a call that is over: %d dialogs for a file, asked %+v", name, *dialogs, f.questions)
+		}
+	}
+}
+
 // A script could open so many dialogs that somebody clicks the wrong one.
 func TestOneQuestionAtATime(t *testing.T) {
 	f := signedIn(t)
