@@ -371,6 +371,8 @@ func TestAccessPoliciesThatAzureDoesNotTake(t *testing.T) {
 // What the vault says about itself decides what is sent, and the question shows
 // what the user's entry has. So an answer that is not all there, or that has
 // something in the entry that nobody could read in a question, changes nothing.
+// An answer about another vault, or without a tenant, has a list of policies,
+// so that only the check for its name or its tenant can stop it.
 func TestAnAccessPolicyNeedsAClearLook(t *testing.T) {
 	const named = `"id":"x","name":"oldvault"`
 	tenant := `"tenantId":"` + fakeazure.Tenant + `"`
@@ -379,9 +381,9 @@ func TestAnAccessPolicyNeedsAClearLook(t *testing.T) {
 	}
 	for name, body := range map[string]string{
 		"nothing":                           `{}`,
-		"another vault":                     `{"id":"x","name":"other","properties":{` + tenant + `}}`,
-		"no tenant":                         `{` + named + `,"properties":{}}`,
-		"a tenant that is no GUID":          `{` + named + `,"properties":{"tenantId":"contoso.com"}}`,
+		"another vault":                     `{"id":"x","name":"other","properties":{` + tenant + `,"accessPolicies":[]}}`,
+		"no tenant":                         `{` + named + `,"properties":{"accessPolicies":[]}}`,
+		"a tenant that is no GUID":          `{` + named + `,"properties":{"tenantId":"contoso.com","accessPolicies":[]}}`,
 		"no list of policies":               `{` + named + `,"properties":{` + tenant + `}}`,
 		"null for the list of policies":     `{` + named + `,"properties":{` + tenant + `,"accessPolicies":null}}`,
 		"policies in another form":          `{` + named + `,"properties":{` + tenant + `,"accessPolicies":{"objectId":"x"}}}`,
@@ -417,6 +419,20 @@ func TestAnAccessPolicyNeedsAClearLook(t *testing.T) {
 	client, _, known := listed(t, v)
 	if err := allowMore(t.Context(), client, known, Want{Secret, Read}); err != nil {
 		t.Error(err)
+	}
+	// And a name in other letters is the same vault.
+	v = withPolicies()
+	client, az, known := listed(t, v)
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/vaults/oldvault") {
+			return false
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"x","name":"OLDVAULT","properties":{` + tenant + `,"accessPolicies":[]}}`))
+		return true
+	}
+	if err := allowMore(t.Context(), client, known, Want{Secret, Read}); err != nil || len(changes(az)) != 1 {
+		t.Errorf("got %v, sent %v", err, changes(az))
 	}
 }
 
