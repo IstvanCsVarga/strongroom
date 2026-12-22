@@ -529,7 +529,11 @@ func (s *Service) SetClipboardSeconds(seconds int) error {
 		return s.fail(nil, fmt.Errorf("choose between 0 and %d seconds", store.MaxClipboardSeconds))
 	}
 	if most := s.o.Store.Rules().ClipboardSeconds; most > 0 && (seconds == 0 || seconds > most) {
-		return s.fail(nil, fmt.Errorf("your organization lets a copied secret stay for %d seconds at most", most))
+		long := fmt.Sprintf("%d seconds", most)
+		if most == 1 {
+			long = "1 second"
+		}
+		return s.fail(nil, fmt.Errorf("your organization lets a copied secret stay for %s at most", long))
 	}
 	return s.fail(nil, s.o.Store.Update(func(v *store.Settings) { v.ClipboardSeconds = seconds }))
 }

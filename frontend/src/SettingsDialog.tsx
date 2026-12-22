@@ -10,7 +10,7 @@ const times = [10, 20, 30, 60, 120, 300, 0];
 
 const inWords = (seconds: number) => {
   if (!seconds) return "Never";
-  if (seconds % 60) return `${seconds} seconds`;
+  if (seconds % 60) return seconds === 1 ? "1 second" : `${seconds} seconds`;
   return seconds === 60 ? "1 minute" : `${seconds / 60} minutes`;
 };
 

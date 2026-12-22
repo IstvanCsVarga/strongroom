@@ -394,6 +394,12 @@ func TestSetClipboardSecondsUnderARule(t *testing.T) {
 		t.Error("took a time below nothing")
 	}
 
+	// One second is not "1 seconds".
+	f = ruled(t, "", policy.Rules{ClipboardSeconds: 1})
+	if err := f.SetClipboardSeconds(2); err == nil || problem(t, err).Message != "your organization lets a copied secret stay for 1 second at most" {
+		t.Errorf("two seconds under a rule of one: %v", err)
+	}
+
 	// A rule can allow more than the settings offer. They offer no more for it.
 	f = ruled(t, `{"clipboardSeconds":0}`, policy.Rules{ClipboardSeconds: 7200})
 	if err := f.SetClipboardSeconds(3600); err != nil || f.Settings().ClipboardSeconds != 3600 {

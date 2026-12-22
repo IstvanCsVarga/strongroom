@@ -45,6 +45,12 @@ test("a time of the organization's that the settings do not offer is the one tha
   expect(line("Clear a copied secret after")).toContain("Your organization allows at most 45 seconds.");
 });
 
+test("a rule of one second is said as one", async () => {
+  const { dialog, select } = await under({ clipboardSeconds: 1 }, { clipboardSeconds: 1 });
+  expect(offered(select("Clear a copied secret after"))).toEqual(["1 second"]);
+  expect(dialog.textContent).toContain("Your organization allows at most 1 second.");
+});
+
 // For a time that it did not understand, Go takes 10 seconds: the shortest that these settings offer. If they offer a shorter one, Go has to follow.
 test("the strictest time is the shortest that the settings offer", async () => {
   const { select } = await under({ clipboardSeconds: 10 }, { clipboardSeconds: 10 });
