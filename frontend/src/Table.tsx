@@ -123,11 +123,11 @@ export function Table({ vault, items, busy, asked, columns, choose, order, sort,
   // The list changes when the user wants to see something else, and when more
   // of it arrives. That must not push away what they are looking at: somebody
   // about to click would click, and copy, something else.
-  const before = useRef({ items, asked, selected });
+  const before = useRef({ items, asked, selected, tall: view.height });
   useLayoutEffect(() => {
     const old = before.current;
     const coming = selected && at < 0;
-    before.current = { items, asked, selected: coming ? old.selected : selected };
+    before.current = { items, asked, selected: coming ? old.selected : selected, tall: view.height };
     if (at >= 0 && old.selected !== selected) return reveal(at); // also if it was not selected here
     if (old.asked !== asked) {
       pointed.current = "";
@@ -135,15 +135,18 @@ export function Table({ vault, items, busy, asked, columns, choose, order, sort,
       place.current = -1;
       return scroll(0);
     }
-    if (old.items === items) return;
     const top = box.current!.scrollTop;
+    // The bar for several rows takes its height from the list, and so does a window that gets smaller. The row
+    // that the keyboard is on is not to end up behind that, if it was in sight.
+    if (at >= 0 && view.height < old.tall && at * height >= top && (at + 2) * height <= top + old.tall) return reveal(at);
+    if (old.items === items) return;
     const first = Math.floor(top / height);
     for (const it of [pointed.current, selected, first > 0 && old.items[first] ? id(old.items[first]) : ""]) {
       const from = find(old.items, it);
       const to = find(items, it);
       if (to >= 0 && from >= first && (from + 2) * height <= top + view.height) return scroll(top + (to - from) * height);
     }
-  }, [items, asked, selected]);
+  }, [items, asked, selected, view.height]);
 
   const keys = (e: KeyboardEvent) => {
     // The key for menus is about what is selected, as the arrows are.

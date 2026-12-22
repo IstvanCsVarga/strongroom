@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
-import { expect, test } from "vitest";
+import { expect, onTestFinished, test } from "vitest";
 import { Kind, Reason } from "./api";
 import type { Report } from "./ChangeDialog";
 import { cancelled, contents, go, item, trouble } from "./test/go";
@@ -34,6 +34,33 @@ function later(call: typeof go.DeleteSecrets | typeof go.EnableSecrets) {
   const real = call.getMockImplementation() as (...asked: unknown[]) => Promise<Report | null>;
   (call as typeof go.DeleteSecrets).mockImplementationOnce((...asked) => new Promise((resolve) => (answer = (report) => resolve(report === undefined ? real(...asked) : report))) as never);
   return (report?: Report | null) => act(async () => answer(report));
+}
+
+const height = 32; // of a row, as in the style sheet
+/** inSight tells whether a row of a list that is so tall is below the head and above the end of the list. */
+const inSight = (n: number, tall: number) => n * height >= grid().scrollTop && (n + 2) * height <= grid().scrollTop + tall;
+/** secrets are so many of them, in the order of the list. */
+const secrets = (n: number) => Array.from({ length: n }, (_, i) => item(Kind.Secret, `secret-${String(i).padStart(3, "0")}`));
+
+/**
+ * laid gives the list a height, less that of the bar while there is one, and
+ * tells the page of it when the test says so, as a browser does after it has
+ * laid the window out. jsdom lays nothing out.
+ */
+function laid(whole: number, ofBar = 41) {
+  const seen = new Set<() => void>();
+  const before = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = function (measure: () => void) {
+    return { observe: () => (seen.add(measure), measure()), disconnect: () => seen.delete(measure) };
+  } as unknown as typeof ResizeObserver;
+  const tall = () => whole - (bar() ? ofBar : 0);
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: function (this: HTMLElement) { return this.classList.contains("table") ? tall() : 0; } });
+  onTestFinished(() => {
+    globalThis.ResizeObserver = before;
+    delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight;
+  });
+  const settle = () => act(async () => seen.forEach((measure) => measure()));
+  return { tall, settle, resize: (to: number) => ((whole = to), settle()) };
 }
 
 /** some opens payments-prod and selects these rows of it. */
@@ -71,6 +98,33 @@ test("several selected rows have a bar below the list, with their number and wha
   await user.click(await row("pay"));
   expect(bar()).toBeNull();
   expect(screen.getByRole("region", { name: "pay" })).toBeTruthy();
+});
+
+// The bar takes its height from the list, and the last rows that could be seen are behind it then.
+test("the bar does not cover the row that was selected last", async () => {
+  contents["payments-prod"] = secrets(100);
+  const lay = laid(320); // the head and nine rows
+  const user = await open("payments-prod", "secret-000");
+  expect(inSight(8, lay.tall())).toBe(true);
+  await user.keyboard("{Control>}");
+  await user.click(await row("secret-008"));
+  await user.keyboard("{/Control}");
+  await lay.settle();
+  expect(bar()).toBeTruthy();
+  expect(inSight(8, lay.tall())).toBe(true);
+  // Nor the row that Shift and an arrow have reached.
+  await user.click(await row("secret-009"));
+  await lay.settle();
+  expect(bar()).toBeNull();
+  await user.keyboard("{Shift>}{ArrowDown}{/Shift}");
+  await lay.settle();
+  expect(selected()).toEqual(["secret-009", "secret-010"]);
+  expect(inSight(10, lay.tall())).toBe(true);
+  // A row that was out of sight stays there: the list does not turn to it because a window gets smaller.
+  grid().scrollTop = 50 * height;
+  fireEvent.scroll(grid());
+  await lay.resize(240);
+  expect(grid().scrollTop).toBe(50 * height);
 });
 
 test("the bar clears the selection, and the keyboard is on the list then", async () => {
