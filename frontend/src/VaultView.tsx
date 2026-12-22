@@ -4,6 +4,7 @@ import { ActivateDialog } from "./ActivateDialog";
 import type { Target } from "./address";
 import { Kind, problem as explain, Reason, service, tried, until, type Eligibility, type Item, type Problem, type Saved, type Vault } from "./api";
 import { CertificateDialog } from "./CertificateDialog";
+import { CertificateFileDialog } from "./CertificateFileDialog";
 import { ChangeDialog, complete, told, type Changing, type Report } from "./ChangeDialog";
 import { AppContext, noFiles } from "./context";
 import { ColumnsDialog } from "./ColumnsDialog";
@@ -103,7 +104,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
   const [more, setMore] = useState(none); // all the selected ones, if they are several
   const [sought, seek] = useState(goal); // until the user turns to something else
   const [writing, write] = useState<Writing | null>(null);
-  const [forging, forge] = useState<"" | "key" | "certificate">(""); // what is about to be made: a key or a certificate
+  const [forging, forge] = useState<"" | "key" | "certificate" | "file">(""); // what is about to be made: a key, a certificate, or a certificate from a file
   const [saved, setSaved] = useState<Item>();
   const [removal, setRemoval] = useState<Removal | null>(null);
   const [restoring, setRestoring] = useState<Restoring | null>(null);
@@ -694,6 +695,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
               entries={[
                 { label: "New key…", run: () => forge("key") },
                 { label: "New certificate…", run: () => forge("certificate") },
+                { label: "Import certificate…", run: () => forge("file") },
               ]}
             />
           )}
@@ -886,6 +888,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
         {active && guarded && <ProtectionDialog vault={name} close={() => guard(false)} />}
         {active && writing && <SecretDialog vault={name} {...writing} saved={save} many={many} close={() => write(null)} />}
         {active && forging === "key" && <KeyDialog vault={name} doubts={doubts} unread={unlisted(Kind.Key)} came={came} doubt={doubt} made={forged} refresh={refresh} close={() => forge("")} />}
+        {active && forging === "file" && <CertificateFileDialog vault={name} doubts={doubts} unread={unlisted(Kind.Certificate)} came={came} doubt={doubt} made={forged} refresh={refresh} close={() => forge("")} />}
         {active && forging === "certificate" && <CertificateDialog vault={name} doubts={doubts} unread={unlisted(Kind.Certificate)} came={came} doubt={doubt} made={forged} begun={begun} refresh={refresh} close={() => forge("")} />}
       </section>
       {/* While Go creates secrets, only these two can stop it and say what it has done. They are not in what is hidden with the tab, so they stay whatever becomes of that. The workspace keeps a vault that opens late from taking over meanwhile. */}

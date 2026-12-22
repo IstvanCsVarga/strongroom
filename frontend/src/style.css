@@ -496,7 +496,8 @@ button.quiet:hover {
 .filters bdi,
 .filters label small,
 .chosen bdi,
-.chosen small {
+.chosen small,
+.file bdi {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1534,6 +1535,10 @@ legend {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+/* What a chosen file is called. The name is cut within its line. */
+.file {
+  display: flex;
 }
 .typed {
   position: relative;

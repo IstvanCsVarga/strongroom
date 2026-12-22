@@ -224,6 +224,28 @@ func TestTheLabelsOfTheFilterLeaveRoomForTheList(t *testing.T) {
 	}
 }
 
+// Whoever made a file has chosen its name, and Go lets a name of 255
+// characters through. The dialog for an import shows it in an element of the
+// class file. The tests of the page lay nothing out, so they only see that
+// class. This reads what it tells the browser: the name stays on one line,
+// and what does not fit there is cut, so no name makes the dialog wider or
+// taller.
+func TestTheNameOfAChosenFileStaysOnItsLine(t *testing.T) {
+	css := pageSource(t, "style.css")
+	for selector, lines := range map[string][]string{
+		".file":     {"  display: flex;"},
+		".file bdi": {"  min-width: 0;", "  overflow: hidden;", "  text-overflow: ellipsis;", "  white-space: nowrap;"},
+	} {
+		_, rule, found := strings.Cut(css, "\n"+selector+" {\n")
+		rule, _, _ = strings.Cut(rule, "\n}\n")
+		for _, line := range lines {
+			if !found || !strings.Contains(rule+"\n", line+"\n") {
+				t.Errorf("%s has no %q", selector, strings.TrimSpace(line))
+			}
+		}
+	}
+}
+
 // pageSource reads a file of the page with plain line ends. On Windows git
 // checks them out with others.
 func pageSource(t *testing.T, name string) string {
