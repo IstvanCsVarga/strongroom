@@ -1185,6 +1185,37 @@ func TestTheLastCopyWins(t *testing.T) {
 	}
 }
 
+// Go may have to wait for Azure's list of vaults before it knows whether the
+// window may reach a vault. What is asked for meanwhile is asked for later, and
+// stays on the clipboard.
+func TestACopyTakesItsTurnWhenItIsAskedFor(t *testing.T) {
+	for what, first := range map[string]func(*fixture) error{
+		"the name of a vault":    func(f *fixture) error { return f.CopyName(t.Context(), "payments-dev", "", "") },
+		"the address of a vault": func(f *fixture) error { return f.CopyAddress(t.Context(), "payments-dev", "", "", "", false) },
+		"a secret": func(f *fixture) error {
+			_, err := f.Copy(t.Context(), "payments-dev", "dev-key", "", "")
+			return err
+		},
+	} {
+		// The user has opened payments-prod before, so nobody waits for the list on its account.
+		f := start(t, `{"signIn":"cli","opened":["payments-prod"]}`)
+		f.vaults[1].Secrets = []*fakeazure.Object{{Name: "dev-key", Versions: []*fakeazure.Version{{ID: strings.Repeat("c", 32), Value: "dev value"}}}}
+		asked, let := make(chan struct{}), make(chan struct{})
+		f.o.HTTP = egress.New(slow{f.azure, "ResourceGraph", sync.OnceFunc(func() { close(asked) }), let})
+		f.Start(t.Context())
+		early := make(chan error)
+		go func() { early <- first(f) }()
+		<-asked
+		if _, err := f.Copy(t.Context(), "payments-prod", "api-key-03", "", ""); err != nil {
+			t.Error(what, err)
+		}
+		close(let)
+		if err := <-early; err == nil || reason(err) != azure.Other || f.board.text != "value 03" {
+			t.Errorf("%s was asked for first: %v; clipboard %q, want the secret that was asked for last", what, err, f.board.text)
+		}
+	}
+}
+
 func TestDetails(t *testing.T) {
 	f := signedIn(t)
 	if k, err := f.KeyDetails(t.Context(), "payments-prod", "signing", ""); err != nil || k.Type != "EC P-256" {

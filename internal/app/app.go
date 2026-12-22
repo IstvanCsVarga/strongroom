@@ -551,11 +551,14 @@ func (s *Service) Reveal(ctx context.Context, vault, name, version string) (stri
 // a part of it if that is not empty. It returns after how many seconds the
 // clipboard will be cleared, or 0 for never.
 func (s *Service) Copy(ctx context.Context, vault, name, version, part string) (int, error) {
+	// Its turn is when it is asked for. The vault can take a while, and so can
+	// Azure's list of vaults, which says whether the window may reach the vault.
+	// What is asked for meanwhile is asked for later, and is what stays.
+	this := s.copies.Add(1)
 	c, err := s.with(ctx, vault)
 	if err != nil {
 		return 0, err
 	}
-	this := s.copies.Add(1)
 	value, err := c.azure.SecretValue(ctx, vault, name, version)
 	if err != nil {
 		return 0, s.fail(c, err)
@@ -597,6 +600,7 @@ func (s *Service) toClipboard(c *connection, this int64, text string, secret boo
 // timer clears it, and no vault is asked for it: the item is one that a list
 // of the vault has had, or that was made here.
 func (s *Service) CopyAddress(ctx context.Context, vault string, kind azure.Kind, name, version string, reference bool) error {
+	this := s.copies.Add(1) // before anything that can wait, as for a secret
 	c, err := s.with(ctx, vault)
 	if err != nil {
 		return err
@@ -606,7 +610,7 @@ func (s *Service) CopyAddress(ctx context.Context, vault string, kind azure.Kind
 		if err != nil {
 			return s.fail(c, err)
 		}
-		_, err = s.toClipboard(c, s.copies.Add(1), address, false)
+		_, err = s.toClipboard(c, this, address, false)
 		return s.fail(c, err)
 	}
 	address, err := azure.ItemURL(vault, kind, name)
@@ -628,7 +632,7 @@ func (s *Service) CopyAddress(ctx context.Context, vault string, kind azure.Kind
 	if reference {
 		address = "@Microsoft.KeyVault(SecretUri=" + address + ")"
 	}
-	_, err = s.toClipboard(c, s.copies.Add(1), address, false)
+	_, err = s.toClipboard(c, this, address, false)
 	return s.fail(c, err)
 }
 
@@ -638,6 +642,7 @@ func (s *Service) CopyAddress(ctx context.Context, vault string, kind azure.Kind
 // is one that a list of the vault has had, or that was made here, and the
 // vault's is spelled as Azure does.
 func (s *Service) CopyName(ctx context.Context, vault string, kind azure.Kind, name string) error {
+	this := s.copies.Add(1) // before anything that can wait, as for a secret
 	c, err := s.with(ctx, vault)
 	if err != nil {
 		return err
@@ -653,7 +658,7 @@ func (s *Service) CopyName(ctx context.Context, vault string, kind azure.Kind, n
 			return s.fail(c, err)
 		}
 	}
-	_, err = s.toClipboard(c, s.copies.Add(1), text, false)
+	_, err = s.toClipboard(c, this, text, false)
 	return s.fail(c, err)
 }
 
