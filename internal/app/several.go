@@ -29,8 +29,8 @@ type Changed struct {
 }
 
 // oneYes is how many secrets one yes can be for. The question names each of
-// them, so that whoever says yes has had all of them to read, and a dialog of
-// the system has room for no more names than these.
+// them, so that whoever says yes has had every name to read, and a dialog of
+// the system is no place for a list without an end.
 const oneYes = 50
 
 // several is one way to change several secrets of a vault.
