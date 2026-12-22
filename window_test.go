@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"runtime/pprof"
 	"strconv"
 	"strings"
 	"sync"
@@ -83,8 +84,14 @@ func show(page fstest.MapFS, target string) error {
 		return err
 	}
 	saveFolder = os.Getenv(testFolder)
-	go func() { // the test wants the app to quit
-		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+	go func() { // the test wants to know where the app stands, or wants it to quit
+		in := bufio.NewReader(os.Stdin)
+		for {
+			if line, _ := in.ReadString('\n'); line != "stacks\n" {
+				break
+			}
+			_ = pprof.Lookup("goroutine").WriteTo(os.Stderr, 2)
+		}
 		application.Get().Quit()
 	}()
 	return run(o, reports{page}, testBoard(target))
@@ -299,7 +306,8 @@ func follow(t *testing.T, page, target string, each func(name string)) (said map
 	started := time.Now()
 	timeout := time.AfterFunc(5*time.Minute, func() { _ = app.Process.Kill() })
 	silence := time.AfterFunc(time.Minute, func() {
-		if runtime.GOOS == "darwin" { // which can tell what the app does instead
+		fmt.Fprintln(in, "stacks")    // the app's log gets what each of its goroutines is waiting for
+		if runtime.GOOS == "darwin" { // which can also tell what the app does outside of Go
 			out, err := exec.Command("sample", strconv.Itoa(app.Process.Pid), "1", "-file", "/dev/stdout").Output()
 			_, calls, _ := strings.Cut(string(out), "Call graph:")
 			lines := strings.SplitAfterN(calls, "\n", 150)
