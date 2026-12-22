@@ -105,6 +105,8 @@ func allows(names []string, name string) bool {
 // one does.
 //
 // The user's own entry is the one with their object ID and no application.
+// That ID is theirs in the tenant of the session, so only a vault of that
+// tenant has an answer.
 // Its permissions are Azure's words, written by whoever manages the vault, and
 // the user is to read them in a question. So an entry with anything but plain
 // words in it is left alone.
@@ -133,6 +135,10 @@ func (c *Client) OwnPolicy(ctx context.Context, v Vault, who auth.Account, wants
 		return OwnPolicy{}, &finding{NoRole, v.Name + ` uses Azure roles, so an access policy would have no effect on it. "Give yourself access" asks for a role instead`}
 	case !guid.MatchString(p.Tenant):
 		return OwnPolicy{}, fmt.Errorf("Azure did not say which tenant %s belongs to, and an access policy has to name it", v.Name)
+	// The entry names who.ObjectID, which is somebody in the tenant of the
+	// session only. A vault of another tenant would take it and let nobody in.
+	case !strings.EqualFold(p.Tenant, string(c.Tenant)):
+		return OwnPolicy{}, &finding{WrongTenant, v.Name + " belongs to another tenant than the one that you are signed in to. Azure knows you by another ID in each tenant, so an access policy from here would be for nobody"}
 	}
 	// Azure sends the list with every vault, if only an empty one. Without it
 	// nobody knows what the user has, and what is sent could take its place.
@@ -204,17 +210,18 @@ func (c *Client) OwnPolicy(ctx context.Context, v Vault, who auth.Account, wants
 // that.
 //
 // It looks once more first, and sends nothing unless the user's entry is as it
-// was in seen. Then it sends that entry alone, with what it had and what is
-// new, for Azure to add to the vault's list. Microsoft does not say whether
-// Azure adds to an entry that is there or puts the new one in its place, and
-// so the entry comes out the same either way. Nothing is sent about any other
-// entry, or about the vault itself.
+// was in seen. That look refuses a vault of another tenant as the first one
+// does, so the tenant is the one of the session both times. Then it sends that
+// entry alone, with what it had and what is new, for Azure to add to the
+// vault's list. Microsoft does not say whether Azure adds to an entry that is
+// there or puts the new one in its place, and so the entry comes out the same
+// either way. Nothing is sent about any other entry, or about the vault itself.
 func (c *Client) AllowMore(ctx context.Context, v Vault, who auth.Account, seen OwnPolicy) error {
 	now, err := c.OwnPolicy(ctx, v, who, seen.wants)
 	switch {
 	case err != nil:
 		return err
-	case now.Had != seen.Had || now.tenant != seen.tenant || !slices.Equal(now.had, seen.had):
+	case now.Had != seen.Had || !slices.Equal(now.had, seen.had):
 		return fmt.Errorf("your access policy on %s has changed meanwhile, so nothing was sent. Try again to see what it allows now", v.Name)
 	case len(now.New) == 0:
 		return nil

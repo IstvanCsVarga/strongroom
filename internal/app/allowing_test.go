@@ -125,6 +125,25 @@ func TestAllowMeChecksWhatTheWindowSends(t *testing.T) {
 	}
 }
 
+// The account of the session is somebody in the session's tenant only. A vault
+// that belongs to another tenant gets no access policy from it: nobody is
+// asked, and nothing is sent.
+func TestAllowMeNeedsAVaultOfTheSessionsTenant(t *testing.T) {
+	f := signedIn(t)
+	dev := f.refusing()
+	if _, err := f.Vaults(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.azure.Change(func() { dev.Tenant = string(other) })
+	got, err := f.AllowMe(t.Context(), "payments-dev", ticks(azure.Want{Kind: azure.Secret, Level: azure.Read}))
+	if p := problem(t, err); got != nil || p.Reason != azure.WrongTenant || !strings.Contains(p.Message, "payments-dev belongs to another tenant") {
+		t.Errorf("got %+v, %+v", got, p)
+	}
+	if len(f.questions) != 0 || len(f.changes()) != 0 || len(dev.Policies) != 0 {
+		t.Errorf("asked %+v, sent %v", f.questions, f.changes())
+	}
+}
+
 // Azure's no comes through as what the user can do about it, and an answer
 // that is not Azure's as a change that may have been made.
 func TestAllowMeTellsWhatAzureSays(t *testing.T) {

@@ -51,10 +51,12 @@ type openList struct {
 }
 
 func newConnection(s *auth.Session, client *http.Client) *connection {
-	return &connection{
+	c := &connection{
 		session: s, azure: azure.New(s.Credential(), client),
 		seen: map[string]bool{}, open: map[string]*openList{}, texts: map[string]map[string][]string{}, roles: map[string]offered{},
 	}
+	c.azure.Tenant = s.Tenant
+	return c
 }
 
 // remember takes over what the same person has seen in the same tenant. Searches

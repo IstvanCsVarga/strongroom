@@ -230,6 +230,42 @@ func TestAnAccessPolicyForTheUserAndNobodyElse(t *testing.T) {
 	}
 }
 
+// Azure knows a person by another object ID in each tenant, and the session
+// has the one of its own tenant. A vault can belong to another tenant: its
+// subscription was moved, or somebody manages it through Azure Lighthouse. It
+// would take an entry with the ID from here and let nobody in for it. So it
+// gets none, and nothing is sent.
+func TestAnAccessPolicyNeedsAVaultOfTheSessionsTenant(t *testing.T) {
+	const fabrikam, there = "2222aaaa-2222-2222-2222-222222222222", "ffffffff-0000-0000-0000-000000000006"
+	v := withPolicies()
+	v.Tenant = strings.ToUpper(fabrikam) // as Azure may write it
+	az := fakeazure.New(v)
+	client, cred := connect(az)
+	cred.elsewhere = there
+	err := allowMore(t.Context(), client, oldVault, Want{Secret, Read})
+	if p := Explain(err); p == nil || p.Reason != WrongTenant || !strings.Contains(p.Message, "oldvault") {
+		t.Errorf("got %+v", p)
+	}
+	if c := changes(az); len(c) != 0 || len(v.Policies) != 0 {
+		t.Errorf("sent %v, now %s", c, must(json.Marshal(v.Policies)))
+	}
+
+	// Signed in to the vault's tenant, the user is who that tenant knows. The
+	// entry is for them, and the vault opens.
+	client.Tenant = fabrikam
+	who := auth.Account{Name: fakeazure.User, ObjectID: there}
+	seen, err := client.OwnPolicy(t.Context(), oldVault, who, []Want{{Secret, Read}})
+	if err == nil {
+		err = client.AllowMore(t.Context(), oldVault, who, seen)
+	}
+	if err != nil || len(v.Policies) != 1 || v.Policies[0].ObjectID != there || !strings.EqualFold(v.Policies[0].Tenant, fabrikam) {
+		t.Fatalf("got %v, now %s", err, must(json.Marshal(v.Policies)))
+	}
+	if p := opens(t, client, "oldvault"); p != nil {
+		t.Errorf("the vault still says %+v", p)
+	}
+}
+
 // Microsoft does not say whether more for somebody who has an entry is added
 // to it or takes its place. So Strongroom sends what the entry has together
 // with what is new, and the entry is the same either way. The look says what
@@ -313,6 +349,7 @@ func TestAnAccessPolicyThatChangedMeanwhile(t *testing.T) {
 		"it got less":           {func(v *fakeazure.Vault) { v.Policies[1] = entry(fakeazure.ObjectID) }, false, Other},
 		"it is gone":            {func(v *fakeazure.Vault) { v.Policies = v.Policies[:1] }, false, Other},
 		"the vault has roles":   {func(v *fakeazure.Vault) { v.RBAC = new(true) }, false, NoRole},
+		"another tenant has it": {func(v *fakeazure.Vault) { v.Tenant = "22222222-2222-2222-2222-222222222222" }, false, WrongTenant},
 		"somebody else got one": {func(v *fakeazure.Vault) { v.Policies = append(v.Policies, entry(robot, "all")) }, true, ""},
 		"only its letters":      {func(v *fakeazure.Vault) { v.Policies[1] = entry(strings.ToUpper(fakeazure.ObjectID), "GET") }, true, ""},
 	} {
@@ -446,6 +483,7 @@ func TestAnAccessPolicyThatWasNotSent(t *testing.T) {
 		az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
 		cred := &lapsing{fakeCredential: &fakeCredential{short: true}}
 		client := New(cred, egress.New(az))
+		client.Tenant = fakeazure.Tenant
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		looks := 0
@@ -492,6 +530,7 @@ func TestAnAccessPolicyWhoseAnswerNeverEnds(t *testing.T) {
 				v := withPolicies()
 				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }, stuck: tt.stuck, stalls: tt.stalls}
 				client := New(&fakeCredential{}, egress.New(az))
+				client.Tenant = fakeazure.Tenant
 				start := time.Now()
 				err := allowMore(t.Context(), client, oldVault, Want{Secret, Read})
 				if p := Explain(err); p == nil || p.Reason != tt.want || p.Intercepted || !strings.Contains(p.Message, tt.says) {

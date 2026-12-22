@@ -1610,6 +1610,7 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 					way = wire(t, az)
 				}
 				client := New(&fakeCredential{}, egress.New(way))
+				client.Tenant = fakeazure.Tenant
 				client.options.Retry.RetryDelay = time.Millisecond
 				vaults, err := client.Vaults(t.Context())
 				if err != nil {
