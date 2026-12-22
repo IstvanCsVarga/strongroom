@@ -240,6 +240,17 @@ test("the keys move an edge, and Go hears of each step", async () => {
   expect(go.SetPaneWidth).toHaveBeenLastCalledWith("details", 300);
 });
 
+// The page would scroll for the arrows, Home and End, also where the edge is as far as it goes.
+test("the keys that move an edge do nothing else, and it leaves the others alone", async () => {
+  keeps({ sidebar: 200 });
+  start();
+  const edge = await vaults();
+  const taken = (key: string, more = {}) => !fireEvent.keyDown(edge, { key, ...more });
+  expect(["ArrowLeft", "ArrowRight", "Home", "End", "Enter"].filter((key) => !taken(key))).toEqual([]);
+  expect(["Tab", "ArrowDown", "PageDown", " ", "a"].filter((key) => taken(key))).toEqual([]);
+  expect([{ ctrlKey: true }, { metaKey: true }, { altKey: true }].filter((more) => taken("ArrowRight", more))).toEqual([]);
+});
+
 // A width that was chosen in a large window is too much for a small one. It
 // comes back with the room, so nothing is kept in its place.
 test("a small window wins over the widths that were chosen", async () => {
