@@ -2069,6 +2069,29 @@ test("a role for the values that is active after an older role has ended has the
   expect(go.Reveal).toHaveBeenCalledOnce();
 });
 
+// The roles can be found before all of the vault is read. What is still on its way then has no refusal yet.
+test("a kind that is still being read when the request for the values is sent is waited for as well", async () => {
+  const refusals: (() => void)[] = [];
+  go.Items.mockImplementation(async (name, kind) => {
+    if (kind === Kind.Key) return new Promise((_, refuse) => refusals.push(() => refuse(trouble(Reason.NoRole))));
+    return { items: contents[name].filter((i) => i.kind === kind), next: "" };
+  });
+  const user = await closed([wide]);
+  await user.click(await offer());
+  const sent = request();
+  await user.click(send());
+  keeps({ [Kind.Key]: Reason.NoRole });
+  await act(async () => refusals.splice(0).forEach((refuse) => refuse()));
+  await sent.answer(became(Outcome.Active, active));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await later(1000);
+  expect(panel().getByRole("status").textContent).toBe(`${active}${then}${active} Keys are still missing. They come by themselves, as soon as Azure lets you see them.`);
+  keeps({});
+  await later(10_100);
+  expect(rows()).toHaveLength(5);
+  expect(panel().getByRole("status").textContent).toBe(`Keys are open now${active}${then}`);
+});
+
 test.each([
   ["somebody has to approve it", became(Outcome.Waiting, waits)],
   ["Azure has not said more", became(Outcome.Started, started)],
