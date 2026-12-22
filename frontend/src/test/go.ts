@@ -32,9 +32,9 @@ export const item = (kind: Kind, name: string, more: Partial<Item> = {}): Item =
   contentType: "", tags: null, managed: false, ...more,
 });
 
-/** role is one that somebody may activate for a time, and that opens all of a vault. Go makes up what stands for it. */
+/** role is one that somebody may activate for a time, and that opens all of a vault, with the values of its secrets. Go makes up what stands for it. */
 export const role = (name: string, more: Partial<EligibleRole> = {}): EligibleRole => ({
-  handle: `handle of ${name}`, name, place: Place.InVault, where: "this vault", reads: [Kind.Secret, Kind.Key, Kind.Certificate], until: null, ...more,
+  handle: `handle of ${name}`, name, place: Place.InVault, where: "this vault", reads: [Kind.Secret, Kind.Key, Kind.Certificate], values: true, until: null, ...more,
 });
 
 /** trouble is how Go's errors arrive: as the cause of an Error. */

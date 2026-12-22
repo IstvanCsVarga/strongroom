@@ -44,11 +44,14 @@ const (
 // Eligible is a role that the user may switch on for a time, to read a vault.
 // Only Client.Eligible makes one that Activate takes.
 type Eligible struct {
-	Role  string     // as Azure calls it
-	Place Place      // how far it reaches
-	Where string     // what that place is called
-	Reads []Kind     // what of a vault it opens, which is never nothing
-	Until *time.Time // when the user stops being eligible, if Azure says
+	Role  string // as Azure calls it
+	Place Place  // how far it reaches
+	Where string // what that place is called
+	Reads []Kind // what of a vault it opens, which is never nothing
+	// Values tells whether it reads the values of the secrets that it opens. A
+	// role that does not shows their names and no more.
+	Values bool
+	Until  *time.Time // when the user stops being eligible, if Azure says
 
 	scope      string // where it is for, as a path of the management API
 	group      string // the ID of the management group that it is for, if it is for one
@@ -88,17 +91,26 @@ type definition struct {
 // they are for the vault itself, and not for what is in it.
 func (d definition) reads() (kinds []Kind) {
 	for _, of := range readActions {
-		allows := func(p permission) bool {
-			return slices.ContainsFunc(of.actions, func(action string) bool {
-				has := func(pattern string) bool { return covered(pattern, action) }
-				return slices.ContainsFunc(p.Data, has) && !slices.ContainsFunc(p.Not, has)
-			})
-		}
-		if slices.ContainsFunc(d.Properties.Permissions, allows) {
+		if slices.ContainsFunc(of.actions, d.allows) {
 			kinds = append(kinds, of.kind)
 		}
 	}
 	return kinds
+}
+
+// values tells whether the role lets somebody read the values of the secrets
+// that it lists. Key Vault Reader does not: it shows what there is, by name.
+func (d definition) values() bool {
+	return slices.Contains(d.reads(), Secret) && d.allows("Microsoft.KeyVault/vaults/secrets/getSecret/action")
+}
+
+// allows tells whether a part of the role lets somebody do this with what is
+// in a vault. What a part takes away, it takes from what it gives itself.
+func (d definition) allows(action string) bool {
+	return slices.ContainsFunc(d.Properties.Permissions, func(p permission) bool {
+		has := func(pattern string) bool { return covered(pattern, action) }
+		return slices.ContainsFunc(p.Data, has) && !slices.ContainsFunc(p.Not, has)
+	})
 }
 
 // covered tells whether a pattern of a role has an action. Azure does not care
@@ -280,7 +292,8 @@ func nothing(err error) (roles []Eligible, why, failed error) {
 // listed vault: those for the vault itself, its resource group, its
 // subscription or a management group, that let somebody read what is in a
 // vault, and that are not on already for any of these. Each says which kinds
-// it reads there. The narrowest come first.
+// it reads there, and whether it reads the values of secrets. The narrowest
+// come first, and of the roles for one place those that read values.
 //
 // If Azure refuses to say, there are none, and why tells the reason. It is
 // also why some are missing: Azure does not let the user read what a role
@@ -378,7 +391,7 @@ func (c *Client) eligible(ctx context.Context, v Vault) (roles []Eligible, why, 
 			why = cmp.Or[error](why, &finding{Other, fmt.Sprintf("Strongroom leaves out a role whose name it cannot show: the name is longer than %d characters, or not all of it can be seen. The Azure portal can activate it", maxName)})
 			continue
 		}
-		found := Eligible{Role: d.Properties.Name, Place: place, Where: name, Reads: kinds, scope: scope, definition: p.Role, schedule: id}
+		found := Eligible{Role: d.Properties.Name, Place: place, Where: name, Reads: kinds, Values: d.values(), scope: scope, definition: p.Role, schedule: id}
 		if place == InManagement {
 			found.group = name
 			if Shown(p.Expanded.Scope.Name, 128) {
@@ -402,8 +415,14 @@ func (c *Client) eligible(ctx context.Context, v Vault) (roles []Eligible, why, 
 		}
 	}
 	order := []Place{InVault, InGroup, InSubscription, InManagement}
+	names := func(r Eligible) int { // 1 for a role that reads no values
+		if r.Values {
+			return 0
+		}
+		return 1
+	}
 	slices.SortStableFunc(roles, func(a, b Eligible) int {
-		return cmp.Or(cmp.Compare(slices.Index(order, a.Place), slices.Index(order, b.Place)), strings.Compare(a.Role, b.Role))
+		return cmp.Or(cmp.Compare(slices.Index(order, a.Place), slices.Index(order, b.Place)), cmp.Compare(names(a), names(b)), strings.Compare(a.Role, b.Role))
 	})
 	return roles, why, nil
 }

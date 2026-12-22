@@ -78,16 +78,16 @@ func TestEligibleRoles(t *testing.T) {
 	}
 	secrets, all := []azure.Kind{azure.Secret}, []azure.Kind{azure.Secret, azure.Key, azure.Certificate}
 	want := []EligibleRole{
-		{Name: "Key Vault Secrets User", Place: azure.InVault, Where: "this vault", Reads: secrets},
-		{Name: "Key Vault Administrator", Place: azure.InGroup, Where: "the whole resource group rg (shared)", Reads: all, Until: &until},
-		{Name: "Key Vault Secrets User", Place: azure.InSubscription, Where: "the whole subscription Production", Reads: secrets},
-		{Name: "Key Vault Reader", Place: azure.InManagement, Where: "the whole management group Contoso", Reads: all},
+		{Name: "Key Vault Secrets User", Place: azure.InVault, Where: "this vault", Reads: secrets, Values: true},
+		{Name: "Key Vault Administrator", Place: azure.InGroup, Where: "the whole resource group rg (shared)", Reads: all, Values: true, Until: &until},
+		{Name: "Key Vault Secrets User", Place: azure.InSubscription, Where: "the whole subscription Production", Reads: secrets, Values: true},
+		{Name: "Key Vault Reader", Place: azure.InManagement, Where: "the whole management group Contoso", Reads: all}, // it shows the names of secrets only
 	}
 	if !reflect.DeepEqual(got.Roles, want) {
 		t.Errorf("got %+v", got.Roles)
 	}
 	text, err := json.Marshal(got)
-	if err != nil || !strings.HasPrefix(string(text), `{"roles":[{"handle":"","name":"Key Vault Secrets User","place":"vault","where":"this vault","reads":["secret"],"until":null},{"handle":"","name":"Key Vault Administrator","place":"resource-group","where":"the whole resource group rg (shared)","reads":["secret","key","certificate"],"until":"2027-03-04T05:06:07Z"},`) || !strings.HasSuffix(string(text), `],"problem":null}`) {
+	if err != nil || !strings.HasPrefix(string(text), `{"roles":[{"handle":"","name":"Key Vault Secrets User","place":"vault","where":"this vault","reads":["secret"],"values":true,"until":null},{"handle":"","name":"Key Vault Administrator","place":"resource-group","where":"the whole resource group rg (shared)","reads":["secret","key","certificate"],"values":true,"until":"2027-03-04T05:06:07Z"},`) || !strings.Contains(string(text), `"name":"Key Vault Reader","place":"management-group","where":"the whole management group Contoso","reads":["secret","key","certificate"],"values":false,`) || !strings.HasSuffix(string(text), `],"problem":null}`) {
 		t.Errorf("the window gets %s, %v", text, err)
 	}
 	for _, secret := range []string{fakeazure.ObjectID, "/subscriptions/", "/providers/", wide.ID, fakeazure.Administrator, "00000000-0000-0000-0000-00000000000a"} {

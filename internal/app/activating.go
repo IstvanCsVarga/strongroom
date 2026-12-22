@@ -23,7 +23,10 @@ type EligibleRole struct {
 	Place  azure.Place  `json:"place"` // how far it reaches
 	Where  string       `json:"where"` // that in words, such as "the whole subscription Production"
 	Reads  []azure.Kind `json:"reads"` // what of the vault it opens: some of secrets, keys and certificates
-	Until  *time.Time   `json:"until"` // when the user stops being eligible, if Azure says
+	// Values tells whether it reads the values of the secrets that it opens,
+	// and not their names alone.
+	Values bool       `json:"values"`
+	Until  *time.Time `json:"until"` // when the user stops being eligible, if Azure says
 }
 
 // Eligibility is what Azure has for somebody whom a vault refuses for a
@@ -70,7 +73,7 @@ func (s *Service) EligibleRoles(ctx context.Context, vault string) (Eligibility,
 		case azure.InManagement:
 			where = "the whole management group " + r.Where
 		}
-		found.Roles = append(found.Roles, EligibleRole{handle, r.Role, r.Place, where, r.Reads, r.Until})
+		found.Roles = append(found.Roles, EligibleRole{handle, r.Role, r.Place, where, r.Reads, r.Values, r.Until})
 	}
 	return found, nil
 }
