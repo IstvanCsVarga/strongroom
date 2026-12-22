@@ -19,8 +19,11 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"software.sslmate.com/src/go-pkcs12"
 
+	"github.com/IstvanCsVarga/strongroom/internal/auth"
 	"github.com/IstvanCsVarga/strongroom/internal/azure"
 	"github.com/IstvanCsVarga/strongroom/internal/egress"
 	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
@@ -801,6 +804,99 @@ func TestEveryAnswerToAChangeHasAnEnd(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// tokens is a sign-in whose tokens run out at once, so that every request
+// asks for one. After the user's yes it has so many left: whoever asks for
+// one more waits until they give up, as the CLI and the browser can make
+// them wait.
+type tokens struct {
+	*login
+	mu     sync.Mutex
+	asked  bool // whether the user has said yes
+	left   int
+	waited bool // whether somebody has asked for one more
+}
+
+func (w *tokens) GetToken(ctx context.Context, o policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	w.mu.Lock()
+	if w.asked {
+		w.left--
+	}
+	none := w.left < 0
+	w.waited = w.waited || none
+	w.mu.Unlock()
+	if none {
+		<-ctx.Done()
+		return azcore.AccessToken{}, ctx.Err()
+	}
+	token, err := w.login.GetToken(ctx, o)
+	token.ExpiresOn = time.Now().Add(-time.Second)
+	return token, err
+}
+
+func (w *tokens) FromCLI(ctx context.Context, tenant auth.TenantID) (*auth.Session, error) {
+	return auth.Open(ctx, auth.MethodCLI, w, tenant)
+}
+
+// A change asks for its token when it is about to leave, and the session can
+// take as long over one as the change has. Nothing has left then, so the
+// window hears that the change was not sent, as it does after a look that did
+// not come: not that nobody knows what has come of it, and not that the user
+// has to sign in. A token that does not come after the change has left says
+// nothing against the change.
+//
+// Each token that a change asks for after the yes does not come here once.
+func TestAChangeWhoseTokenDoesNotCome(t *testing.T) {
+	const notSent = "Azure did not answer in time, so the change was not sent"
+	several := []string{"many new secrets", "copies of secrets", "a deletion of several", "several switched off"}
+	// missing tells whether the change has asked for more tokens than these.
+	missing := func(t *testing.T, name string, has int) (was bool) {
+		synctest.Test(t, func(t *testing.T) {
+			time.Sleep(time.Until(deletedAt.Add(time.Hour))) // as in TestEveryAnswerToAChangeHasAnEnd
+			f := start(t, "")
+			w := &tokens{login: f.login, left: has}
+			f.o.Auth = w
+			f.answer = func(Question) bool {
+				w.mu.Lock()
+				defer w.mu.Unlock()
+				w.asked = true
+				return true
+			}
+			if s := f.Start(t.Context()); !s.SignedIn {
+				t.Fatalf("not signed in: %+v", s)
+			}
+			from := time.Now()
+			done, err := changes[name].do(f, t.Context())
+			if was = w.waited; !was {
+				return
+			}
+			if took := time.Since(from); took < 2*time.Minute || took > 5*time.Minute {
+				t.Errorf("%d tokens: it ended after %v, want 2 minutes and what little the rest takes", has, took)
+			}
+			told := failure{Problem: &Problem{}}
+			errors.As(err, &told)
+			ok, sent := false, f.changes()
+			if len(sent) == 0 {
+				ok = told.Reason == azure.Unreachable && told.Message == notSent || err == nil && slices.Contains(several, name)
+			} else {
+				ok = told.Reason == azure.Unsure || err == nil
+			}
+			if !ok {
+				t.Errorf("%d tokens: got %v, %v (%+v) after sending %q", has, done, err, told.Problem, sent)
+			}
+		})
+		return was
+	}
+	for name := range changes {
+		t.Run(name, func(t *testing.T) {
+			for has := 0; missing(t, name, has); has++ {
+				if has == 200 {
+					t.Fatal("the test does not end")
+				}
+			}
+		})
 	}
 }
 

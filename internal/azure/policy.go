@@ -267,11 +267,6 @@ func (c *Client) AllowMore(ctx context.Context, v Vault, who auth.Account, seen 
 		ID string `json:"id"`
 	}
 	if err := c.manage(change, http.MethodPut, v.Path()+"/accessPolicies/add", settingsVersion, body, &yes); err != nil {
-		// If the time is over before the change has left, as when its token does
-		// not come, nothing was sent.
-		if left, _ := change.Value(leftKey{}).(*bool); left != nil && !*left {
-			return late(change, err)
-		}
 		return unsure(change, err)
 	}
 	// Azure's yes names the access policies of the vault. One that names

@@ -1881,28 +1881,21 @@ func TestAChangeIsNotSentAgainAfterItHasLeft(t *testing.T) {
 	}
 }
 
-// A change can get through although its answer does not. Nobody should believe
-// then that nothing has changed. And the SDK would send it again: that could save
-// a secret twice, or undo what others have changed while it waited.
-//
-// Once a change has left with its token, only Azure's own no says that nothing
-// has changed, and it comes in the form of Azure's errors. Everything else can
-// hide a change that was made. A proxy that looks into the answers can let a
-// change through and keep what Azure says about it, all the more as that holds
-// the secret: what comes back then is a page or a no of its own, or something
-// that nobody can read. And HTTP/2 can give up an answer that has begun.
-//
-// Azure says with every yes what is there now. A yes that says nothing is not
-// Azure's, or not all of it.
-func TestChangesWithoutAnAnswer(t *testing.T) {
-	const version = "11111111111111111111111111111111"
+// aChange is one of everyChange.
+type aChange struct {
+	do    func(*Client, Vault) error
+	looks bool // at what is there, before it changes anything
+	again bool // whether it makes no difference if Azure gets it twice
+}
+
+// everyChange lists every change that a client sends to Azure, each as if the
+// user had said yes to it. They are for the two vaults of changing, and for
+// what the list of vaults says about the first of them.
+func everyChange(t *testing.T) map[string]aChange {
+	const version = firstVersion
 	on := Properties{Enabled: true}
 	item := func(_ Item, err error) error { return err }
-	for name, change := range map[string]struct {
-		do    func(*Client, Vault) error
-		looks bool // at what is there, before it changes anything
-		again bool // whether it makes no difference if Azure gets it twice
-	}{
+	return map[string]aChange{
 		"CreateSecret": {func(c *Client, _ Vault) error {
 			return item(c.CreateSecret(t.Context(), "myvault", "b", "hunter2", on))
 		}, true, false},
@@ -1946,7 +1939,42 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 		"AllowMore": {func(c *Client, _ Vault) error {
 			return allowMore(t.Context(), c, oldVault, Want{Secret, Read})
 		}, true, false},
-	} {
+	}
+}
+
+// firstVersion is the version of the secret a in changing.
+const firstVersion = "11111111111111111111111111111111"
+
+// changing returns two vaults that have what everyChange changes. The second
+// one is for what only a vault without roles takes.
+func changing() (*fakeazure.Vault, *fakeazure.Vault) {
+	v := vault("myvault")
+	v.RBAC, v.Network = new(true), network()
+	v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: firstVersion, Value: "x"}), twice("two", firstVersion)}
+	v.Deleted = []*fakeazure.Deleted{{Object: secret("old"), At: t0}}
+	v.DeletedKeys = []*fakeazure.Deleted{{Object: secret("old-key", &fakeazure.Version{Key: fakeazure.NewKey()}), At: t0}}
+	v.AddCertificate("old-cert", "old.example", t0, t0.Add(time.Hour))
+	v.DeleteCertificate("old-cert", t0)
+	stock(v)
+	v.Eligible = []*fakeazure.Eligible{eligible(fakeazure.SecretsUser, inGroup)}
+	return v, withPolicies()
+}
+
+// A change can get through although its answer does not. Nobody should believe
+// then that nothing has changed. And the SDK would send it again: that could save
+// a secret twice, or undo what others have changed while it waited.
+//
+// Once a change has left with its token, only Azure's own no says that nothing
+// has changed, and it comes in the form of Azure's errors. Everything else can
+// hide a change that was made. A proxy that looks into the answers can let a
+// change through and keep what Azure says about it, all the more as that holds
+// the secret: what comes back then is a page or a no of its own, or something
+// that nobody can read. And HTTP/2 can give up an answer that has begun.
+//
+// Azure says with every yes what is there now. A yes that says nothing is not
+// Azure's, or not all of it.
+func TestChangesWithoutAnAnswer(t *testing.T) {
+	for name, change := range everyChange(t) {
 		for how, tt := range map[string]struct {
 			status  int
 			code    string // what Azure calls the error, if it is Azure that answers
@@ -1988,17 +2016,7 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 				continue
 			}
 			t.Run(name+", "+how, func(t *testing.T) {
-				v := vault("myvault")
-				v.RBAC, v.Network = new(true), network()
-				v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x"}), twice("two", version)}
-				v.Deleted = []*fakeazure.Deleted{{Object: secret("old"), At: t0}}
-				v.DeletedKeys = []*fakeazure.Deleted{{Object: secret("old-key", &fakeazure.Version{Key: fakeazure.NewKey()}), At: t0}}
-				v.AddCertificate("old-cert", "old.example", t0, t0.Add(time.Hour))
-				v.DeleteCertificate("old-cert", t0)
-				stock(v)
-				v.Eligible = []*fakeazure.Eligible{eligible(fakeazure.SecretsUser, inGroup)}
-				// The second vault is for what only a vault without roles takes.
-				az := &losing{Azure: fakeazure.New(v, withPolicies()), lost: func(*http.Request) bool { return false }}
+				az := &losing{Azure: fakeazure.New(changing()), lost: func(*http.Request) bool { return false }}
 				var way http.RoundTripper = az
 				if tt.cut {
 					way = wire(t, az)
@@ -2107,6 +2125,41 @@ func TestAChangeWhoseAnswerNeverEnds(t *testing.T) {
 				// Azure has made it all the same.
 				if len(az.wrote) != 1 || len(v.Secrets) != tt.left {
 					t.Errorf("sent %v, and the vault has %d secrets", az.wrote, len(v.Secrets))
+				}
+			})
+		})
+	}
+}
+
+// A change asks for its token when it is about to leave, and a session can
+// take as long over one as the change has, as when it asks the CLI or the
+// browser for it. Azure takes no change without a token, so if the two minutes
+// are over by then, nothing has left. The change was not sent, and its error
+// says so: it is not that nobody knows what has come of it, and not that the
+// user has to sign in.
+func TestAChangeWhoseTokenDoesNotCome(t *testing.T) {
+	for name := range everyChange(t) {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				time.Sleep(time.Until(t0.Add(time.Hour))) // what is deleted is deleted at t0
+				az := &losing{Azure: fakeazure.New(changing()), lost: func(*http.Request) bool { return false }}
+				// Every request asks for a token of its own, and the first change waits for its.
+				client := New(&noToken{&fakeCredential{short: true}, 1, waits}, egress.New(az))
+				client.Tenant = fakeazure.Tenant
+				vaults, err := client.Vaults(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				start := time.Now()
+				err = everyChange(t)[name].do(client, vaults[0])
+				if p := Explain(err); p == nil || p.Reason != Unreachable || p.Intercepted || p.Message != "Azure did not answer in time, so the change was not sent" || !Late(err) {
+					t.Errorf("got %+v", p)
+				}
+				if took := time.Since(start).Truncate(time.Second); took != 2*time.Minute {
+					t.Errorf("it ended after %v, want 2 minutes", took)
+				}
+				if len(az.wrote) != 0 {
+					t.Errorf("sent %v", az.wrote)
 				}
 			})
 		})

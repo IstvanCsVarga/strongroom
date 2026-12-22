@@ -115,7 +115,7 @@ func TestGrantReadingInPart(t *testing.T) {
 		"Azure does not allow it": {http.StatusForbidden, "AuthorizationFailed", nil, inPart + "not that one"},
 		"Azure is busy":           {http.StatusTooManyRequests, "TooManyRequests", nil, inPart + "not that one"},
 		"Azure does not take it":  {http.StatusBadRequest, "BadRequest", nil, inPart + "not that one"},
-		"its token does not come": {0, "", waits, inPart},
+		"its token does not come": {0, "", waits, inPart + "Azure did not answer in time, so the change was not sent"},
 		"the session wants the user": {0, "", func(context.Context) error {
 			return &auth.SignInRequiredError{Request: policy.TokenRequestOptions{Claims: "more proof"}, Err: errors.New("Azure wants to check that it is still you")}
 		}, inPart + "Azure wants to check that it is still you"},
@@ -155,7 +155,7 @@ func TestGrantReadingInPart(t *testing.T) {
 					}
 					return
 				}
-				if p := Explain(err); p == nil || p.Reason != Unsure || p.Intercepted || !strings.HasPrefix(p.Message, tt.says) || tt.says != inPart && p.Message != tt.says || name == "the session wants the user" {
+				if p := Explain(err); p == nil || p.Reason != Unsure || p.Intercepted || p.Message != tt.says || name == "the session wants the user" {
 					t.Errorf("got %+v", p)
 				}
 			})

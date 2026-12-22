@@ -253,12 +253,14 @@ func gone(vault, name string) error {
 // between two secrets only.
 const patience = 2 * time.Minute
 
-// errLate says that something was read before a change and did not come.
+// errLate says that a change was not sent because Azure did not answer in
+// time: what was read before it did not come, or the change did not leave.
 var errLate = &finding{Unreachable, "Azure did not answer in time, so the change was not sent"}
 
-// late is for the error of something that was read before a change, and the
-// context that has given it patience. If that is over, Azure has not answered.
-// Nothing was sent that changes anything, so this is not for unsure.
+// late is for the error of something that was read before a change, or of a
+// change that has not left, and the context that has given it patience. If
+// that is over, Azure has not answered. Nothing was sent that changes
+// anything, so nobody has to wonder what has come of it.
 func late(ctx context.Context, err error) error {
 	if err != nil && ctx.Err() == context.DeadlineExceeded {
 		return errLate
@@ -511,7 +513,9 @@ func tokenRefused(resp *http.Response, err error) bool {
 // unsure is for the error of a request that was to change something, and the
 // context that once or watched made for it. Azure takes no change without a
 // token, so whatever went wrong before a try left with one stays what it is,
-// and so does what went wrong after Azure has refused a try for its token.
+// and so does what went wrong after Azure has refused a try for its token. If
+// the time of the change is over by then, as when its token does not come, it
+// is that Azure did not answer in time and that the change was not sent.
 // After that only Azure's no is as clear, which comes in the form of its errors.
 // Everything else may hide a change that was made. A proxy can pass a change on
 // and keep what Azure says about it, and HTTP/2 can give up an answer that has
@@ -519,7 +523,7 @@ func tokenRefused(resp *http.Response, err error) bool {
 // and those of the network, and nothing else.
 func unsure(ctx context.Context, err error) error {
 	if left, _ := ctx.Value(leftKey{}).(*bool); err == nil || left == nil || !*left {
-		return err
+		return late(ctx, err)
 	}
 	p := Explain(err)
 	message, network := "the change was sent, but no answer to it could be read", false
