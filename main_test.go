@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -70,5 +71,27 @@ func TestWithoutTheWebView(t *testing.T) {
 	ours, store := withoutWebView(false), withoutWebView(true)
 	if !strings.Contains(ours, "Install Strongroom again") || strings.Contains(store, "Install Strongroom again") || !strings.Contains(store, "microsoft.com") {
 		t.Errorf("got %q and for the Store %q", ours, store)
+	}
+}
+
+// A signal asks Strongroom to quit, as the menu does, and it may say no while
+// secrets are on their way. So the next signal has to ask again.
+func TestEverySignalAsksToQuit(t *testing.T) {
+	signals, over := make(chan os.Signal), make(chan struct{})
+	asked := 0
+	go func() {
+		quitOn(signals, func() { asked++ })
+		close(over)
+	}()
+	for _, s := range []os.Signal{os.Interrupt, syscall.SIGTERM, os.Interrupt} {
+		select {
+		case signals <- s:
+		case <-over:
+		}
+	}
+	close(signals)
+	<-over
+	if asked != 3 {
+		t.Errorf("asked to quit %d times after 3 signals", asked)
 	}
 }

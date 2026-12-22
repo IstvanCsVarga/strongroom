@@ -7,9 +7,11 @@ import (
 	"log"
 	"log/slog"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"sync"
+	"syscall"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -81,6 +83,8 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 				}
 			},
 		},
+		// Wails hears the first signal and no other. See quitOn.
+		DisableDefaultSignalHandler: true,
 		// Quitting would cut off a secret that is on its way to Azure.
 		ShouldQuit: func() bool { return app.MayQuit(service) },
 		OnShutdown: o.Close,
@@ -96,6 +100,9 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 	if runtime.GOOS == "darwin" {
 		wails.Menu.SetApplicationMenu(menu(wails))
 	}
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	go quitOn(signals, wails.Quit)
 
 	// Wails would show windows made now in no particular order with the rest.
 	wails.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
@@ -120,6 +127,14 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 	})
 	wails.Event.OnApplicationEvent(events.Common.ThemeChanged, func(*application.ApplicationEvent) { showTheme() })
 	return wails.Run()
+}
+
+// quitOn asks to quit for each signal that comes, as the menu does. Strongroom
+// may say no while secrets are on their way, so the next one has to ask again.
+func quitOn(signals <-chan os.Signal, quit func()) {
+	for range signals {
+		quit()
+	}
 }
 
 // withoutWebView says what to do if Windows has no WebView2. Our installer
