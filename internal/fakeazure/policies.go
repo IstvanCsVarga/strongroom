@@ -87,7 +87,11 @@ func needs(r *http.Request) (kind, permission string) {
 //
 //   - that add puts new permissions into the entry that somebody has, and
 //     leaves what is there. ReplacesPolicies makes it the other way.
+//   - that replace puts what is sent in the place of all entries. It may well
+//     change only the entries that it names: Terraform's provider uses it to
+//     change one.
 //   - that remove takes away the whole entry of everybody that it names.
+//     Strongroom uses neither replace nor remove, so nothing rests on these two.
 //   - that the answer lists all entries of the vault, with 201 if one of them
 //     is new and 200 if not.
 //   - every refusal: its status, its code and its words.
