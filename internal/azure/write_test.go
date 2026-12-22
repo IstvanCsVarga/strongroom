@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net"
@@ -333,15 +334,67 @@ func TestAListOfDeletedThingsThatDoesNotEnd(t *testing.T) {
 	}
 }
 
+// The versions of a secret, a key or a certificate come in pages as well,
+// and that list has an end in the same way: after more pages than anything
+// has versions for, it is an error for whoever reads it, and nothing is
+// changed.
+func TestAListOfVersionsThatDoesNotEnd(t *testing.T) {
+	for name, tt := range map[string]struct {
+		kind Kind
+		read func(context.Context, *Client) ([]Item, error)
+		says string
+	}{
+		"of a secret, for the window": {Secret, func(ctx context.Context, c *Client) ([]Item, error) { return c.Versions(ctx, "myvault", Secret, "a") }, "the list of the versions of a did not end"},
+		"of a secret, for a change": {Secret, func(ctx context.Context, c *Client) ([]Item, error) {
+			return nil, c.Changeable(ctx, "myvault", "a")
+		}, "the list of the versions of a did not end, so nothing was changed"},
+		"of a key, for a deletion": {Key, func(ctx context.Context, c *Client) ([]Item, error) {
+			_, err := c.DeletableKey(ctx, "myvault", "a")
+			return nil, err
+		}, "the list of the versions of a did not end, so nothing was changed"},
+		"of a certificate, for a deletion": {Certificate, func(ctx context.Context, c *Client) ([]Item, error) {
+			_, err := c.DeletableCertificate(ctx, "myvault", "a")
+			return nil, err
+		}, "the list of the versions of a did not end, so nothing was changed"},
+	} {
+		az := fakeazure.New(vault("myvault"))
+		ctx, giveUp := context.WithCancel(t.Context())
+		pages, path := 0, "/"+string(tt.kind)+"s/a/versions"
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" || r.URL.Path != path {
+				return false
+			}
+			if pages++; pages > maxVersionPages+10 {
+				giveUp() // or the test would not end either
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"value":[],"nextLink":"https://myvault.vault.azure.net` + path + `?api-version=7.5&$skiptoken=1"}`))
+			return true
+		}
+		client, _ := connect(az)
+		got, err := tt.read(ctx, client)
+		if p := Explain(err); got != nil || p == nil || p.Reason != Other || p.Message != tt.says || pages != maxVersionPages {
+			t.Errorf("%s: got %d versions and %+v after %d pages", name, len(got), p, pages)
+		}
+		giveUp()
+	}
+}
+
 // The end of those lists is for one that goes on and on. A list that has as
 // many pages as it may have, and says with the last one that none follows, is
 // read as a whole: the limit takes no page away from it.
 func TestAListThatEndsOnItsLastPageIsRead(t *testing.T) {
 	az := fakeazure.New(vault("myvault"))
-	vaults, secrets, deleted := 0, 0, 0
+	vaults, secrets, deleted, versions := 0, 0, 0, 0
 	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case r.Header.Get("Authorization") != "" && r.URL.Path == "/secrets/a/versions":
+			more := `,"nextLink":"https://myvault.vault.azure.net/secrets/a/versions?api-version=7.5&$skiptoken=1"`
+			if versions++; versions == maxVersionPages {
+				more = ""
+			}
+			_, _ = w.Write([]byte(fmt.Sprintf(`{"value":[{"id":"https://myvault.vault.azure.net/secrets/a/%032x","attributes":{"enabled":true}}]%s}`, versions, more)))
 		case r.Header.Get("Authorization") != "" && r.URL.Path == "/deletedsecrets":
 			more := `,"nextLink":"https://myvault.vault.azure.net/deletedsecrets?api-version=7.5&$skiptoken=1"`
 			if deleted++; deleted == maxDeletedPages {
@@ -377,6 +430,9 @@ func TestAListThatEndsOnItsLastPageIsRead(t *testing.T) {
 	}
 	if got, err := client.DeletedItems(ForChange(t.Context()), "myvault", Secret); err != nil || len(got) != maxDeletedPages || deleted != maxDeletedPages {
 		t.Errorf("got %d deleted secrets and %v after %d pages", len(got), err, deleted)
+	}
+	if got, err := client.allVersions(t.Context(), "myvault", Secret, "a"); err != nil || len(got) != maxVersionPages || versions != maxVersionPages {
+		t.Errorf("got %d versions and %v after %d pages", len(got), err, versions)
 	}
 }
 
@@ -2098,6 +2154,133 @@ func TestASlowLookLeavesTheChangeItsTime(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// unhurried is an Azure that takes its time over each page of the versions of
+// something, or says first that it is busy, or keeps the rest of one page.
+type unhurried struct {
+	*fakeazure.Azure
+	each  time.Duration   // how long a page takes
+	busy  bool            // whether each page is refused once, to be asked for again 7 seconds later
+	stuck int             // which page never ends after its headers, if any
+	pages int             // how many it has answered
+	tried map[string]bool // the pages that it has refused
+	wrote []string
+}
+
+func (u *unhurried) RoundTrip(r *http.Request) (*http.Response, error) {
+	if writes(r) {
+		u.wrote = append(u.wrote, r.Method+" "+r.URL.Path)
+	}
+	if r.Header.Get("Authorization") == "" || !strings.HasSuffix(r.URL.Path, "/versions") {
+		return u.Azure.RoundTrip(r)
+	}
+	if page := r.URL.String(); u.busy && !u.tried[page] {
+		u.tried[page] = true
+		resp := answer(http.StatusTooManyRequests, "application/json", `{"error":{"code":"Throttled","message":"slow down"}}`)()
+		resp.Header.Set("Retry-After", "7")
+		return resp, nil
+	}
+	resp, err := u.Azure.RoundTrip(r)
+	if u.pages++; err == nil && u.pages == u.stuck {
+		resp.Body = stalled{r.Context()}
+		return resp, nil
+	}
+	select {
+	case <-time.After(u.each):
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	}
+	return resp, err
+}
+
+// What is looked at before a change is the list of all versions of the thing,
+// and that can have more pages than a few, with an Azure that is slow or busy
+// over each of them. So the two minutes of such a look are for each page. A
+// list whose pages all come is read to its end, however long that takes, and
+// the change goes on: trying again would take as long. A page that does not
+// come still ends the look two minutes later, and nothing is sent.
+func TestALookAtManyVersionsHasTwoMinutesForEachPage(t *testing.T) {
+	const many = 700 // 28 pages
+	id := func(n int) string { return fmt.Sprintf("%032x", n) }
+	at := func(n int) time.Time { return time.Unix(int64(1000+60*n), 0) }
+	newest := Item{Kind: Secret, Name: "a", Enabled: true, Created: at(many - 1), Updated: at(many - 1)}
+	item := func(_ Item, err error) error { return err }
+	for name, look := range map[string]func(context.Context, *Client) error{
+		"Changeable": func(ctx context.Context, c *Client) error { return c.Changeable(ctx, "myvault", "a") },
+		"Deletable": func(ctx context.Context, c *Client) error {
+			_, err := c.Deletable(ctx, "myvault", "a")
+			return err
+		},
+		"Older": func(ctx context.Context, c *Client) error {
+			_, err := c.Older(ctx, "myvault", "a", id(0))
+			return err
+		},
+		"UpdateSecret, the tags": func(ctx context.Context, c *Client) error {
+			return item(c.UpdateSecret(ctx, "myvault", "a", id(0), Properties{Enabled: true}, Properties{Enabled: true, Tags: map[string]string{"owner": "ada"}}))
+		},
+		"Enable":       func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", newest, false) },
+		"DeleteListed": func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", newest) },
+		"DeletableKey": func(ctx context.Context, c *Client) error {
+			_, err := c.DeletableKey(ctx, "myvault", "k")
+			return err
+		},
+		"DeletableCertificate": func(ctx context.Context, c *Client) error {
+			_, err := c.DeletableCertificate(ctx, "myvault", "cert")
+			return err
+		},
+	} {
+		for how, az := range map[string]unhurried{
+			"each page takes 5 seconds":   {each: 5 * time.Second},
+			"each page is busy at first":  {busy: true, tried: map[string]bool{}},
+			"a page that does not come":   {each: 5 * time.Second, stuck: 20},
+			"the first page does not end": {stuck: 1},
+		} {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					v := vault("myvault")
+					v.AddCertificate("cert", "cert.example", t0, t0.AddDate(1, 0, 0))
+					a, k, cert := secret("a"), secret("k"), v.Certificates[0]
+					a.Versions, k.Versions = nil, nil
+					shared := fakeazure.NewKey()
+					for n := range many {
+						a.Versions = append(a.Versions, &fakeazure.Version{ID: id(n), Value: "x", Created: at(n), Updated: at(n)})
+						k.Versions = append(k.Versions, &fakeazure.Version{ID: id(n), Key: shared, Created: at(n), Updated: at(n)})
+						if n > 0 {
+							cert.Versions = append(cert.Versions, &fakeazure.Version{ID: id(n), CER: cert.Versions[0].CER, Created: at(n), Updated: at(n)})
+						}
+					}
+					v.Secrets, v.Keys = append(v.Secrets, a), append(v.Keys, k)
+					az.Azure = fakeazure.New(v)
+					ctx, giveUp := context.WithCancel(t.Context())
+					defer giveUp()
+					from, ended := time.Now(), make(chan error, 1)
+					go func() { ended <- look(ctx, New(&fakeCredential{}, egress.New(&az))) }()
+					var err error
+					select {
+					case err = <-ended:
+					case <-time.After(24 * time.Hour):
+						t.Error("it has not ended after a day")
+						giveUp()
+						<-ended
+						return
+					}
+					took := time.Since(from).Truncate(time.Second)
+					switch p := Explain(err); {
+					case az.stuck == 0:
+						// All pages came, and took more than two minutes together.
+						if err != nil || took <= 2*time.Minute {
+							t.Errorf("got %+v after %v and %d pages", p, took, az.pages)
+						}
+					case p == nil || p.Reason != Unreachable || p.Message != "Azure did not answer in time, so the change was not sent" || len(az.wrote) != 0:
+						t.Errorf("got %+v, and sent %v", p, az.wrote)
+					case took != time.Duration(az.stuck-1)*az.each+2*time.Minute:
+						t.Errorf("it ended after %v, want 2 minutes after page %d was asked for", took, az.stuck)
+					}
+				})
+			})
+		}
 	}
 }
 

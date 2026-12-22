@@ -96,15 +96,12 @@ func (c *Client) Changeable(ctx context.Context, vault, name string) error {
 }
 
 // changeable lists the versions of a secret that Strongroom would change, the
-// newest first. Its errors are those of Changeable. It is read before a
-// change, so it has two minutes, as deletable has.
+// newest first. Its errors are those of Changeable.
 func (c *Client) changeable(ctx context.Context, vault, name string) ([]Item, error) {
-	looking, cancel := context.WithTimeout(ctx, patience)
-	defer cancel()
-	versions, err := c.allVersions(looking, vault, Secret, name)
+	versions, err := c.allVersions(ctx, vault, Secret, name)
 	switch {
 	case err != nil:
-		return nil, late(looking, err)
+		return nil, err
 	case len(versions) == 0:
 		return nil, gone(vault, name)
 	case slices.ContainsFunc(versions, func(v Item) bool { return v.Managed }):
@@ -134,8 +131,7 @@ func (c *Client) Older(ctx context.Context, vault, name, version string) (Restor
 }
 
 // versionsFor lists the versions of a secret, the newest first, for making
-// version the current one. It is read before that change, so it has two
-// minutes, as deletable has.
+// version the current one.
 func (c *Client) versionsFor(ctx context.Context, vault, name, version string) ([]Item, error) {
 	if err := CheckItem(name, version); err != nil {
 		return nil, err
@@ -143,10 +139,7 @@ func (c *Client) versionsFor(ctx context.Context, vault, name, version string) (
 	if version == "" {
 		return nil, errors.New("only a version of a secret can become the current one")
 	}
-	looking, cancel := context.WithTimeout(ctx, patience)
-	defer cancel()
-	all, err := c.allVersions(looking, vault, Secret, name)
-	return all, late(looking, err)
+	return c.allVersions(ctx, vault, Secret, name)
 }
 
 func older(all []Item, vault, name, version string) (Restorable, error) {
@@ -330,8 +323,8 @@ func (c *Client) set(ctx context.Context, vault, name, value string, p Propertie
 
 // UpdateSecret changes one version. Only what differs between from and to is
 // sent, so it does not undo what somebody else changes at the same time. The
-// change has two minutes, as a secret that is saved has, and so have the tags
-// that are read for it first.
+// change has two minutes, as a secret that is saved has. The tags that are
+// read for it first come with the versions, as allVersions reads them.
 func (c *Client) UpdateSecret(ctx context.Context, vault, name, version string, from, to Properties) (Item, error) {
 	v, err := c.open(vault)
 	if err != nil {
@@ -355,11 +348,9 @@ func (c *Client) UpdateSecret(ctx context.Context, vault, name, version string, 
 		send.ContentType = &to.ContentType
 	}
 	if !maps.Equal(from.Tags, to.Tags) {
-		looking, cancel := context.WithTimeout(ctx, patience)
-		defer cancel()
-		now, err := c.allVersions(looking, vault, Secret, name)
+		now, err := c.allVersions(ctx, vault, Secret, name)
 		if err != nil {
-			return Item{}, late(looking, err)
+			return Item{}, err
 		}
 		i := slices.IndexFunc(now, func(i Item) bool { return i.Version == version })
 		if i < 0 {
@@ -390,19 +381,17 @@ func (c *Client) UpdateSecret(ctx context.Context, vault, name, version string, 
 
 // Enable switches the current version of a secret on or off, and sends nothing
 // else about it. It is for one of several secrets that a list of the vault has
-// had, and that the user was asked about as they were in listed, so the look
-// at it and the switch have two minutes each, as with DeleteListed. Nothing is
-// sent for a secret that is switched so already, nor for one that belongs to a
-// certificate, has changed since the list, or has two newest versions from the
-// same second: each of them is a NotChanged.
+// had, and that the user was asked about as they were in listed, so each page
+// of the look at it has two minutes and the switch has two, as with
+// DeleteListed. Nothing is sent for a secret that is switched so already, nor
+// for one that belongs to a certificate, has changed since the list, or has
+// two newest versions from the same second: each of them is a NotChanged.
 func (c *Client) Enable(ctx context.Context, vault string, listed Item, enabled bool) error {
-	looking, cancel := context.WithTimeout(ctx, patience)
-	defer cancel()
 	name := listed.Name
-	versions, err := c.allVersions(looking, vault, Secret, name)
+	versions, err := c.allVersions(ctx, vault, Secret, name)
 	switch {
 	case err != nil:
-		return late(looking, err)
+		return err
 	case len(versions) == 0:
 		return gone(vault, name)
 	case managed(versions):

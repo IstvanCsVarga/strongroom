@@ -82,16 +82,12 @@ func (c *Client) Deletable(ctx context.Context, vault, name string) (Deletable, 
 
 // deletable lists the versions of a secret or a key that Strongroom would
 // delete, the newest first. Its errors are those of Deletable. It is the look
-// before a deletion, for the question and after the yes. The window gives up
-// on neither, so it has two minutes, as everything has that is read before a
-// change: after them nothing is sent.
+// before a deletion, for the question and after the yes.
 func (c *Client) deletable(ctx context.Context, vault string, kind Kind, name string) ([]Item, error) {
-	looking, cancel := context.WithTimeout(ctx, patience)
-	defer cancel()
-	versions, err := c.allVersions(looking, vault, kind, name)
+	versions, err := c.allVersions(ctx, vault, kind, name)
 	switch {
 	case err != nil:
-		return nil, late(looking, err)
+		return nil, err
 	case len(versions) == 0:
 		return nil, gone(vault, name)
 	case managed(versions):
@@ -120,8 +116,8 @@ func lost(vault, name string) error {
 }
 
 // DeleteSecret deletes a secret with all its versions, if it can come back and
-// is still as the user has seen it. The look at it has two minutes and its
-// deletion has two, as with DeleteListed.
+// is still as the user has seen it. Each page of the look at it has two
+// minutes and its deletion has two, as with DeleteListed.
 func (c *Client) DeleteSecret(ctx context.Context, vault, name string, seen Deletable) error {
 	if now, err := c.Deletable(ctx, vault, name); err != nil {
 		return err
@@ -140,8 +136,8 @@ func (c *Client) DeleteSecret(ctx context.Context, vault, name string, seen Dele
 // had, and that the user was asked about as they were in listed. One that has
 // changed since stays, which is a NotChanged. If its newest versions are from
 // the same second, it has not changed if one of them is as in listed. Nobody
-// can give up on one of them, so the look at it has two minutes and its
-// deletion has two, as what a secret that is saved reads and the saving have.
+// can give up on one of them, so each page of the look at it has two minutes,
+// as allVersions says, and its deletion has two, as the saving of a secret has.
 // It does not wait until Azure has finished: Settled does that for all of them
 // at once.
 func (c *Client) DeleteListed(ctx context.Context, vault string, listed Item) error {
