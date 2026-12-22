@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -126,6 +127,58 @@ func TestASignInAsAnotherAppIsNotResumed(t *testing.T) {
 	f.Start(t.Context())
 	if calls := f.login.calls; len(calls) != 1 || !strings.HasPrefix(calls[0], "resume ") || f.login.app != theApp {
 		t.Errorf("with nothing stored: did %q as %+v", calls, f.login.app)
+	}
+}
+
+// Tokens of the other app that cannot be deleted are not forgotten: what the
+// settings say of that sign-in stays until they are gone, so that the next
+// start tries again. Nobody signs in as the organization's app beside them.
+func TestTokensOfAnotherAppThatCannotBeDeleted(t *testing.T) {
+	saved := `{"signIn":"browser","account":{"homeAccountId":"grace","clientId":"` + ownID + `"},` + asOwn + `}`
+	kept := func(f *fixture) bool { return f.saved(t) == saved }
+	for _, tt := range []struct {
+		rules policy.Rules
+		says  string
+	}{
+		{named, "your organization has set the app that Strongroom signs in as, so sign in again. The sign-in from before could not be removed: the keychain is locked"},
+		{policy.Rules{App: true}, "your organization's rules name an app that Strongroom cannot use, so only the session of the Azure CLI works here. The sign-in from before could not be removed: the keychain is locked"},
+	} {
+		f := ruled(t, saved, tt.rules)
+		f.login.signOut = errors.New("the keychain is locked")
+		// The user is told both things.
+		if s := f.Start(t.Context()); s.SignedIn || s.Problem == nil || s.Problem.Message != tt.says {
+			t.Errorf("%+v: the start got %+v", tt.rules, s)
+		}
+		if got := strings.Join(f.login.calls, "; "); got != "sign out" || !kept(f) {
+			t.Errorf("%+v: the start did %q and kept %s", tt.rules, got, f.saved(t))
+		}
+		again := ruled(t, f.saved(t), tt.rules)
+		if s := again.Start(t.Context()); s.SignedIn || s.Problem == nil || !strings.Contains(s.Problem.Message, "organization") || strings.Contains(s.Problem.Message, "removed") {
+			t.Errorf("%+v: the next start got %+v", tt.rules, s)
+		}
+		if got := strings.Join(again.login.calls, "; "); got != "sign out" || strings.Contains(again.saved(t), "grace") || !strings.Contains(again.saved(t), `"signIn": "none"`) {
+			t.Errorf("%+v: the next start did %q and kept %s", tt.rules, got, again.saved(t))
+		}
+	}
+
+	// The notice says to sign in again. That does not open the browser while
+	// the tokens are there, and tries to delete them once more.
+	f := ruled(t, saved, named)
+	f.login.signOut = errors.New("the keychain is locked")
+	f.Start(t.Context())
+	s, err := f.SignIn(t.Context(), "")
+	if s.SignedIn || err == nil || problem(t, err).Message != "your organization has set the app that Strongroom signs in as, and the sign-in from before could not be removed: the keychain is locked" {
+		t.Errorf("a sign-in beside the tokens: %+v, %v", s, err)
+	}
+	if got := strings.Join(f.login.calls, "; "); got != "sign out; sign out" || !kept(f) {
+		t.Errorf("a sign-in beside the tokens did %q and kept %s", got, f.saved(t))
+	}
+	f.login.signOut = nil
+	if s, err := f.SignIn(t.Context(), ""); err != nil || !s.SignedIn || f.login.app != theApp || strings.Contains(f.saved(t), "grace") {
+		t.Errorf("a sign-in once they are gone: as %+v: %+v, %v, kept %s", f.login.app, s, err, f.saved(t))
+	}
+	if calls := f.login.calls; len(calls) != 4 || calls[2] != "sign out" || !strings.HasPrefix(calls[3], "browser ") {
+		t.Errorf("a sign-in once they are gone did %q", calls)
 	}
 }
 

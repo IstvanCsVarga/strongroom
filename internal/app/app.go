@@ -253,17 +253,21 @@ func (s *Service) Start(ctx context.Context) State {
 			// The organization's app signs in to its own tenant and to no other,
 			// wherever the user was before.
 			tenant = as.Tenant
-			if refused == nil && len(saved.Account) > 0 && !signedInAs(saved.Account, as) {
-				refused = errors.New("your organization has set the app that Strongroom signs in as, so sign in again")
-			}
+		}
+		if refused == nil && s.asAnother(saved, as) {
+			refused = errors.New("your organization has set the app that Strongroom signs in as, so sign in again")
 		}
 		if refused != nil {
-			// What is stored is for an app that the organization does not want here.
-			out := s.SignOut(ctx)
-			if out.Problem == nil {
-				out.Problem = s.explain(nil, refused, "")
+			// What is stored is for an app that the organization does not want
+			// here. Its tokens go first. If they cannot be deleted, what the
+			// settings say of that sign-in stays, so that the next start tries
+			// again.
+			if err := s.o.Auth.SignOut(ctx); err != nil {
+				refused = fmt.Errorf("%w. The sign-in from before could not be removed: %w", refused, err)
+			} else if err := s.forget(); err != nil {
+				refused = err
 			}
-			return out
+			return s.state(s.explain(nil, refused, ""))
 		}
 		session, err = s.o.Auth.Resume(ctx, as, saved.Account, tenant)
 	default:
@@ -284,6 +288,13 @@ func (s *Service) Start(ctx context.Context) State {
 func (s *Service) SignIn(ctx context.Context, problem string) (State, error) {
 	saved := s.o.Store.Get()
 	as, err := s.app(saved)
+	if err == nil && s.asAnother(saved, as) {
+		// The start could not delete what is stored for the other app. Nobody
+		// signs in as the organization's while that is there.
+		if err = s.o.Auth.SignOut(ctx); err != nil {
+			err = fmt.Errorf("your organization has set the app that Strongroom signs in as, and the sign-in from before could not be removed: %w", err)
+		}
+	}
 	if err != nil {
 		return State{}, s.fail(nil, err)
 	}
@@ -334,6 +345,12 @@ func (s *Service) app(v store.Settings) (auth.App, error) {
 		return auth.App{}, errors.New("your organization's rules name an app that Strongroom cannot use, so only the session of the Azure CLI works here")
 	}
 	return a, nil
+}
+
+// asAnother tells whether a sign-in is stored that was made as another app
+// than the one that the organization's rules name.
+func (s *Service) asAnother(saved store.Settings, as auth.App) bool {
+	return s.o.Store.Rules().App && len(saved.Account) > 0 && !signedInAs(saved.Account, as)
 }
 
 // signedInAs tells whether a saved sign-in was made as an app, in the tenant
@@ -412,14 +429,19 @@ func (s *Service) UseCLI(ctx context.Context) (State, error) {
 // SignOut forgets the session and deletes its tokens. The Azure CLI's own
 // session is left alone.
 func (s *Service) SignOut(ctx context.Context) State {
+	err := s.forget()
+	return s.state(s.explain(nil, errors.Join(s.o.Auth.SignOut(ctx), err), ""))
+}
+
+// forget drops the session, and what the settings say of the sign-in.
+func (s *Service) forget() error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.wishes++
 	s.change(nil)
-	err := s.o.Store.Update(func(v *store.Settings) {
+	return s.o.Store.Update(func(v *store.Settings) {
 		v.SignIn, v.TenantID, v.Account = store.SignedOut, "", nil
 	})
-	s.mu.Unlock()
-	return s.state(s.explain(nil, errors.Join(s.o.Auth.SignOut(ctx), err), ""))
 }
 
 // Tenants lists the tenants the user can switch to.
