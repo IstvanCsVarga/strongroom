@@ -128,7 +128,7 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare
             <p className="hint">
               {wanted && found ? (
                 <>
-                  No vault named like <b>{wanted}</b> fits the filter.
+                  Nothing that matches <b>{wanted}</b> fits the filter.
                 </>
               ) : (
                 "No vault fits the filter."
@@ -138,7 +138,8 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare
             filter.on.length > 0 &&
             matches.length > 0 && (
               <p key={filter.on.map(key).join()} className="unseen">
-                {matches.length} {matches.length === 1 ? "vault fits" : "vaults fit"} the filter.
+                {/* A search leaves fewer than fit the filter, so with one it says how many are left of both. */}
+                {matches.length} {found ? `${matches.length === 1 ? "vault is" : "vaults are"} listed.` : `${matches.length === 1 ? "vault fits" : "vaults fit"} the filter.`}
               </p>
             )
           )}

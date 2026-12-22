@@ -25,7 +25,8 @@ const everything = [
 /** begin starts the app with these vaults in its list. */
 async function begin(vaults = company) {
   go.Vaults.mockResolvedValue(vaults);
-  go.FindVaults.mockImplementation(async (query) => vaults.map((v) => v.name).filter((name) => name.includes(query.toLowerCase())));
+  // As Go does: a vault is found by its name, its subscription and its resource group.
+  go.FindVaults.mockImplementation(async (query) => vaults.filter((v) => [v.name, v.subscription, v.resourceGroup].some((text) => text.toLowerCase().includes(query.toLowerCase()))).map((v) => v.name));
   const user = start();
   await screen.findByRole("button", { name: vaults[0].name });
   return user;
@@ -423,14 +424,21 @@ test("a search that finds vaults, but none that fits the filter, says which of t
   await screen.findByRole("button", { name: "build-agents" });
   await choose(user, "Development");
   await user.type(search(), "web-prod");
-  await waitFor(() => expect(status().textContent).toBe("No vault named like web-prod fits the filter."));
+  await waitFor(() => expect(status().textContent).toBe("Nothing that matches web-prod fits the filter."));
   expect(listed()).toEqual([]);
   expect(nav().queryByText("No vault matches.")).toBeNull();
   expect(nav().getByRole("button", { name: "Clear the filter" })).toBeTruthy();
   // A pinned vault that Azure does not list is found by its name, and fits no filter.
   await user.clear(search());
   await user.type(search(), "build");
-  await waitFor(() => expect(status().textContent).toBe("No vault named like build fits the filter."));
+  await waitFor(() => expect(status().textContent).toBe("Nothing that matches build fits the filter."));
+  // Nor is a vault that is found by its resource group or its subscription named like what was typed.
+  await user.clear(search());
+  await user.type(search(), "rg-web");
+  await waitFor(() => expect(status().textContent).toBe("Nothing that matches rg-web fits the filter."));
+  await user.clear(search());
+  await user.type(search(), "partner");
+  await waitFor(() => expect(status().textContent).toBe("Nothing that matches partner fits the filter."));
   // What no vault is named like is not the filter's doing, and clearing it would not help.
   await user.clear(search());
   await user.type(search(), "no such vault");
@@ -460,13 +468,18 @@ test("a screen reader hears how many vaults fit the filter, each time it changes
   await user.click(line("rg-sandbox"));
   expect(status().textContent).toBe("1 vault fits the filter.");
   expect(status().firstChild).not.toBe(said);
-  // With a search, it counts what the list shows.
+  // With a search, fewer are left than fit the filter. It says how many the list shows then.
   await user.click(line("rg-sandbox"));
   await user.click(line("northeurope"));
   await user.keyboard("{Escape}");
   expect(status().textContent).toBe("2 vaults fit the filter.");
   await user.type(search(), "sand");
-  await waitFor(() => expect(status().textContent).toBe("1 vault fits the filter."));
+  await waitFor(() => expect(status().textContent).toBe("1 vault is listed."));
+  await user.clear(search());
+  await user.type(search(), "dev");
+  await waitFor(() => expect(status().textContent).toBe("2 vaults are listed."));
+  await user.clear(search());
+  await waitFor(() => expect(status().textContent).toBe("2 vaults fit the filter."));
 });
 
 // The choices are those of the tenant that the user has left.
