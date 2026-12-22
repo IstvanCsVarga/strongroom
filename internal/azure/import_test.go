@@ -663,7 +663,10 @@ func TestImportSendsWhatWasReadOfAPFX(t *testing.T) {
 			t.Errorf("%s: sent %v with %d others, %v", name, first, len(others), err)
 		}
 		// And it has nothing else: it is as long as a file with those alone.
-		if alone := must(pkcs12.Modern.Encode(key, cert, tt.others, tt.password)); len(sent) != len(alone) {
+		// That file is locked with Triple DES and SHA-1, as Windows has long
+		// written such files, which is what Azure is sure to read. It is a
+		// weak lock, and that costs nothing: the password goes with the file.
+		if alone := must(pkcs12.LegacyDES.Encode(key, cert, tt.others, tt.password)); len(sent) != len(alone) {
 			t.Errorf("%s: sent %d bytes, and a file with what was read has %d", name, len(sent), len(alone))
 		}
 	}

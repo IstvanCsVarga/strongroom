@@ -202,10 +202,12 @@ func read(file []byte, password string) (Importable, error) {
 		// A PKCS #12 file can hold more than what was read here, and can say
 		// that its key belongs to another certificate than the one that it
 		// fits. So Azure gets what was read, written anew, and not the file. It
-		// needs the password to open that. The form is the one that OpenSSL
-		// writes today, and is named here so that a newer library does not
-		// choose another one.
-		again, err := pkcs12.Modern2023.Encode(key, leaf, others, password)
+		// needs the password to open that. The file is locked with Triple DES
+		// and SHA-1, as Windows has long written such files: Microsoft says
+		// that its services read that best, and that some of them do not read
+		// the stronger lock of today. A weak lock costs nothing here, because
+		// the password goes to Azure with the file.
+		again, err := pkcs12.LegacyDES.Encode(key, leaf, others, password)
 		if err != nil {
 			return Importable{}, &finding{Other, "the private key in the file cannot be read"}
 		}
