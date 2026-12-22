@@ -12,11 +12,13 @@ import { asks, Menu, pointer, under, type At } from "./Menu";
 import { SettingsDialog } from "./SettingsDialog";
 import { Sidebar } from "./Sidebar";
 import { TenantDialog } from "./TenantDialog";
+import type { Doubt } from "./KeyDialog";
 import { soon, VaultView, type Goal } from "./VaultView";
 
 const scrollTo = (tab: HTMLElement | null) => tab?.scrollIntoView({ block: "nearest", inline: "nearest" });
 
 const usual = 256; // of the list of vaults, as in the style sheet
+const nothing: Doubt[] = []; // in doubt in a vault
 
 /** Workspace is the window once somebody is signed in: vaults, and open ones in tabs. */
 export function Workspace({ notices }: { notices: ReactNode }) {
@@ -37,6 +39,9 @@ export function Workspace({ notices }: { notices: ReactNode }) {
   // theirs whether the vault's tab is open or not, so this is kept here. It goes with all of the workspace when
   // somebody signs out, or when the session changes to another account or tenant.
   const [due, setDue] = useState<Record<string, number>>({});
+  // The keys and certificates that Azure may have made in a vault, until a reading of that vault tells. Azure may be
+  // at one whether the vault's tab is open or not, so they are kept here too, and go with the workspace as well.
+  const [doubts, setDoubts] = useState<Record<string, Doubt[]>>({});
   // A copy that Azure has refused in that time is refused for that, as far as anybody knows. The bar with the
   // clipboard is told so here, and not by the vault: it is true whichever vault is in view, and when the tab of
   // this one is closed.
@@ -174,6 +179,8 @@ export function Workspace({ notices }: { notices: ReactNode }) {
               goal={goal?.vault === tab ? goal : null}
               due={due[tab] ?? 0}
               delay={(until) => setDue((old) => ({ ...old, [tab]: until }))}
+              doubts={doubts[tab] ?? nothing}
+              doubting={(change) => setDoubts((old) => ({ ...old, [tab]: change(old[tab] ?? nothing) }))}
             />
           ))}
           {/* The dialog that an open vault has a button for. It is a vault's dialog as that one is, so it is in main with it. */}

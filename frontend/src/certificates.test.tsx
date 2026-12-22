@@ -1646,6 +1646,68 @@ test("a certificate that is asked for while the vault is read again is told as m
   expect(says()).toEqual(["The certificate tls-2 was created.", notListed]);
 });
 
+// Azure may be at it whether the vault's tab is open or not. A tab that is opened again is a vault that knows nothing of before.
+test("a certificate stays in doubt when its vault's tab is closed, and the vault says what has come of it when it is open again", async () => {
+  const user = await open("payments-prod");
+  go.ImportCertificate.mockImplementationOnce(async (vault, name) => {
+    contents[vault] = [...contents[vault], item(Kind.Certificate, name)]; // Azure has it, and nobody hears so
+    return never();
+  });
+  await bring(user, "tls", secret);
+  await user.click(button("Import…"));
+  const arrive = slowly();
+  await user.click(button("Cancel"));
+  await closed();
+  const maybe = "The certificate tls may have been imported. Strongroom reads the vault again to see whether it is there.";
+  expect(says()).toEqual([maybe]);
+  fireEvent.keyDown(document.body, { key: "w", ctrlKey: true });
+  await waitFor(() => expect(screen.queryByRole("tab")).toBeNull());
+  await arrive(); // what was asked for the closed tab is nobody's
+  await user.click(screen.getByRole("button", { name: "payments-prod" }));
+  await waitFor(() => expect(says()).toEqual([maybe]));
+  // Until the list is there, the certificate is not asked for once more, in any capitals and in either dialog.
+  await bring(user, "TLS", secret);
+  expect([off("Import…"), line()]).toEqual([true, "Reading the vault again, to see whether it has this certificate…"]);
+  await user.click(button("Import…"));
+  await user.click(button("Cancel"));
+  await closed();
+  await begin(user, "tls");
+  expect(off("Create…")).toBe(true);
+  await user.click(button("Create…"));
+  expect([go.ImportCertificate.mock.calls.length, go.CreateCertificate.mock.calls.length]).toEqual([1, 0]);
+  await arrive();
+  await closed(); // it is there, and the dialog has its name
+  expect(screen.getByRole("region", { name: "tls" })).toBeTruthy();
+  expect(says()).toEqual(["The certificate tls was imported."]); // once, as news
+  // A tab that is opened after that has nothing in doubt, and says nothing of it.
+  fireEvent.keyDown(document.body, { key: "w", ctrlKey: true });
+  await waitFor(() => expect(screen.queryByRole("tab")).toBeNull());
+  await user.click(screen.getByRole("button", { name: "payments-prod" }));
+  await arrive();
+  await waitFor(() => expect(rows()).toContain("tls"));
+  expect(says()).toEqual([]);
+  expect(screen.queryByText(/was imported/)).toBeNull();
+  await begin(user, "tls-2");
+  expect(off("Create…")).toBe(false);
+});
+
+// The doubt is about one vault. Another one has its own certificates under its own names.
+test("a certificate in doubt in one vault does not hold back that name in another vault", async () => {
+  const user = await open("payments-prod");
+  go.ImportCertificate.mockImplementationOnce(never);
+  await bring(user, "tls", secret);
+  await user.click(button("Import…"));
+  const arrive = slowly();
+  await user.click(button("Cancel"));
+  await closed();
+  await user.click(screen.getByRole("button", { name: "web-prod" }));
+  await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(2));
+  expect(says()).toEqual([]);
+  await begin(user, "tls");
+  expect(off("Create…")).toBe(false);
+  await arrive();
+});
+
 // To Azure the name is the certificate, however it gets there.
 test("a certificate that may have been made is not imported under its name either, and the dialog that has its name shows it as what it is", async () => {
   const user = await open("payments-prod");

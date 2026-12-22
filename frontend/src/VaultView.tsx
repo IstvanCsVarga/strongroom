@@ -50,6 +50,8 @@ type Wait = { reason: Reason; until: number; says?: string; quiet?: boolean };
  * that the thing is not there, or not yet, is true until a list has it.
  */
 type Line = Pick<Item, "kind" | "name"> & { text: string; wrong?: boolean; absent?: boolean };
+/** unsure is such a line for a thing that Azure may have made, until a reading of the vault tells. */
+const unsure = (of: Doubt): Line => ({ kind: of.kind, name: of.name, text: `${called(of, "The")} may have been ${of.imported ? "imported" : "created"}. Strongroom reads the vault again to see whether it is there.`, wrong: true });
 /** thing is what such a line is about. To Azure a name is the same one in any capitals. */
 const thing = (of: Pick<Item, "kind" | "name">) => id(of).toLowerCase();
 
@@ -78,6 +80,9 @@ type Props = {
   due: number; // until when Azure can take to act on a role that reads the values of this vault
   /** delay says that the user has got such a role, and until when Azure can take. */
   delay: (until: number) => void;
+  doubts: Doubt[]; // the keys and certificates that Azure may have made in this vault, by the names that were asked for
+  /** doubting changes those. */
+  doubting: (change: (old: Doubt[]) => Doubt[]) => void;
 };
 
 /** Goal is an item whose address the user has given. Each visit is a new one, also to the same item. */
@@ -93,7 +98,7 @@ function report({ file, saved, left, formulas, refused }: Saved) {
 }
 
 /** VaultView is an open vault. While another tab is active it stays, but hidden. */
-export function VaultView({ name, vault, vaults, stale, copied, active, room, visits, goal, due, delay }: Props) {
+export function VaultView({ name, vault, vaults, stale, copied, active, room, visits, goal, due, delay, doubts, doubting }: Props) {
   const app = useContext(AppContext);
   const { lists, again, refresh, check, looks, changed, removed } = useItems(name, app.session.connection);
   const [kind, setKind] = useState(Kind.$zero);
@@ -129,8 +134,9 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
   // knows, and then what has come of each. That can be while a dialog is open or another tab is in view. It is not
   // news either: nothing else that the vault says takes a line away, and no line takes anything else away. Each
   // stays until the user turns to something in the vault, which they do with it in front of them. A thing has one
-  // line: what is said of it last takes the place of what was said before.
-  const [lines, setLines] = useState<Line[]>([]);
+  // line: what is said of it last takes the place of what was said before. A vault whose tab was closed with
+  // something in doubt says so again when it is opened, since it is read then.
+  const [lines, setLines] = useState<Line[]>(() => doubts.map(unsure));
   const tell = (these: Line[]) => setLines((old) => [...old.filter((t) => !these.some((now) => thing(now) === thing(t))), ...these]);
   const [looking, look] = useState(false); // at what was deleted
   const [guarded, guard] = useState(false); // looking at how the vault is protected
@@ -541,23 +547,23 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
   // that is there, the thing stays in doubt, also when its dialog is closed, and no dialog asks for one of its kind
   // and name. Then the vault says what has come of it: whoever has closed the dialog is at something else by now,
   // and stays there. A key does not wait for the list of certificates, nor a certificate for the keys, and what the
-  // vault has said of the one stays when it says what has come of the other.
-  const [doubts, setDoubts] = useState<Doubt[]>([]); // by the names that were asked for
+  // vault has said of the one stays when it says what has come of the other. Azure may be at it whether this tab is
+  // open or not, so the workspace keeps what is in doubt: a tab that is opened again waits for its list as well.
   const [came, setCame] = useState<Came[]>([]); // what the last such reading has said about each
   // A thing that the list has after the reading is the one that was made if the vault did not have it before. The
   // list tells that when a try begins, if it is whole: one that is still on its way, or that could not be read, can
   // only tell that the vault has the thing.
   const holds = ({ kind, name: called }: Doubt) => lists[kind].items.some((i) => i.name.toLowerCase() === called.toLowerCase()) || (lists[kind].whole ? false : undefined);
   const doubt = (of: Doubt) => {
-    setDoubts((old) => [...old, of]);
-    tell([{ kind: of.kind, name: of.name, text: `${called(of, "The")} may have been ${of.imported ? "imported" : "created"}. Strongroom reads the vault again to see whether it is there.`, wrong: true }]);
+    doubting((old) => [...old, of]);
+    tell([unsure(of)]);
     refresh(); // which names a new reading, so the list that is there is not taken for it
   };
   useEffect(() => {
     const told = doubts.filter((d) => known(d.kind));
     if (!told.length) return;
     const now = told.map((d) => ({ ...d, item: lists[d.kind].items.find((i) => i.name.toLowerCase() === d.name.toLowerCase()) }));
-    setDoubts((old) => old.filter((d) => !told.includes(d)));
+    doubting((old) => old.filter((d) => !told.includes(d)));
     setCame(now);
     tell(now.map((c) => ({ kind: c.kind, name: c.name, text: outcome(c), wrong: !ours(c), absent: !c.item })));
   }, [again, lists[Kind.Key], lists[Kind.Certificate]]);
