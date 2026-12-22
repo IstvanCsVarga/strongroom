@@ -56,12 +56,14 @@ type Eligible struct {
 	schedule   string // and this eligibility
 }
 
-// What Strongroom reads of each kind in a vault, as a role names it.
+// What it takes to list each kind in a vault, as a role names it. Strongroom
+// shows what it can list. To read the value of a secret is another thing: a
+// role that may only do that opens no list.
 var readActions = []struct {
 	kind    Kind
 	actions []string
 }{
-	{Secret, []string{"Microsoft.KeyVault/vaults/secrets/readMetadata/action", "Microsoft.KeyVault/vaults/secrets/getSecret/action"}},
+	{Secret, []string{"Microsoft.KeyVault/vaults/secrets/readMetadata/action"}},
 	{Key, []string{"Microsoft.KeyVault/vaults/keys/read"}},
 	{Certificate, []string{"Microsoft.KeyVault/vaults/certificates/read"}},
 }
@@ -81,8 +83,8 @@ type definition struct {
 	} `json:"properties"`
 }
 
-// reads tells which kinds the role lets somebody read in a vault that uses
-// Azure roles: secrets, keys, certificates. Owner and Contributor read none:
+// reads tells which kinds the role lets somebody list in a vault that uses
+// Azure roles: secrets, keys, certificates. Owner and Contributor list none:
 // they are for the vault itself, and not for what is in it.
 func (d definition) reads() (kinds []Kind) {
 	for _, of := range readActions {

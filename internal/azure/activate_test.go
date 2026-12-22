@@ -277,7 +277,7 @@ func TestEligibleInPages(t *testing.T) {
 // of them: it looks at the first twenty that Azure names. One of the others
 // may be the role that opens the vault, so it says that it has stopped there.
 func TestEligibleWithManyRoles(t *testing.T) {
-	reader := []string{"Microsoft.KeyVault/vaults/secrets/getSecret/action"}
+	reader := []string{"Microsoft.KeyVault/vaults/secrets/readMetadata/action"}
 	told := &Problem{Reason: Other, Message: "Azure has more roles for you here than Strongroom looks at. It looked at the first 20 only, so one that opens this vault may be missing. The Azure portal has them all"}
 	for name, tt := range map[string]struct {
 		roles int      // that open the vault, and
@@ -668,8 +668,11 @@ func TestRolesThatRead(t *testing.T) {
 		{[]string{"Microsoft.KeyVault/vaults/*"}, nil, all},
 		{[]string{"Microsoft.KeyVault/vaults/*/read", "Microsoft.KeyVault/vaults/secrets/readMetadata/action"}, nil, all}, // Key Vault Reader
 		{[]string{"Microsoft.KeyVault/vaults/*/read"}, nil, "key certificate"},
-		{[]string{"microsoft.keyvault/vaults/secrets/getsecret/action"}, nil, "secret"},
+		{[]string{"microsoft.keyvault/vaults/secrets/readmetadata/action"}, nil, "secret"},
 		{[]string{"Microsoft.KeyVault/vaults/secrets/readMetadata/action"}, nil, "secret"},
+		// To read a value is not to list: Strongroom shows what it can list.
+		{[]string{"Microsoft.KeyVault/vaults/secrets/getSecret/action"}, nil, ""},
+		{[]string{"Microsoft.KeyVault/vaults/secrets/getSecret/action", "Microsoft.KeyVault/vaults/keys/read"}, nil, "key"},
 		{[]string{"Microsoft.KeyVault/vaults/secrets/getSecret/action", "Microsoft.KeyVault/vaults/secrets/readMetadata/action"}, nil, "secret"}, // Key Vault Secrets User
 		{[]string{"Microsoft.KeyVault/vaults/keys/read"}, nil, "key"},
 		{[]string{"Microsoft.KeyVault/vaults/certificates/read"}, nil, "certificate"},
@@ -693,16 +696,16 @@ func TestRolesThatRead(t *testing.T) {
 	}
 	// A role can have several parts. What one of them takes away, it takes from
 	// what it gives itself, and not from what another part gives.
-	const get, keys = "Microsoft.KeyVault/vaults/secrets/getSecret/action", "Microsoft.KeyVault/vaults/keys/read"
+	const list, keys = "Microsoft.KeyVault/vaults/secrets/readMetadata/action", "Microsoft.KeyVault/vaults/keys/read"
 	for _, tt := range []struct {
 		parts []permission
 		want  string
 	}{
-		{[]permission{{Data: []string{get}}, {Not: []string{"*"}}}, "secret"},
-		{[]permission{{Data: []string{get}, Not: []string{get}}, {Data: []string{get}}}, "secret"},
-		{[]permission{{Data: []string{get}, Not: []string{get}}, {Data: []string{"Microsoft.Storage/*"}}}, ""},
+		{[]permission{{Data: []string{list}}, {Not: []string{"*"}}}, "secret"},
+		{[]permission{{Data: []string{list}, Not: []string{list}}, {Data: []string{list}}}, "secret"},
+		{[]permission{{Data: []string{list}, Not: []string{list}}, {Data: []string{"Microsoft.Storage/*"}}}, ""},
 		{[]permission{{}, {Data: []string{"*"}}}, all},
-		{[]permission{{Data: []string{keys}}, {Data: []string{get}}}, "secret key"},
+		{[]permission{{Data: []string{keys}}, {Data: []string{list}}}, "secret key"},
 		{[]permission{{Data: []string{"*"}, Not: []string{keys}}, {Data: []string{keys}}}, all},
 	} {
 		if got := read(tt.parts...); got != tt.want {

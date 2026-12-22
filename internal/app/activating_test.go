@@ -224,7 +224,7 @@ func TestActivateRoleAsksTheTruth(t *testing.T) {
 // A role opens what it reads, and nothing else. What Go tells the window about
 // a role is what the made-up Azure does for it then, kind by kind.
 func TestARoleOpensWhatItReads(t *testing.T) {
-	const custom = "cccccccc-0000-0000-0000-000000000002"
+	const custom, getter = "cccccccc-0000-0000-0000-000000000002", "cccccccc-0000-0000-0000-000000000003"
 	all := []azure.Kind{azure.Secret, azure.Key, azure.Certificate}
 	for name, tt := range map[string]struct {
 		role  string
@@ -234,11 +234,14 @@ func TestARoleOpensWhatItReads(t *testing.T) {
 		"Key Vault Reader":           {fakeazure.Reader, all},
 		"Key Vault Administrator":    {fakeazure.Administrator, all},
 		"one that somebody has made": {custom, []azure.Kind{azure.Key, azure.Certificate}},
+		// Whoever may read a value and may not list sees no secret in Strongroom.
+		"one that reads values and lists nothing": {getter, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := signedIn(t)
 			f.azure.Change(func() {
 				f.azure.Roles[custom] = &fakeazure.Role{Name: "Custom", DataActions: []string{"Microsoft.KeyVault/Vaults/*"}, NotDataActions: []string{"Microsoft.KeyVault/vaults/secrets/*"}}
+				f.azure.Roles[getter] = &fakeazure.Role{Name: "Getter", DataActions: []string{"Microsoft.KeyVault/vaults/secrets/getSecret/action"}}
 			})
 			f.eligible(role(tt.role, inGroup))
 			open := func() (kinds []azure.Kind) {
@@ -255,6 +258,12 @@ func TestARoleOpensWhatItReads(t *testing.T) {
 				t.Fatalf("before: %q are open", got)
 			}
 			offered := f.offered(t, "payments-prod")
+			if tt.opens == nil {
+				if len(offered) != 0 {
+					t.Errorf("got %+v", offered)
+				}
+				return
+			}
 			if len(offered) != 1 || !slices.Equal(offered[0].Reads, tt.opens) {
 				t.Fatalf("got %+v", offered)
 			}
