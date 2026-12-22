@@ -1,7 +1,9 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import type { UserEvent } from "@testing-library/user-event";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { createElement } from "react";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { Kind, Reason, type State } from "./api";
+import { Menu } from "./Menu";
 import { ada, contents, days, go, item, next, trouble, vault as listed } from "./test/go";
 import { later, open, start } from "./test/setup";
 
@@ -381,6 +383,51 @@ test("the menu of a vault goes with its vault, and does not come back with it", 
   await later(50);
   expect(menu()).toBeNull();
   expect(tabs()).toEqual(["payments-prod (open)"]);
+});
+
+// What a menu offers can change while it is open. A menu without the keyboard would get no key any more, not even Escape.
+test("when the entry that has the keyboard goes away, a neighbour of it gets the keyboard", async () => {
+  const user = await three();
+  tab("sandbox").focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}{End}");
+  expect(focused()).toBe(entry("Close the others"));
+  // The middle button, which has not gone down first, so nothing else closes the menu.
+  for (const other of ["payments-prod", "web-prod"]) fireEvent(tab(other), new MouseEvent("auxclick", { button: 1, bubbles: true }));
+  expect(tabs()).toEqual(["sandbox (open)"]);
+  expect(entries()).toEqual(["CloseCtrl+W"]);
+  expect(focused()).toBe(entry("Close"));
+  await user.keyboard("{Escape}");
+  expect(menu()).toBeNull();
+  expect(focused()).toBe(tab("sandbox"));
+});
+
+test("the neighbour is the entry that takes the place of the one that went away, or the last one", async () => {
+  const [open, pin, copy, look, remove] = ["Open", "Pin", "Copy name", "Look inside", "Delete"].map((label) => ({ label, run: () => {} }));
+  const close = vi.fn();
+  const at = { x: 0, y: 0 }; // the same place, or the menu would be asked for anew
+  const drawn = (...entries: (typeof open)[][]) => createElement(Menu, { label: "web-prod", at, entries, close });
+  const { rerender } = render(drawn([open, pin], [copy, look], [remove]));
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  expect(focused()).toBe(entry("Open"));
+  await user.keyboard("{ArrowDown}");
+  rerender(drawn([open], [copy, look], [remove])); // the last one of its group
+  expect(focused()).toBe(entry("Copy name"));
+  await user.keyboard("{End}");
+  rerender(drawn([open], [copy, look]));
+  expect(focused()).toBe(entry("Look inside"));
+  // Where the keyboard is, it stays, whatever else comes and goes.
+  rerender(drawn([open, pin], [copy, look], [remove]));
+  expect(focused()).toBe(entry("Look inside"));
+  await user.keyboard("{Home}");
+  rerender(drawn([open], [look]));
+  expect(focused()).toBe(entry("Open"));
+  // Nor does the menu take the keyboard back from where it has gone, which closes it.
+  const elsewhere = document.body.appendChild(document.createElement("button"));
+  onTestFinished(() => elsewhere.remove());
+  elsewhere.focus();
+  expect(close).toHaveBeenCalledOnce();
+  rerender(drawn([look]));
+  expect(focused()).toBe(elsewhere);
 });
 
 test("a menu opens at the pointer, or at what has the keyboard, and stays inside the window", async () => {

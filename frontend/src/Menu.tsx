@@ -51,6 +51,7 @@ export function Menu({ label, at, entries, close }: Props) {
   const latest = useRef(close);
   latest.current = close;
   const fresh = useRef(false); // nothing has been pressed since it was asked for
+  const on = useRef(0); // the place of the entry that has the keyboard
   const lines = () => [...menu.current!.querySelectorAll<HTMLElement>("[role=menuitem]")];
 
   // Closing gives the keyboard back to what had it, unless it has gone elsewhere since.
@@ -76,6 +77,14 @@ export function Menu({ label, at, entries, close }: Props) {
     lines()[0]?.focus({ preventScroll: true });
     fresh.current = true;
   }, [at]);
+  // What it offers can change while it is open, and an entry that goes away takes
+  // the keyboard along if it has it. Nothing says so, and a menu without the
+  // keyboard gets no key any more. The entry that takes its place gets it then,
+  // or the last one.
+  useLayoutEffect(() => {
+    const all = lines();
+    if (document.activeElement === document.body) all[Math.min(on.current, all.length - 1)]?.focus({ preventScroll: true });
+  });
   useEffect(() => {
     const here = menu.current!;
     const shut = () => latest.current();
@@ -156,6 +165,7 @@ export function Menu({ label, at, entries, close }: Props) {
       aria-label={label}
       style={{ left: place.x, top: place.y }}
       onKeyDown={keys}
+      onFocus={(e) => (on.current = lines().indexOf(e.target as HTMLElement))}
       onContextMenu={(e) => {
         e.preventDefault(); // nor does the system have a menu for this one
         e.stopPropagation();
