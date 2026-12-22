@@ -3,12 +3,12 @@ import type { CancellablePromise } from "@wailsio/runtime";
 import { Kind, Level, problem, Reason, service, until, type Exported, type Item, type Problem } from "./api";
 import { AppContext, noFiles } from "./context";
 import { away, ends, moment, validity } from "./format";
-import { shortcut, useKeys, useLoad, visible } from "./hooks";
+import { shortcut, unheld, useKeys, useLoad, visible } from "./hooks";
 import * as Icon from "./icons";
 import { Menu, type At, type Entry } from "./Menu";
 import type { Writing } from "./SecretDialog";
 import { typed } from "./Sidebar";
-import { roleFor, Trouble } from "./Trouble";
+import { roleFor, Trouble, type Closed } from "./Trouble";
 
 const pause = 150; // before loading, for people who hold an arrow key down
 
@@ -38,6 +38,11 @@ type Props = {
   /** allow lets the user tick an access policy with that much of a kind, and reading of it. It is there for a vault that Strongroom can change. */
   allow?: (kind: Kind, level: Level) => void;
   menu?: { at: At; close: () => void }; // if the menu of this item was asked for, and where
+  /** closed is what the vault has for the value that it has refused here for lack of a role. */
+  closed?: Closed;
+  /** unread tells the vault when it has refused a value so, and with 0 that the details do not say so any more. */
+  unread: (at: number) => void;
+  due: number; // changes when the user has got a role that reads values: what was refused before says nothing about now
   close: () => void;
 };
 
@@ -51,7 +56,7 @@ export type Restoring = { name: string; version: string; problem?: Problem };
 export type Renewing = { name: string; problem?: Problem };
 
 /** Details is the panel about one item. Its value is hidden, and gone with it. */
-export function Details({ vault, item, version: wanted = "", turned, again, looks, made, write, copy, remove, removal, restore, restoring, renew, renewing, seen, held, allow, menu, close }: Props) {
+export function Details({ vault, item, version: wanted = "", turned, again, looks, made, write, copy, remove, removal, restore, restoring, renew, renewing, seen, held, allow, menu, closed, unread, due, close }: Props) {
   const app = useContext(AppContext);
   // What a change lacks in the vault's access policies, the user may be able to give themselves. Go decides whether they can.
   const policy = (p: Problem, kind: Kind, level: Level) => (allow && p.reason === Reason.NoPolicy ? { label: "Give yourself an access policy…", run: () => allow(kind, level) } : undefined);
@@ -94,12 +99,12 @@ export function Details({ vault, item, version: wanted = "", turned, again, look
   const making = renewing && !renewing.problem;
   // After no clear answer the key may have a version that the list here does not show. Until that list has been
   // read again, it gets no other one: Go could not tell that one from a version that was asked for twice.
-  const unread = !!seen && (versions.busy || !!versions.problem);
+  const toRead = !!seen && (versions.busy || !!versions.problem);
   useEffect(() => {
-    if (seen && !unread) seen();
-  }, [!!seen, unread]);
+    if (seen && !toRead) seen();
+  }, [!!seen, toRead]);
   // What keeps the key from a new version, where no button here says it: that, or a new version of another key.
-  const noVersion = unread ? "Its versions have to be read again first: it may have a new one already." : held?.renew;
+  const noVersion = toRead ? "Its versions have to be read again first: it may have a new one already." : held?.renew;
   // An older version that is open makes way for the new one, unless the user has turned to another one meanwhile.
   const renewKey = () => waiting || noVersion || void renew().then((done) => done && choose((now) => (now?.version === version ? null : now)));
   const deleting = removal && !removal.problem;
@@ -152,7 +157,8 @@ export function Details({ vault, item, version: wanted = "", turned, again, look
       <header>
         <Icon.KindIcon kind={item.kind} />
         <h2>{item.name}</h2>
-        <button className="quiet" aria-label="Open in the Azure portal" title="Open in the Azure portal" onClick={openPortal}>
+        {/* The first button of the details, so the keyboard comes here when what had it in them goes away. A key that is still down then is not for the browser. */}
+        <button className="quiet" aria-label="Open in the Azure portal" title="Open in the Azure portal" onKeyDown={unheld} onClick={openPortal}>
           <Icon.Outside />
         </button>
         <button className="quiet" aria-label="Close details" title="Close (Esc)" onClick={close}>
@@ -174,7 +180,7 @@ export function Details({ vault, item, version: wanted = "", turned, again, look
         </p>
       )}
       {item.kind === Kind.Secret && (
-        <Value key={`${app.session.connection} ${version || current.created}`} vault={vault} name={item.name} version={version} older={older} offer={offer} />
+        <Value key={`${app.session.connection} ${version || current.created}`} vault={vault} name={item.name} version={version} older={older} offer={offer} closed={closed} unread={unread} due={due} />
       )}
       {offered}
       {trouble}
@@ -318,8 +324,8 @@ function selectedIn(e: Element): string {
   return part.toString();
 }
 
-/** Value shows a secret when asked, for a short time. offer takes what the menu of the secret has from here. */
-function Value({ vault, name, version, older, offer }: { vault: string; name: string; version: string; older: boolean; offer: (value: Entry[]) => void }) {
+/** Value shows a secret when asked, for a short time, and never by itself. offer takes what the menu of the secret has from here. */
+function Value({ vault, name, version, older, offer, closed, unread, due }: { vault: string; name: string; version: string; older: boolean; offer: (value: Entry[]) => void } & Pick<Props, "closed" | "unread" | "due">) {
   const app = useContext(AppContext);
   const [value, setValue] = useState<string | null>(null);
   const [trouble, setTrouble] = useState<Problem | null>(null);
@@ -352,6 +358,14 @@ function Value({ vault, name, version, older, offer }: { vault: string; name: st
     const timer = setTimeout(hide, visible);
     return () => clearTimeout(timer);
   }, [value]);
+  // The vault looks for a role that reads values while this says that one is missing.
+  useEffect(() => {
+    if (trouble?.reason !== Reason.NoRole) return;
+    unread(Date.now());
+    return () => unread(0);
+  }, [trouble]);
+  // What Azure has refused before such a role was the user's says nothing about now. Nobody asks again but the user.
+  useEffect(() => setTrouble((old) => (old?.reason === Reason.NoRole ? null : old)), [due]);
 
   // The browser would put it on the clipboard unmarked and for good. It asks
   // where the selection starts, so that can be anywhere in the window. And this
@@ -399,13 +413,14 @@ function Value({ vault, name, version, older, offer }: { vault: string; name: st
       )}
       {value && ends(value) && <p className="hint">This value {ends(value)}. Copying keeps that.</p>}
       {value === "" && <p className="hint">This value is empty.</p>}
-      {trouble && <Trouble problem={trouble} vault={vault} />}
+      {trouble && <Trouble problem={trouble} vault={vault} {...closed} />}
+      {/* A value is copied or shown at a press that was made for it, and never because Enter is still down from something else. */}
       <div className="buttons">
-        <button className="primary" title={`Copy (${shortcut("mod", "shift", "C")})`} onClick={copy}>
+        <button className="primary" title={`Copy (${shortcut("mod", "shift", "C")})`} onKeyDown={unheld} onClick={copy}>
           <Icon.Copy />
           Copy value
         </button>
-        <button onClick={value === null ? show : hide}>
+        <button onKeyDown={unheld} onClick={value === null ? show : hide}>
           {value === null ? <Icon.Eye /> : <Icon.EyeOff />}
           {value === null ? "Show value" : "Hide value"}
         </button>

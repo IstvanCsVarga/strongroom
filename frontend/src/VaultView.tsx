@@ -1,5 +1,5 @@
 import type { CancellablePromise } from "@wailsio/runtime";
-import { useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { ActivateDialog } from "./ActivateDialog";
 import type { Target } from "./address";
 import { Kind, Level, problem as explain, Reason, service, tried, until, type Eligibility, type Item, type Problem, type Saved, type Vault, type Want } from "./api";
@@ -25,7 +25,7 @@ import { SecretDialog, type Writing } from "./SecretDialog";
 import { Selection } from "./Selection";
 import { typed } from "./Sidebar";
 import { Table, type TableHandle } from "./Table";
-import { capital, help, roleFor, Trouble } from "./Trouble";
+import { capital, help, roleFor, Trouble, type Closed } from "./Trouble";
 
 /** listed names kinds at the start of a sentence. */
 const listed = (these: Kind[]) => capital(named(these));
@@ -37,11 +37,22 @@ const noRoles: Eligibility = { roles: [], problem: null };
 const pause = 10_000; // between two looks at whether a vault lets the user in by now
 const patience = 600_000; // which is what Azure says that new roles can take
 
-/** Wait is for a change that Azure takes a while to act on: what the vault refuses for until then, until when the window looks, and Go's words about the change if it has any. */
-type Wait = { reason: Reason; until: number; says?: string };
+/**
+ * Wait is for a change that Azure takes a while to act on: what the vault refuses for until then, until when the
+ * window looks, and Go's words about the change if it has any. A quiet one is for what the vault listed when the
+ * change was made: nobody hears that it has opened, unless the vault has kept it back since.
+ */
+type Wait = { reason: Reason; until: number; says?: string; quiet?: boolean };
 /** promised is what the window says of a change while all in view waits for it. */
 const promised = (wait: Wait) =>
   wait.says ?? (wait.reason === Reason.Firewall ? "The firewall has its new rule. It can take a few minutes until it works." : "You have the roles now. It can take up to ten minutes until they work.");
+
+/**
+ * soon is what the refusal of a value means in the ten minutes after the user has got a role that reads values:
+ * Azure may not act on that role yet. It says nothing of the role itself. The refusal can stay on screen for
+ * longer than the role is active, and what it says has to be true for as long.
+ */
+export const soon = { title: "Azure does not let you read this value yet", text: "A new role can take up to ten minutes until it works. Try again in a little while." };
 
 type Props = {
   name: string;
@@ -54,6 +65,9 @@ type Props = {
   room: number; // how wide the vault is
   visits: number; // changes when the user opens a vault
   goal: Goal | null; // the last item in this vault that they had the address of
+  due: number; // until when Azure can take to act on a role that reads the values of this vault
+  /** delay says that the user has got such a role, and until when Azure can take. */
+  delay: (until: number) => void;
 };
 
 /** Goal is an item whose address the user has given. Each visit is a new one, also to the same item. */
@@ -69,7 +83,7 @@ function report({ file, saved, left, formulas, refused }: Saved) {
 }
 
 /** VaultView is an open vault. While another tab is active it stays, but hidden. */
-export function VaultView({ name, vault, vaults, stale, copied, active, room, visits, goal }: Props) {
+export function VaultView({ name, vault, vaults, stale, copied, active, room, visits, goal, due, delay }: Props) {
   const app = useContext(AppContext);
   const { lists, again, refresh, check, looks, changed, removed } = useItems(name, app.session.connection);
   const [kind, setKind] = useState(Kind.$zero);
@@ -199,9 +213,11 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
   // What has opened is said of the kinds that were looked at for it. Another change, for other kinds, does not
   // make it a word about those.
   const [opened, setOpened] = useState<Kind[] | null>(null);
+  const withheld = useRef<Partial<Record<Kind, Wait>>>({}); // the wait of each kind during which the vault has kept that kind back
   useEffect(() => {
     if (reading) return;
-    const open = awaited.filter((k) => !lists[k].problem);
+    for (const k of kinds) if (lists[k].problem) withheld.current[k] = waits[k];
+    const open = awaited.filter((k) => !lists[k].problem && !(waits[k]!.quiet && withheld.current[k] !== waits[k]));
     setOpened((old) => (waiting || !open.length ? null : old?.join() === open.join() ? old : open));
     if (!waiting) return;
     const timer = setTimeout(() => check(awaited), pause);
@@ -229,6 +245,11 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
   const about = !active || !drawn ? "" : several ? chosen : item ? selected : "";
   useEffect(() => setMenu((old) => (old?.of === about ? old : null)), [about]);
 
+  /** reads is for a role that reads values and that the user has got just now. Azure takes a while to act on it, and what it has refused before says nothing about now. */
+  const reads = () => {
+    delay(Date.now() + patience);
+    if (app.uncopied?.vault === name) app.forget();
+  };
   const [allowing, setAllowing] = useState(false);
   const allow = (label: string, reason: Reason, change: (vault: string) => CancellablePromise<boolean>) => ({
     label: allowing ? "Asking Azure…" : label,
@@ -239,6 +260,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
         setAllowing(false);
         if (!yes) return;
         waitFor({ reason, until: Date.now() + patience }, kinds);
+        if (reason === Reason.NoRole) reads(); // the roles that Go gives read the values as well
         refresh();
       };
       change(name).then(done, (e) => {
@@ -278,18 +300,32 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
   // and for all of it: whoever turns to a kind that is open and back does not have Go asked again.
   const lacking = !!refused && refused.reason === Reason.NoRole;
   const [looked, setLooked] = useState(""); // the read that Go was asked for
-  const eligible = useLoad(vault && (lacking || looked === again) ? again : "", () => {
+  // A vault that lists its secrets can refuse their values for lack of a role: one such as Key Vault Reader shows
+  // names only. Where the details say that of a value that the user has asked for, Go is asked as well, once for
+  // each read of the vault. The value itself is never asked for again but by the user.
+  const [unread, setUnread] = useState(0); // when the vault has refused the value that the details say so of
+  // The bar with the clipboard says the same of a copy, and gets what the vault has to offer for it while this
+  // vault is in view: the dialog of a vault says what has become of a role where that vault is.
+  const uncopied = active && app.uncopied?.vault === name ? app.uncopied.at : 0;
+  // A role that reads values takes Azure a while too. A value that is refused until then is refused for that, as
+  // far as anybody knows, so nobody looks for another role. After ten minutes a refusal is one as any other. The
+  // workspace knows until when: the role is the user's, whatever becomes of this tab meanwhile.
+  const [activating, activate] = useState<"" | "choosing" | "sent">("");
+  // The dialog is for what the vault refuses in view, or for the values alone, where a refusal of one has offered it.
+  const [reader, wantReader] = useState(false);
+  const eligible = useLoad(vault && (lacking || [unread, uncopied].some((at) => at > 0 && at >= due) || (reader && activating) || looked === again) ? again : "", () => {
     setLooked(again);
     return service.EligibleRoles(name);
   });
   // The dialog for it stays while the vault is read again, and afterwards if the vault refuses as before. It goes
   // when the vault has opened or refuses for another reason: there is nothing to activate a role for then. Once the
   // user has sent a request, it stays whatever becomes of the vault, until they close it: nobody else would say what
-  // Azure has made of the request. If they say no to Go's question, nothing was sent, and it goes as before.
-  const [activating, activate] = useState<"" | "choosing" | "sent">("");
+  // Azure has made of the request. If they say no to Go's question, nothing was sent, and it goes as before. The
+  // dialog for the values stays until the user closes it: nothing asks for the value again, so nothing says that
+  // it is not refused any more.
   useEffect(() => {
-    if (activating === "choosing" && !busy && !lacking) activate("");
-  }, [activating, busy, lacking]);
+    if (activating === "choosing" && !reader && !busy && !lacking) activate("");
+  }, [activating, reader, busy, lacking]);
   // Go says of each role which kinds it opens. Only those are offered that open something of what is refused in
   // view: any other one would be activated for nothing that the user looks at.
   const opening = (eligible.value?.roles ?? []).filter((r) => r.reads?.some((k) => wanted.includes(k)));
@@ -297,16 +333,19 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
   // again, nobody knows what that will be. A kind that waits for Azure is not read for that: nobody looks for a
   // role for it until Azure has answered.
   const rereading = wanted.some((k) => lists[k].busy && !late(k));
+  // For the values, only a role counts of which Go says that it reads them. Go finds the roles while the dialog
+  // for them is open, also for a vault that is read again meanwhile.
+  const readers = (eligible.value?.roles ?? []).filter((r) => r.values && r.reads?.includes(Kind.Secret));
   const roles: Loaded<Eligibility> =
-    vault && lacking
-      ? { ...eligible, value: eligible.value && { ...eligible.value, roles: opening } }
+    vault && (reader || lacking)
+      ? { ...eligible, value: eligible.value && { ...eligible.value, roles: reader ? readers : opening } }
       : { busy: rereading, value: rereading ? undefined : noRoles, reload: eligible.reload };
   // Only Go knows that there is no role, and it is asked where a vault that Azure lists refuses for lack of one.
   // For a vault that Azure does not list, it would find none. Elsewhere nobody has looked, and the dialog says why.
   const unasked =
     vault === undefined
       ? "Strongroom could not read your list of vaults, so it has not looked for roles again."
-      : lacking
+      : reader || lacking
         ? undefined
         : missing.length
           ? `Strongroom is waiting for Azure to let you into ${name}, and has not looked for roles again.`
@@ -325,14 +364,67 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
     ? {
         label: "Activate a role…",
         text: `You can activate a role that ${most.whole ? `opens ${all ? "this vault" : `its ${named(most.opens)}`}` : `shows the names ${all ? "in this vault" : `of its ${named(most.opens)}`}`} for a time.`,
-        run: () => activate("choosing"),
+        run: () => {
+          wantReader(false);
+          activate("choosing");
+        },
       }
     : undefined;
+  /** has is what the vault has for a value that it has refused at a time for lack of a role. */
+  const has = (at: number): Closed | undefined =>
+    at < due
+      ? { says: soon }
+      : readers.length
+        ? {
+            first: {
+              label: "Activate a role…",
+              text: `You can activate a role that reads the values of secrets in ${name} for a time.`,
+              run: () => {
+                wantReader(true);
+                activate("choosing");
+              },
+            },
+          }
+        : undefined;
+  // The bar is drawn outside the vaults, so it is told what the vault has to offer, and when that is over. That a
+  // role is on its way is not for the vault to say there: the workspace does, wherever the user looks.
+  const forCopy = uncopied && uncopied >= due ? has(uncopied) : undefined;
+  const offers = !!forCopy;
+  useEffect(() => {
+    if (!forCopy) return;
+    app.explain(name, forCopy);
+    return () => app.explain(name);
+  }, [offers]);
+  // The dialog gives the keyboard back to the button that has offered the role, and that button goes with the
+  // refusal of the value. The keyboard would go on to what is next to it, which copies and shows the value, and
+  // nobody has pressed a key for that: Enter may still be down from the request, or come down once more for it.
+  // So the keyboard goes to a button that stays, and that reads no value. That is before anything else happens,
+  // so no key gets to the buttons of the value in between.
+  const [parked, park] = useState(0); // how often the keyboard was taken there
+  useLayoutEffect(() => {
+    if (parked) reload.current?.focus();
+  }, [parked]);
   // A role that is active takes Azure a while as well, and Go has said so in its own words. The wait is for what
   // that role opens. Without Go's words, only the vault knows whether a role is active.
-  const activated = (says?: string, opens: Kind[] = []) => {
+  const activated = (says?: string, opens: Kind[] = [], values = false) => {
     activate("");
-    if (says) waitFor({ reason: Reason.NoRole, until: Date.now() + patience, says }, opens);
+    if (says) {
+      const wait = { reason: Reason.NoRole, until: Date.now() + patience, says };
+      // All that the role opens is waited for, also what the vault did not keep back when the request was sent.
+      // Where the dialog was for the values, that is the secrets: the vault listed them, as far as anybody knew,
+      // and it can refuse them by now, because a role that the user had before may have ended. Nobody hears
+      // that such a kind has opened, unless the vault keeps it back first.
+      const listed = opens.filter((k) => !lists[k].problem);
+      waitFor(wait, opens.filter((k) => !listed.includes(k)));
+      waitFor({ ...wait, quiet: true }, listed);
+    }
+    if (values) {
+      reads();
+      park((n) => n + 1);
+    }
+    // No value comes by itself, however long anybody waits: a value only goes to the window when the user asks
+    // for it. So the window says what is left to do.
+    if (says && reader) setNews({ text: `${says} Show or copy the value again then. Strongroom does not read it by itself.` });
     refresh();
   };
 
@@ -772,7 +864,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
                 )}
               </Table>
               {active && item && <Edge label="Width of the details" value={width} min={sizes.details[0]} max={widest} left follow={beside.follow} keep={beside.keep} />}
-              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} turned={turned} vault={name} item={item} again={again} looks={looks(item.kind)} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item)} removal={removal && id(removal.item) === id(item) ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} renew={() => renew(item.name)} renewing={item.kind === Kind.Key && renewing?.name === item.name ? renewing : undefined} seen={item.kind === Kind.Key && unseen.includes(item.name) ? () => setUnseen((old) => old.filter((k) => k !== item.name)) : undefined} held={held} allow={vault ? (kind, level) => grant([{ kind, level: Level.Read }, { kind, level }]) : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
+              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} turned={turned} vault={name} item={item} again={again} looks={looks(item.kind)} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item)} removal={removal && id(removal.item) === id(item) ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} renew={() => renew(item.name)} renewing={item.kind === Kind.Key && renewing?.name === item.name ? renewing : undefined} seen={item.kind === Kind.Key && unseen.includes(item.name) ? () => setUnseen((old) => old.filter((k) => k !== item.name)) : undefined} held={held} allow={vault ? (kind, level) => grant([{ kind, level: Level.Read }, { kind, level }]) : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} closed={unread ? has(unread) : undefined} unread={setUnread} due={due} close={() => select("")} />}
             </div>
             {/* Below the list and across it, so that the rows stay where they are. What is selected is certain, also in a list that is not
                 complete. It is in one element with the list, so the keyboard goes on in the list when the bar goes away with it. */}
@@ -804,7 +896,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
       {/* Nor is this one, which can have a copy on its way too, and values that somebody has agreed to have read. */}
       {comparing && <CompareDialog vault={name} vaults={vaults} changed={copied} close={() => compare(false)} />}
       {/* Nor this one, which waits for what Azure makes of a request. */}
-      {activating && <ActivateDialog vault={name} found={roles} secrets={wanted.includes(Kind.Secret)} unasked={unasked} hold={(on) => activate(on ? "sent" : "choosing")} active={activated} close={() => activate("")} />}
+      {activating && <ActivateDialog vault={name} found={roles} secrets={wanted.includes(Kind.Secret)} values={reader} unasked={unasked} hold={(on) => activate(on ? "sent" : "choosing")} active={activated} close={() => activate("")} />}
       {/* Nor this one, which waits for Go's question and for what Azure makes of the change. */}
       {granting && <PolicyDialog vault={name} ticked={granting} changed={granted} refresh={refresh} close={() => grant(null)} />}
     </>

@@ -271,9 +271,10 @@ func (a *Azure) authorize(w http.ResponseWriter, r *http.Request, v *Vault) {
 	// A secret by its name, or one of its versions, comes with its value.
 	value := kind == "secrets" && r.Method == http.MethodGet && rest != "" && !strings.HasSuffix(rest, "/versions")
 	refuse := v.Refuse
+	settled := time.Since(v.changed) >= a.Propagation
 	what, permission := needs(r)
 	roles := v.RBAC != nil && *v.RBAC // or the vault's access policies decide
-	if time.Since(v.changed) >= a.Propagation && (refuse == NoRole && (v.hasReadRoles() || a.reads(v, strings.TrimPrefix(kind, "deleted"), value)) || refuse == Firewall && v.lets(Address) || refuse == NoPolicy && !roles && v.allows(who, what, permission)) {
+	if refuse == NoRole && (settled && v.hasReadRoles() || a.reads(v, strings.TrimPrefix(kind, "deleted"), value)) || refuse == Firewall && settled && v.lets(Address) || refuse == NoPolicy && settled && !roles && v.allows(who, what, permission) {
 		refuse = ""
 	}
 	if refuse == "" && v.ReadOnly && r.Method != http.MethodGet {

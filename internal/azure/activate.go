@@ -498,6 +498,9 @@ func (c *Client) Activate(ctx context.Context, role Eligible, who auth.Account, 
 		ID         string `json:"id"`
 		Properties struct {
 			Status string `json:"status"`
+			Who    string `json:"principalId"`
+			Role   string `json:"roleDefinitionId"`
+			Scope  string `json:"scope"`
 		} `json:"properties"`
 	}
 	change, cancel := context.WithTimeout(once(ctx), patience)
@@ -512,6 +515,12 @@ func (c *Client) Activate(ctx context.Context, role Eligible, who auth.Account, 
 	}
 	if err := named(now.ID); err != nil {
 		return Activation{}, err
+	}
+	// Azure's yes names the request that it has taken, and says whose it is, of
+	// which role and where. One that names another is not Azure's, or not to
+	// this request, whatever it says of the role.
+	if p := now.Properties; !answers(now.ID, path) || !said(p.Who, who.ObjectID) || !saidRole(p.Role, role.definition) || p.Scope != "" && !answers(p.Scope, role.scope) {
+		return Activation{}, &finding{Unsure, "the answer was a yes that is not about the request that was sent"}
 	}
 	// Microsoft: "A status value of Provisioned confirms activation. Don't treat
 	// request submission alone as completed activation."

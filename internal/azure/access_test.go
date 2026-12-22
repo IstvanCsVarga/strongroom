@@ -101,6 +101,128 @@ func TestGrantReadingInPart(t *testing.T) {
 	}
 }
 
+// Azure's yes to a role names the assignment that was sent, and says whose it
+// is and of which role. A yes that names another one, or nothing, is not
+// Azure's or not to this change. The role may be there then, and no other role
+// is sent after it. If it is the second role that got no clear answer, the
+// first one is there, and that is said.
+func TestGrantReadingNeedsAYesAboutTheRole(t *testing.T) {
+	const owner = "8e3af657-a8ff-443c-a75c-2fe8c4bcb635"
+	const inPart = "You have the role Key Vault Secrets User now. Whether you have Key Vault Reader as well is not clear: "
+	type yes struct{ id, who, role string }
+	// answer has Azure say something else than it would, from the n-th time on
+	// that a role is sent.
+	answer := func(az *fakeazure.Azure, n int, say func(http.ResponseWriter, yes)) {
+		puts := 0
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method != http.MethodPut {
+				return false
+			}
+			if puts++; puts < n {
+				return false
+			}
+			var body struct {
+				Properties struct{ PrincipalID, RoleDefinitionID string }
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			say(w, yes{r.URL.Path, body.Properties.PrincipalID, body.Properties.RoleDefinitionID})
+			return true
+		}
+	}
+	for name, tt := range map[string]struct {
+		odd   func(*yes)
+		clear bool
+	}{
+		"the assignment": {func(*yes) {}, true},
+		"the same in other letters": {func(y *yes) {
+			*y = yes{strings.ToUpper(y.id), strings.ToUpper(y.who), strings.ToUpper(y.role)}
+		}, true},
+		"the role as every subscription has it": {func(y *yes) { y.role = y.role[strings.Index(y.role, "/providers/"):] }, true},
+		"neither whose nor of which role":       {func(y *yes) { y.who, y.role = "", "" }, true},
+		"another assignment":                    {func(y *yes) { y.id = y.id[:strings.LastIndex(y.id, "/")+1] + uuid.NewV4().String() }, false},
+		"a name that begins the same":           {func(y *yes) { y.id += "2" }, false},
+		"something of the assignment":           {func(y *yes) { y.id += "/x" }, false},
+		"an assignment on another vault": {func(y *yes) {
+			y.id = strings.Replace(y.id, "/vaults/myvault/", "/vaults/other/", 1)
+		}, false},
+		"an assignment on the resource group": {func(y *yes) {
+			y.id = strings.Replace(y.id, "/providers/Microsoft.KeyVault/vaults/myvault", "", 1)
+		}, false},
+		"the vault":     {func(y *yes) { y.id, _, _ = strings.Cut(y.id, "/providers/Microsoft.Authorization/") }, false},
+		"nothing":       {func(y *yes) { y.id = "" }, false},
+		"somebody else": {func(y *yes) { y.who = "99999999-0000-0000-0000-000000000009" }, false},
+		"another role":  {func(y *yes) { y.role = y.role[:strings.LastIndex(y.role, "/")+1] + owner }, false},
+	} {
+		for n, role := range []string{"Key Vault Secrets User", "Key Vault Reader"} {
+			v := vault("myvault")
+			v.RBAC = new(true)
+			v.ResourceGroup = "RG (shared) ä.1"
+			client, az, known := listed(t, v)
+			answer(az, n+1, func(w http.ResponseWriter, y yes) {
+				tt.odd(&y)
+				properties := map[string]string{"principalType": "User"}
+				if y.who != "" {
+					properties["principalId"] = y.who
+				}
+				if y.role != "" {
+					properties["roleDefinitionId"] = y.role
+				}
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": y.id, "properties": properties})
+			})
+			err := client.GrantReading(t.Context(), known, user)
+			if tt.clear {
+				if err != nil || len(changes(az)) != 2 {
+					t.Errorf("%s, to %s: got %v after %v", name, role, err, changes(az))
+				}
+				continue
+			}
+			says := "the answer was a yes that is not about " + role + " on myvault"
+			if name == "nothing" {
+				says = "the answer was a yes that does not say to what"
+			}
+			if n > 0 {
+				says = inPart + says
+			}
+			if p := Explain(err); p == nil || p.Reason != Unsure || p.Intercepted || p.Message != says {
+				t.Errorf("%s, to %s: got %+v", name, role, p)
+			}
+			// The role that got no clear answer is the last one that was sent.
+			if c := changes(az); len(c) != n+1 || len(v.Roles) != n {
+				t.Errorf("%s, to %s: sent %v, and the user has the roles %v", name, role, c, v.Roles)
+			}
+		}
+	}
+	// So it is with every answer to the second role that is not clear, also if
+	// it was not Azure that gave it.
+	for name, tt := range map[string]struct {
+		status  int
+		kind    string
+		network bool
+	}{
+		"a fault":              {http.StatusBadGateway, "application/json", false},
+		"a no in plain text":   {http.StatusForbidden, "text/plain", true},
+		"a web page for a yes": {http.StatusOK, "text/html", true},
+	} {
+		v := vault("myvault")
+		v.RBAC = new(true)
+		client, az, known := listed(t, v)
+		client.options.Retry.RetryDelay = time.Millisecond
+		answer(az, 2, func(w http.ResponseWriter, _ yes) {
+			w.Header().Set("Content-Type", tt.kind)
+			w.WriteHeader(tt.status)
+			_, _ = w.Write([]byte("<html>hunter2 is not allowed</html>"))
+		})
+		err := client.GrantReading(t.Context(), known, user)
+		if p := Explain(err); p == nil || p.Reason != Unsure || p.Intercepted != tt.network || !strings.HasPrefix(p.Message, inPart) || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%s: got %+v", name, p)
+		}
+		if !slices.Equal(v.Roles, []string{fakeazure.SecretsUser}) {
+			t.Errorf("%s: the user has the roles %v", name, v.Roles)
+		}
+	}
+}
+
 func TestGrantReadingToAnApp(t *testing.T) {
 	v := vault("myvault")
 	v.RBAC = new(true)
@@ -197,6 +319,95 @@ func TestAllowAddressKeepsWhatIsThere(t *testing.T) {
 				t.Errorf("got %v", got)
 			}
 		})
+	}
+}
+
+// Azure's yes to a new firewall is the vault as it is now. A yes that names
+// something else, or nothing, is not Azure's or not to this change. Nor is one
+// whose firewall lacks the new rule or one that was there before: the firewall
+// goes as a whole, so that rule may be gone, and with it the people who need
+// it. Nobody knows then what the firewall has, so nothing is sent again, and
+// the error says where to look at it.
+func TestAllowAddressNeedsAYesAboutTheFirewall(t *testing.T) {
+	const own = "/subscriptions/00000000-0000-0000-0000-00000000000a/resourceGroups/RG-Shared/providers/Microsoft.KeyVault/vaults/myvault"
+	const look = ". Look at the firewall of myvault in the Azure portal"
+	const other = "the answer was a yes about something else than myvault" + look
+	const lacks = "Azure said yes, but the firewall that came back with it lacks a rule that was sent" + look
+	office := map[string]any{"value": "198.51.100.0/24", "comment": "the office"}
+	sent := []any{office, rule("192.0.2.1/32"), rule("203.0.113.7/32")}
+	without := func(key string) map[string]any {
+		n := network(sent...)
+		delete(n, key)
+		return n
+	}
+	subnets := func(ids ...string) map[string]any {
+		n := network(sent...)
+		rules := []any{}
+		for _, id := range ids {
+			rules = append(rules, map[string]any{"id": id})
+		}
+		n["virtualNetworkRules"] = rules
+		return n
+	}
+	for name, tt := range map[string]struct {
+		id       string
+		firewall map[string]any
+		says     string // nothing if the yes is clear
+	}{
+		"the vault and its firewall":            {own, network(sent...), ""},
+		"the same in other letters":             {strings.ToUpper(own), subnets("/SUBSCRIPTIONS/X/SUBNETS/Y"), ""},
+		"addresses without their length":        {own, network(office, rule("192.0.2.1"), rule("203.0.113.7")), ""},
+		"more rules than were sent":             {own, network(append(sent, rule("192.0.2.2/32"))...), ""},
+		"the vault without its firewall":        {own, nil, ""},
+		"another vault":                         {strings.Replace(own, "myvault", "other", 1), network(sent...), other},
+		"a vault whose name begins the same":    {own + "2", network(sent...), other},
+		"a vault of that name elsewhere":        {strings.Replace(own, "RG-Shared", "rg-other", 1), network(sent...), other},
+		"something of the vault":                {own + "/accessPolicies/", network(sent...), other},
+		"nothing":                               {"", network(sent...), "the answer was a yes that does not say to what" + look},
+		"a firewall without the new rule":       {own, network(sent[:2]...), lacks},
+		"a firewall with a wider rule for it":   {own, network(office, rule("192.0.2.1/32"), rule("203.0.113.0/24")), lacks},
+		"a firewall without an old rule":        {own, network(office, rule("203.0.113.7/32")), lacks},
+		"a firewall without the first old rule": {own, network(sent[1:]...), lacks},
+		"a firewall with no rules":              {own, network(), lacks},
+		"a firewall without a list of rules":    {own, without("ipRules"), lacks},
+		"a firewall without its subnet":         {own, subnets(), lacks},
+		"a firewall with another subnet":        {own, subnets("/subscriptions/x/subnets/z"), lacks},
+		"a firewall without a list of subnets":  {own, without("virtualNetworkRules"), lacks},
+		"a firewall with nothing in it":         {own, map[string]any{}, lacks},
+	} {
+		v := vault("myvault")
+		v.Network = network(office, rule("192.0.2.1/32"))
+		client, az, known := listed(t, v)
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method != http.MethodPatch {
+				return false
+			}
+			properties := map[string]any{}
+			if tt.firewall != nil {
+				properties["networkAcls"] = tt.firewall
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": tt.id, "name": "myvault", "properties": properties})
+			return true
+		}
+		err := client.AllowAddress(t.Context(), known, fakeazure.Address)
+		switch p := Explain(err); {
+		case tt.says == "" && err != nil:
+			t.Errorf("%s: got %v", name, err)
+		case tt.says != "" && (p == nil || p.Reason != Unsure || p.Intercepted || p.Message != tt.says):
+			t.Errorf("%s: got %+v", name, p)
+		}
+		if c := changes(az); len(c) != 1 {
+			t.Errorf("%s: sent %v", name, c)
+		}
+	}
+	// A firewall whose subnets nobody can read stays as it is: there would be
+	// nothing to hold Azure's yes against.
+	v := vault("myvault")
+	v.Network = network()
+	v.Network["virtualNetworkRules"] = "all of them"
+	client, az, known := listed(t, v)
+	if err := client.AllowAddress(t.Context(), known, fakeazure.Address); err == nil || !strings.Contains(err.Error(), "could not read the firewall of myvault") || len(changes(az)) != 0 {
+		t.Errorf("got %v, and sent %v", err, changes(az))
 	}
 }
 

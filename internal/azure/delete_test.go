@@ -892,6 +892,52 @@ func TestPurgeTakesNoFailedLookForGone(t *testing.T) {
 	}
 }
 
+// A look says that the thing is gone if it is a list as Azure sends it, and the
+// thing is not in it. An answer without a list, or with an entry that says
+// nothing, does not tell what is deleted, so it says nothing about the thing
+// either, even if it is gone. What belonged to a certificate is in Azure's list
+// and is left out here, and that is no such entry.
+func TestPurgeTakesNoListThatNobodyCanReadForGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, body := range []string{``, `{}`, `null`, `[]`, `{"value":null}`, `{"value":{}}`, `{"value":[null]}`, `{"value":[{}]}`, `{"value":[{"attributes":{"enabled":true}}]}`, `{"value":[{"id":"a"}]}`, `{"nextLink":null}`} {
+			for kind, name := range map[Kind]string{Secret: "old-secret", Key: "old-key", Certificate: "old-cert"} {
+				az := fakeazure.New(old(bin()))
+				sent := false
+				az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+					switch {
+					case r.Header.Get("Authorization") == "":
+					case r.Method == http.MethodDelete:
+						sent = true // and it is purged
+					case sent && r.Method == http.MethodGet && r.URL.Path == "/deleted"+string(kind)+"s":
+						_, _ = w.Write([]byte(body))
+						return true
+					}
+					return false
+				}
+				client, _ := connect(az)
+				from := time.Now()
+				p := Explain(purge(t, client, kind, name))
+				if p == nil || p.Reason != Unsure || !strings.Contains(p.Message, "did not say whether "+name+" is gone") {
+					t.Errorf("%s, %s: got %+v", kind, body, p)
+				}
+				// It has looked again and again, but not forever.
+				if took := time.Since(from); took < 50*time.Second || took > 5*time.Minute {
+					t.Errorf("%s, %s: it took %v", kind, body, took)
+				}
+				if c := changes(az); !slices.Equal(c, []string{"DELETE myvault /deleted" + string(kind) + "s/" + name}) {
+					t.Errorf("%s, %s: sent %v", kind, body, c)
+				}
+			}
+		}
+		v := old(bin())
+		client, _ := connect(fakeazure.New(v))
+		from := time.Now()
+		if err := purge(t, client, Key, "old-key"); err != nil || time.Since(from) > time.Second || len(v.DeletedKeys) != 1 {
+			t.Errorf("got %v after %v, and Azure keeps %d keys", err, time.Since(from), len(v.DeletedKeys))
+		}
+	})
+}
+
 // Azure's list can still have something for a moment after it is purged. That
 // does not stay so, and then nobody has to be told that it is unclear.
 func TestPurgeWaitsUntilTheListHasCaughtUp(t *testing.T) {

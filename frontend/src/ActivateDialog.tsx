@@ -19,6 +19,8 @@ type Props = {
   found: Loaded<Eligibility>;
   /** secrets tells whether the user is kept from the secrets: they most often want the values then, which not every role reads. */
   secrets: boolean;
+  /** values tells whether the dialog is for the values of secrets alone, which the vault refuses where it lists them. */
+  values: boolean;
   /** unasked says why Go has not looked for roles, where it has not. Only Go knows that there is none. */
   unasked?: string;
   /**
@@ -27,11 +29,11 @@ type Props = {
    */
   hold: (on: boolean) => void;
   /**
-   * active gets what Go says once a role is active, and what of the vault that role opens: that can take some
-   * minutes then. It gets nothing if the role only may be active. Either way the vault is read again, and the
-   * dialog goes.
+   * active gets what Go says once a role is active, what of the vault that role opens, and whether it reads the
+   * values of secrets: that can take some minutes then. It gets nothing if the role only may be active. Either
+   * way the vault is read again, and the dialog goes.
    */
-  active: (says?: string, opens?: Kind[]) => void;
+  active: (says?: string, opens?: Kind[], values?: boolean) => void;
   close: () => void;
 };
 
@@ -55,17 +57,30 @@ const unknown = (p: Problem) => p.reason === Reason.UnknownRole;
 /** slow is what it means that Azure's management is busy, which answers a request and a look for the roles. The vault is not. */
 const slow = { title: "Azure asks you to slow down", text: "Azure is getting too many requests. Wait a few seconds, then try again." };
 
-/** says is what a problem means for a request. Azure's management answers it, not the vault, so nothing is said that only a vault could say. */
-const says = (p: Problem) =>
+/**
+ * says is what a problem means for a request. Azure's management answers it, not the vault, so nothing is said that
+ * only a vault could say. Where the request is for the values, the vault is open, and only a value that is asked for
+ * again shows whether the role is active.
+ */
+const says = (p: Problem, values: boolean) =>
   ({
     [Reason.Unsure]: {
       title: "It is not clear whether that worked",
-      text: `${p.intercepted ? "Something on your network answered instead of Azure. " : ""}The role may be active. Cancel to see whether the vault opens, which can take Azure some minutes.`,
+      text: `${p.intercepted ? "Something on your network answered instead of Azure. " : ""}The role may be active. ${values ? "Cancel, then try the value again in a few minutes." : "Cancel to see whether the vault opens, which can take Azure some minutes."}`,
     },
     [Reason.NotAllowed]: { title: "Azure does not let you activate this role", text: "Ask whoever gave it to you." },
     [Reason.NotFound]: { title: "It is not there any more", text: "Somebody may have taken the role away, or removed what it is for. Cancel, then try the vault again." },
     [Reason.Throttled]: slow,
   })[p.reason as string];
+
+/**
+ * pending is what a request that Azure has, for a role that is not active yet, means where it is for the values.
+ * Go's words for it say to try the vault again. The vault is open there, and the value is what to try.
+ */
+const pending: Partial<Record<Outcome, string>> = {
+  [Outcome.Waiting]: "Azure has the request, but somebody has to approve it before the role is active. Ask whoever approves this role, then try the value again.",
+  [Outcome.Started]: "Azure has the request, but has not said yet that the role is active. Try the value again in a few minutes.",
+};
 
 /**
  * ActivateDialog asks for a role that the user's company gives them for a time.
@@ -75,7 +90,7 @@ const says = (p: Problem) =>
  * what Azure has made of the request. Nor does the vault take it away then, if
  * something else reads it again meanwhile.
  */
-export function ActivateDialog({ vault, found, secrets, unasked, hold, active, close }: Props) {
+export function ActivateDialog({ vault, found, secrets, values, unasked, hold, active, close }: Props) {
   const { session } = useContext(AppContext);
   const roles = found.value?.roles ?? [];
   // Until the user chooses, it is the first one, which reaches the least. Where they are kept from the secrets, it
@@ -147,7 +162,7 @@ export function ActivateDialog({ vault, found, secrets, unasked, hold, active, c
         setBusy(false);
         if (!got) return hold(false); // the user has said no
         if (got.outcome !== Outcome.Active && got.refusal !== Refusal.AlreadyActive) return setAnswer({ got, role, minutes, why });
-        active(got.message, opens(role));
+        active(got.message, opens(role), role.values);
       },
       (e) => {
         setBusy(false);
@@ -237,7 +252,7 @@ export function ActivateDialog({ vault, found, secrets, unasked, hold, active, c
         {/* The dialog can be longer than the window, and its buttons stay in view over what comes here. */}
         {trouble && (
           <div ref={reveal}>
-            <Trouble problem={trouble} says={says(trouble)} />
+            <Trouble problem={trouble} says={says(trouble, values)} />
           </div>
         )}
         {found.problem && (
@@ -262,7 +277,7 @@ export function ActivateDialog({ vault, found, secrets, unasked, hold, active, c
           ) : found.value && !role ? (
             // Go has found none, or Azure does not list the vault. Where Go has not looked, the dialog says why.
             <p key={unasked ?? "none"} ref={reveal}>
-              {unasked ?? `There is no role to activate for ${vault} any more.`}
+              {unasked ?? `There is no role to activate for ${values ? `the values in ${vault}` : vault} any more.`}
             </p>
           ) : again && role ? (
             <p key="looked" ref={reveal}>
@@ -275,7 +290,7 @@ export function ActivateDialog({ vault, found, secrets, unasked, hold, active, c
               </p>
             )
           )}
-          {said && !tooLong && !noReason && <p ref={reveal}>{said.message}</p>}
+          {said && !tooLong && !noReason && <p ref={reveal}>{(values && pending[said.outcome]) || said.message}</p>}
         </div>
         <div className="buttons">
           {!sent && (
