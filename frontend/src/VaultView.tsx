@@ -2,6 +2,7 @@ import type { CancellablePromise } from "@wailsio/runtime";
 import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { Target } from "./address";
 import { Kind, problem as explain, Reason, service, until, type Item, type Saved, type Vault } from "./api";
+import { ChangeDialog, complete, told, type Changing, type Report } from "./ChangeDialog";
 import { AppContext } from "./context";
 import { ColumnsDialog } from "./ColumnsDialog";
 import { CompareDialog } from "./CompareDialog";
@@ -68,6 +69,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const [choosing, choose] = useState(false); // the columns
   const [importing, setImporting] = useState(false);
   const [copying, copy] = useState<Copying | null>(null);
+  const [changing, setChanging] = useState<Changing | null>(null); // several secrets, which Go deletes or switches
   const [comparing, compare] = useState(false);
   const [picked, pick] = useState(""); // the selected item, or of several the one that was selected last
   const [more, setMore] = useState(none); // all the selected ones, if they are several
@@ -235,13 +237,36 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
         setRemoval(null);
         if (!yes) return;
         setNews({ text: `${secret} was deleted. For a while it can be brought back.`, bin: true });
-        removed(secret);
+        removed([secret]);
         seek((old) => (old?.name.toLowerCase() === secret.toLowerCase() ? null : old)); // it is not missing
       },
       (e) => {
         const problem = explain(e);
         setRemoval({ name: secret, problem });
         if (problem.reason === Reason.Unsure) refresh();
+      },
+    );
+  };
+  // Go asks the user once for all of them, and says at the end what has come of each. What it refuses before it
+  // asks, such as more of them than its question can name, leaves the selection as it is.
+  const change = (how: Changing["how"], names: string[]) => {
+    if (changing) return;
+    setChanging({ how, names });
+    setNews(null);
+    const call: Promise<Report | null> = how === "delete" ? service.DeleteSecrets(name, names) : service.EnableSecrets(name, names, how === "on");
+    call.then(
+      (done) => {
+        if (!done) return setChanging(null); // the user has said no, or stop before Go could ask
+        // Azure can still list a deleted secret for a moment, as after one deletion.
+        if (how === "delete") removed(done.done ?? []);
+        else refresh();
+        if (!complete(done)) return setChanging({ how, names, done });
+        setChanging(null);
+        setNews({ text: told(how, done.done!) + (how === "delete" ? ` For a while ${done.done!.length === 1 ? "it" : "they"} can be brought back.` : ""), bin: how === "delete" });
+      },
+      (e) => {
+        setChanging(null);
+        app.fail(e);
       },
     );
   };
@@ -489,6 +514,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
             saving={exporting}
             copy={(names) => copy({ names, picked: true })}
             save={toFile}
+            change={change}
             clear={() => {
               select("");
               table.current?.focus(); // the button that had the keyboard is gone
@@ -504,6 +530,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
       {/* While Go creates secrets, only these two can stop it and say what it has done. They are not in what is hidden with the tab, so they stay whatever becomes of that. The workspace keeps a vault that opens late from taking over meanwhile. */}
       {importing && <ImportDialog vault={name} changed={refresh} close={() => setImporting(false)} />}
       {copying && <CopyDialog vault={name} {...copying} vaults={vaults} changed={copied} close={() => copy(null)} />}
+      {/* Nor is this one, while Go deletes several secrets or switches them, and while it says what has come of them. */}
+      {changing && <ChangeDialog vault={name} {...changing} close={() => setChanging(null)} />}
       {/* Nor is this one, which can have a copy on its way too, and values that somebody has agreed to have read. */}
       {comparing && <CompareDialog vault={name} vaults={vaults} changed={copied} close={() => compare(false)} />}
     </>

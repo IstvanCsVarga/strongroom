@@ -10,8 +10,8 @@ type Help = { title: string; text: string; action?: Action };
 /** roleFor is what it takes to see things of a kind. */
 export const roleFor = (kind: Kind) => (kind === Kind.Key || kind === Kind.Certificate ? "Key Vault Reader" : "Key Vault Secrets User, or Key Vault Reader if you only need the names");
 
-/** Change is what was to happen to a secret. */
-type Change = "save" | "import" | "copy" | "delete" | "recover" | "purge" | "restore";
+/** Change is what was to happen to a secret, or to one of several. */
+type Change = "save" | "import" | "copy" | "delete" | "delete several" | "switch several" | "recover" | "purge" | "restore";
 
 /** officer is the role that it takes to change, bring back and purge things of a kind. */
 const officer = (kind: Kind) => (kind === Kind.Key ? "Key Vault Crypto Officer" : kind === Kind.Certificate ? "Key Vault Certificates Officer" : "Key Vault Secrets Officer");
@@ -46,7 +46,7 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
       if (change)
         return {
           title: change === "purge" ? "You may not purge here" : `You may not change ${plural(kind)} here`,
-          text: `The vault uses access policies, and they do not allow you this. Ask someone who manages it for the ${{ save: "permission Set", import: "permission Set", delete: "permission Delete", recover: "permission Recover", purge: "permission Purge", restore: "permissions Get and Set" }[change]}${what === "secret" ? "" : ` for ${plural(kind)}`}.`,
+          text: `The vault uses access policies, and they do not allow you this. Ask someone who manages it for the ${{ save: "permission Set", import: "permission Set", delete: "permission Delete", "delete several": "permission Delete", "switch several": "permission Set", recover: "permission Recover", purge: "permission Purge", restore: "permissions Get and Set" }[change]}${what === "secret" ? "" : ` for ${plural(kind)}`}.`,
         };
       return {
         title: "You don't have access to this",
@@ -84,6 +84,8 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
                 import: "The secret may have been created. To make sure and to go on, import the file once more: what is there by then stays as it is.",
                 copy: `The secret may have been created in ${vault || "the other vault"}. To make sure and to go on, copy once more: what is there by then stays as it is.`,
                 delete: "The secret may be gone. If it is still in the list in a minute, try again.",
+                "delete several": "That secret may be gone. Strongroom does not try again by itself. If it is still in the list in a minute, delete it again.",
+                "switch several": "That secret may be switched by now. Strongroom does not try again by itself: the list shows whether it is.",
                 recover: `The ${what} may be back. Close this to see what the vault has now, or try again.`,
                 purge: `The ${what} may be purged. If it is still in the list in a minute, try again.`,
                 restore: "A copy of this version may be the current one by now. Look at the versions before you try again.",

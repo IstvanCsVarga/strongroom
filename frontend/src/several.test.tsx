@@ -1,12 +1,14 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { expect, test } from "vitest";
-import { Kind } from "./api";
-import { contents, go, item } from "./test/go";
+import { Kind, Reason } from "./api";
+import type { Report } from "./ChangeDialog";
+import { cancelled, contents, go, item, trouble } from "./test/go";
 import { open } from "./test/setup";
 
 const grid = () => screen.getByRole("grid", { name: "Contents of payments-prod" });
 const row = (name: string) => screen.findByRole("row", { name: new RegExp(`^${name}\\b`) });
+const rows = () => screen.queryAllByRole("row").slice(1).map((r) => within(r).getAllByRole("gridcell")[0].textContent!.trim());
 const selected = () => screen.queryAllByRole("row", { selected: true }).map((r) => within(r).getAllByRole("gridcell")[0].textContent!.trim().replace(" Disabled", ""));
 const bar = () => screen.queryByRole("toolbar", { name: "Selected items" });
 const button = (name: string) => within(bar()!).getByRole("button", { name });
@@ -14,6 +16,19 @@ const off = (name: string) => [button(name).getAttribute("aria-disabled"), butto
 const box = () => within(screen.getByRole("dialog"));
 const news = () => screen.getAllByRole("status").map((s) => s.textContent).join(" ");
 const nobody = "This is for secrets that do not belong to a certificate. None is selected.";
+const all = ["Copy to a vault…", "Save to a file…", "Switch on", "Switch off", "Delete…"];
+/** said is what the dialog says where screen readers listen, line by line. */
+const said = () => [...box().getByRole("status").querySelectorAll("p")].map((p) => p.textContent);
+const unsure = trouble(Reason.Unsure).cause as Report["problem"];
+/** told is what Go says at the end, with these lists and nothing in the others. */
+const told = (more: Partial<Report>): Report => ({ done: null, already: null, managed: null, unkept: null, meanwhile: null, tied: null, missing: null, rest: null, failed: "", problem: null, ...more });
+/** later has Go answer a call when the test says so, with what it would have answered or with something else. */
+function later(call: typeof go.DeleteSecrets | typeof go.EnableSecrets) {
+  let answer!: (report?: Report | null) => void;
+  const real = call.getMockImplementation() as (...asked: unknown[]) => Promise<Report | null>;
+  (call as typeof go.DeleteSecrets).mockImplementationOnce((...asked) => new Promise((resolve) => (answer = (report) => resolve(report === undefined ? real(...asked) : report))) as never);
+  return (report?: Report | null) => act(async () => answer(report));
+}
 
 /** some opens payments-prod and selects these rows of it. */
 async function some(...names: string[]) {
@@ -38,7 +53,7 @@ test("several selected rows have a bar below the list, with their number and wha
   await user.keyboard("{/Control}");
   expect(within(bar()!).getByText("2 selected")).toBeTruthy();
   expect(bar()!.textContent).toMatch(/^2 selectedCopy/); // all of them are secrets that it is for
-  expect(within(bar()!).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Clear selection", "Copy to a vault…", "Save to a file…"]);
+  expect(within(bar()!).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Clear selection", ...all]);
   // The list stays where it is: the bar comes after it, and is hidden with the tab as the list is.
   expect(grid().compareDocumentPosition(bar()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(screen.getByRole("tabpanel", { name: "payments-prod" }).contains(bar())).toBe(true);
@@ -70,18 +85,18 @@ test("the bar says how many of the selected rows its buttons are for, and they a
   act(() => grid().focus());
   await user.keyboard("{Control>}a{/Control}");
   expect(bar()!.textContent).toMatch(/^6 selected The buttons are for 3 secrets\.Copy/);
-  for (const name of ["Copy to a vault…", "Save to a file…"]) expect(off(name), name).toEqual(["false", ""]);
+  for (const name of all) expect(off(name), name).toEqual(["false", ""]);
   await pick(user, "signing", "db-password", "pay");
   expect(bar()!.textContent).toMatch(/^3 selected The buttons are for 1 secret\.Copy/);
   expect(within(bar()!).getByText("The buttons are for 1 secret.").title).toBe("Keys, certificates and the secrets of certificates stay as they are.");
   await pick(user, "signing", "left-behind", "pay");
   expect(bar()!.textContent).toMatch(/^3 selected The buttons are for none of them\.Copy/);
-  for (const name of ["Copy to a vault…", "Save to a file…"]) {
+  for (const name of all) {
     expect(off(name), name).toEqual(["true", nobody]);
     await user.click(button(name));
   }
   expect(screen.queryByRole("dialog")).toBeNull();
-  expect(go.ExportSecrets).not.toHaveBeenCalled();
+  for (const call of [go.ExportSecrets, go.EnableSecrets, go.DeleteSecrets]) expect(call).not.toHaveBeenCalled();
   expect(selected()).toEqual(["left-behind", "pay", "signing"]);
 });
 
@@ -137,4 +152,314 @@ test("what is selected can be saved from a list that is not complete", async () 
   expect(go.ExportSecrets).not.toHaveBeenCalled();
   await user.click(button("Save to a file…"));
   expect(go.ExportSecrets).toHaveBeenCalledExactlyOnceWith("payments-prod", ["a", "b"]);
+});
+
+test("several secrets are deleted after one question of Go, and the window says how to get them back", async () => {
+  const user = await some("db-password", "api-token", "signing");
+  const reads = go.Items.mock.calls.length;
+  const answer = later(go.DeleteSecrets);
+  await user.click(button("Delete…"));
+  await user.click(button("Delete…")); // once is enough
+  // Go asks, with the names in the order of the list. The page asks nothing itself.
+  expect(go.DeleteSecrets).toHaveBeenCalledExactlyOnceWith("payments-prod", ["api-token", "db-password"]);
+  expect(screen.getByRole("dialog", { name: "Delete 2 secrets from payments-prod" })).toBeTruthy();
+  expect(said()).toEqual(["Deleting…"]);
+  expect(box().queryByText(/so far/)).toBeNull(); // nothing is on its way before the yes
+  go.Items.mockImplementation(() => new Promise(() => {})); // it does not take the whole list to see that
+  await answer();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(rows()).toEqual(["old-token Disabled", "pay", "signing"]);
+  expect(go.Items.mock.calls.length).toBeGreaterThan(reads);
+  const notice = screen.getByText("2 secrets were deleted. For a while they can be brought back.").closest("p")!;
+  expect(notice.closest("[role=status]")).toBeTruthy();
+  // The selection keeps what is still there, and one row is selected as one is.
+  expect(selected()).toEqual(["signing"]);
+  expect(bar()).toBeNull();
+  expect(cancelled).not.toContain("DeleteSecrets");
+  await user.click(within(notice).getByRole("button", { name: "Deleted items" }));
+  expect(screen.getByRole("dialog", { name: "Deleted items in payments-prod" })).toBeTruthy();
+});
+
+test("one secret among the selected rows is deleted by its name", async () => {
+  const user = await some("pay", "db-password", "signing");
+  await user.click(button("Delete…"));
+  expect(go.DeleteSecrets).toHaveBeenCalledExactlyOnceWith("payments-prod", ["db-password"]);
+  expect(await screen.findByText("db-password was deleted. For a while it can be brought back.")).toBeTruthy();
+  expect(within(bar()!).getByText("2 selected")).toBeTruthy();
+  expect(selected()).toEqual(["pay", "signing"]);
+});
+
+test("several secrets are switched off and on again, and the list shows it", async () => {
+  const user = await some("api-token", "db-password", "old-token", "pay");
+  // Some are on and one is off, so both can be done.
+  expect([off("Switch on"), off("Switch off")]).toEqual([["false", ""], ["false", ""]]);
+  const answer = later(go.EnableSecrets);
+  await user.click(button("Switch off"));
+  expect(go.EnableSecrets).toHaveBeenCalledExactlyOnceWith("payments-prod", ["api-token", "db-password", "old-token"], false);
+  expect(screen.getByRole("dialog", { name: "Switch off 3 secrets in payments-prod" })).toBeTruthy();
+  expect(said()).toEqual(["Switching off…"]);
+  await answer();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByText("3 secrets were switched off.").closest("[role=status]")).toBeTruthy();
+  expect(within(screen.getByText("3 secrets were switched off.").closest("p")!).queryByRole("button")).toBeNull(); // nothing was deleted
+  await waitFor(() => expect(rows()).toEqual(["api-token Disabled", "db-password Disabled", "old-token Disabled", "pay", "signing"]));
+  expect(selected()).toEqual(["api-token", "db-password", "old-token", "pay"]);
+  expect([off("Switch on"), off("Switch off")]).toEqual([["false", ""], ["true", "They are all switched off already."]]);
+  await user.click(button("Switch off"));
+  expect(go.EnableSecrets).toHaveBeenCalledTimes(1);
+  await user.click(button("Switch on"));
+  expect(go.EnableSecrets).toHaveBeenLastCalledWith("payments-prod", ["api-token", "db-password", "old-token"], true);
+  expect(await screen.findByText("3 secrets were switched on.")).toBeTruthy();
+  await waitFor(() => expect(rows()).toEqual(["api-token", "db-password", "old-token", "pay", "signing"]));
+  expect([off("Switch on"), off("Switch off")]).toEqual([["true", "They are all switched on already."], ["false", ""]]);
+  await user.click(button("Switch on"));
+  expect(go.EnableSecrets).toHaveBeenCalledTimes(2);
+  // One secret among the rows is spoken of as one.
+  await pick(user, "signing", "old-token");
+  expect(off("Switch on")).toEqual(["true", "It is switched on already."]);
+  const one = later(go.EnableSecrets);
+  await user.click(button("Switch off"));
+  expect(screen.getByRole("dialog", { name: "Switch off 1 secret in payments-prod" })).toBeTruthy();
+  await one();
+  expect(await screen.findByText("old-token was switched off.")).toBeTruthy();
+  await waitFor(() => expect(off("Switch off")).toEqual(["true", "It is switched off already."]));
+});
+
+test("a no to the question changes nothing, and nothing is said", async () => {
+  const user = await some("api-token", "old-token");
+  const reads = go.Items.mock.calls.length;
+  for (const [name, call] of [["Delete…", go.DeleteSecrets], ["Switch off", go.EnableSecrets], ["Switch on", go.EnableSecrets]] as const) {
+    (call as typeof go.DeleteSecrets).mockResolvedValueOnce(null);
+    await user.click(button(name));
+    await waitFor(() => expect(call).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByRole("dialog"), name).toBeNull());
+    call.mockClear();
+  }
+  expect(rows()).toHaveLength(5);
+  expect(selected()).toEqual(["api-token", "old-token"]);
+  expect(news()).not.toMatch(/were|was/);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(go.Items.mock.calls.length).toBe(reads);
+});
+
+// Whoever closes the dialog would never hear what was done, and a change that is on its way would be cut off.
+test("a change that runs stays in sight, shows how far it is, and ends when people stop it", async () => {
+  const user = await some("api-token", "db-password", "old-token");
+  const answer = later(go.DeleteSecrets);
+  go.Creating.mockResolvedValue({ done: 12, of: 30 });
+  await user.click(button("Delete…"));
+  expect(await box().findByText("12 of 30 so far.")).toBeTruthy();
+  expect(box().getByText("12 of 30 so far.").closest("[role=status]")).toBeNull(); // a screen reader would say every number
+  expect(said()).toEqual(["Deleting…"]);
+  // The keyboard is not on Stop, where a key that is held down for too long would end it.
+  const done = box().getByRole("button", { name: "Done" });
+  expect(document.activeElement).toBe(done);
+  expect(done.getAttribute("aria-disabled")).toBe("true");
+  await user.click(done);
+  const dialog = screen.getByRole<HTMLDialogElement>("dialog");
+  expect(fireEvent(dialog, new Event("cancel", { cancelable: true }))).toBe(false); // Escape
+  dialog.close(); // what some browsers do at the second Escape
+  fireEvent(dialog, new Event("close"));
+  expect(screen.getByRole<HTMLDialogElement>("dialog").open).toBe(true);
+
+  await user.click(box().getByRole("button", { name: "Stop" }));
+  await user.click(box().getByRole("button", { name: "Stop" })); // once is enough
+  expect(go.StopCreating).toHaveBeenCalledTimes(1);
+  expect(said()).toEqual(["Stopping after the secret that is on its way…"]);
+  expect(cancelled).not.toContain("DeleteSecrets");
+  go.Items.mockImplementation(() => new Promise(() => {}));
+  await answer(told({ done: ["api-token"], rest: ["db-password", "old-token"] }));
+  expect(said()).toEqual(["1 secret was deleted: api-token.", "You stopped it.", "2 were not tried: db-password, old-token."]);
+  expect(box().queryByText(/so far/)).toBeNull();
+  expect(box().queryByRole("button", { name: "Stop" })).toBeNull();
+  expect(box().queryByRole("alert")).toBeNull();
+  // What was deleted has left the list, and the selection with it.
+  expect(rows()).toEqual(["db-password", "old-token Disabled", "pay", "signing"]);
+  expect(selected()).toEqual(["db-password", "old-token"]);
+  // Now there is nothing to lose, and the keyboard is where it ends.
+  expect(document.activeElement).toBe(done);
+  await user.click(done);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(go.DeleteSecrets).toHaveBeenCalledTimes(1);
+});
+
+// Go answers with nothing if people stop it before it could ask them. Nothing was sent then.
+test("a change that people stop before the question ends as after a no", async () => {
+  const user = await some("api-token", "db-password");
+  const answer = later(go.EnableSecrets);
+  await user.click(button("Switch off"));
+  await user.click(box().getByRole("button", { name: "Stop" }));
+  expect(said()).toEqual(["Stopping…"]);
+  await answer(null);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(news()).not.toMatch(/were|was/);
+  expect(selected()).toEqual(["api-token", "db-password"]);
+});
+
+// After the last deletion Go waits until Azure has finished them all, and a stop does not end that.
+test("the wait for Azure after the last deletion is not called a deletion", async () => {
+  const user = await some("api-token", "db-password");
+  const answer = later(go.DeleteSecrets);
+  go.Creating.mockResolvedValue({ done: 2, of: 2 });
+  await user.click(button("Delete…"));
+  await waitFor(() => expect(said()).toEqual(["Waiting for Azure to finish…"]));
+  expect(box().getByText("2 of 2 so far.")).toBeTruthy();
+  await user.click(box().getByRole("button", { name: "Stop" }));
+  expect(said()).toEqual(["Waiting for Azure to finish…"]);
+  await answer();
+  expect(await screen.findByText(/^2 secrets were deleted\./)).toBeTruthy();
+});
+
+test("people hear what was deleted, what was left as it is and why, and what was not tried", async () => {
+  const user = await some("api-token", "db-password", "old-token");
+  go.DeleteSecrets.mockResolvedValueOnce(told({ done: ["a", "b"], managed: ["c"], unkept: ["d", "e"], meanwhile: ["f"], missing: ["g", "h"], failed: "i", rest: ["j", "k"], problem: unsure }));
+  await user.click(button("Delete…"));
+  await waitFor(() => expect(said()).toHaveLength(7));
+  expect(said()).toEqual([
+    "2 secrets were deleted: a, b.",
+    "1 belongs to a certificate and stays as it is: c.",
+    "2 could not be brought back and stay as they are: d, e.",
+    "1 has changed since the question and stays as it is: f.",
+    "2 are not in payments-prod any more: g, h.",
+    "It stopped at i.",
+    "2 were not tried: j, k.",
+  ]);
+  // Without a clear answer that one may be gone. Nothing was sent twice, and nothing here sends it again.
+  expect(box().getByRole("alert").textContent).toBe("It is not clear whether that workedThat secret may be gone. Strongroom does not try again by itself. If it is still in the list in a minute, delete it again.Detailsazure says unsure");
+  expect(box().getAllByRole("button").map((b) => b.textContent)).toEqual(["Done"]);
+  await user.click(box().getByRole("button", { name: "Done" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(go.DeleteSecrets).toHaveBeenCalledTimes(1);
+  expect(news()).not.toMatch(/were deleted/);
+
+  go.DeleteSecrets.mockResolvedValueOnce(told({ done: ["a"], managed: ["b", "c"], unkept: ["d"], meanwhile: ["e", "f"], missing: ["g"], rest: ["h"] }));
+  await user.click(button("Delete…"));
+  await waitFor(() => expect(said()).toHaveLength(7));
+  expect(said()).toEqual([
+    "1 secret was deleted: a.",
+    "2 belong to certificates and stay as they are: b, c.",
+    "1 could not be brought back and stays as it is: d.",
+    "2 have changed since the question and stay as they are: e, f.",
+    "1 is not in payments-prod any more: g.",
+    "You stopped it.",
+    "1 was not tried: h.",
+  ]);
+  expect(box().queryByRole("alert")).toBeNull();
+});
+
+test("people hear what was switched, and what was switched so already or cannot be", async () => {
+  const user = await some("api-token", "db-password", "old-token");
+  go.EnableSecrets.mockResolvedValueOnce(told({ done: ["a", "b", "c"], already: ["d", "e"], managed: ["f"], meanwhile: ["g"], tied: ["h", "i"], missing: ["j"] }));
+  await user.click(button("Switch on"));
+  await waitFor(() => expect(said()).toHaveLength(6));
+  expect(said()).toEqual([
+    "3 secrets were switched on: a, b, c.",
+    "2 were on already and stay as they are: d, e.",
+    "1 belongs to a certificate and stays as it is: f.",
+    "1 has changed since the question and stays as it is: g.",
+    "2 have two versions from the same second, so it is not clear which is the current one, and stay as they are: h, i.",
+    "1 is not in payments-prod any more: j.",
+  ]);
+  expect(box().queryByRole("alert")).toBeNull();
+  await user.click(box().getByRole("button", { name: "Done" }));
+
+  go.EnableSecrets.mockResolvedValueOnce(told({ already: ["a"], tied: ["b"], failed: "c", rest: ["d", "e"], problem: unsure }));
+  await user.click(button("Switch off"));
+  await waitFor(() => expect(said()).toHaveLength(4));
+  // Nobody hears that nothing was switched if that is not certain.
+  expect(said()).toEqual([
+    "1 was off already and stays as it is: a.",
+    "1 has two versions from the same second, so it is not clear which is the current one, and stays as it is: b.",
+    "It stopped at c.",
+    "2 were not tried: d, e.",
+  ]);
+  expect(box().getByRole("alert").textContent).toBe("It is not clear whether that workedThat secret may be switched by now. Strongroom does not try again by itself: the list shows whether it is.Detailsazure says unsure");
+  await user.click(box().getByRole("button", { name: "Done" }));
+  expect(go.EnableSecrets).toHaveBeenCalledTimes(2);
+
+  // Without trouble it is certain. Nobody was asked about these, because none was left to switch.
+  go.EnableSecrets.mockResolvedValueOnce(told({ already: ["a", "b"], managed: ["c"] }));
+  await user.click(button("Switch off"));
+  await waitFor(() => expect(said()).toHaveLength(3));
+  expect(said()).toEqual(["No secrets were switched off.", "2 were off already and stay as they are: a, b.", "1 belongs to a certificate and stays as it is: c."]);
+});
+
+test("people hear why Azure has refused one of several, and that a session was left", async () => {
+  const user = await some("api-token", "db-password", "old-token");
+  const says = async (name: string, call: typeof go.DeleteSecrets | typeof go.EnableSecrets, reason: Reason, alert: RegExp) => {
+    (call as typeof go.DeleteSecrets).mockResolvedValueOnce(told({ done: ["a"], failed: "b", rest: ["c"], problem: trouble(reason).cause as Report["problem"] }));
+    await user.click(button(name));
+    await waitFor(() => expect(said()).toHaveLength(3));
+    expect(said().slice(1)).toEqual(["It stopped at b.", "1 was not tried: c."]);
+    expect(box().getByRole("alert").textContent, `${name} ${reason}`).toMatch(alert);
+    await user.click(box().getByRole("button", { name: "Done" }));
+  };
+  await says("Delete…", go.DeleteSecrets, Reason.NoRole, /^You may not change secrets here.*Key Vault Secrets Officer/);
+  await says("Delete…", go.DeleteSecrets, Reason.NoPolicy, /the permission Delete\./);
+  await says("Switch off", go.EnableSecrets, Reason.NoRole, /^You may not change secrets here.*Key Vault Secrets Officer/);
+  await says("Switch off", go.EnableSecrets, Reason.NoPolicy, /the permission Set\./);
+  await says("Switch on", go.EnableSecrets, Reason.Throttled, /^Azure asks you to slow down/);
+  // Whoever signs in to something else has no trouble with a secret.
+  go.DeleteSecrets.mockResolvedValueOnce(told({ done: ["a", "b"], rest: ["c", "d"], problem: trouble(Reason.Other, { message: "you have signed in to something else meanwhile" }).cause as Report["problem"] }));
+  await user.click(button("Delete…"));
+  await waitFor(() => expect(said()).toHaveLength(3));
+  expect(said()).toEqual(["2 secrets were deleted: a, b.", "It stopped early.", "2 were not tried: c, d."]);
+  expect(box().getByRole("alert").textContent).toMatch(/You have signed in to something else meanwhile/);
+});
+
+// Go refuses before it asks, and nothing was sent: more secrets than one question can name, another run, a name that it does not take.
+test("what Go refuses closes the dialog, is said in its words, and leaves the selection as it was", async () => {
+  const user = await some("api-token", "db-password", "old-token");
+  const reads = go.Items.mock.calls.length;
+  for (const [name, call, words] of [
+    ["Delete…", go.DeleteSecrets, "Strongroom deletes at most 50 secrets at a time, so that its question can name each of them"],
+    ["Switch off", go.EnableSecrets, "Strongroom is already copying, importing or changing secrets"],
+  ] as const) {
+    let refuse!: () => void;
+    (call as typeof go.DeleteSecrets).mockImplementationOnce(() => new Promise((_, reject) => (refuse = () => reject(trouble(Reason.Other, { message: words })))) as never);
+    await user.click(button(name));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    await act(async () => refuse());
+    expect(screen.queryByRole("dialog"), name).toBeNull();
+    expect(screen.getByRole("alert").textContent, name).toBe(`That did not work${words}`);
+    expect(selected()).toEqual(["api-token", "db-password", "old-token"]);
+    expect(within(bar()!).getByText("3 selected")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+  }
+  expect(rows()).toHaveLength(5);
+  expect(go.Items.mock.calls.length).toBe(reads);
+  expect(news()).not.toMatch(/were|was/);
+});
+
+// A vault that Azure does not list opens when Go says yes to it, and that can be while a change runs in another tab.
+test("a change that runs stays in sight when another vault opens meanwhile", async () => {
+  go.Settings.mockResolvedValue({ ...(await go.Settings()), pins: ["build-agents"] });
+  let allow!: (yes: boolean) => void;
+  go.AllowVault.mockImplementationOnce(() => new Promise((resolve) => (allow = resolve)) as never);
+  const user = await some("api-token", "db-password");
+  await user.click(screen.getByRole("button", { name: "build-agents" }));
+  const answer = later(go.DeleteSecrets);
+  await user.click(button("Delete…"));
+  await act(async () => allow(true));
+  expect(screen.getByRole("tab", { name: "build-agents, not looked at yet" })).toBeTruthy();
+  expect(said()).toEqual(["Deleting…"]);
+  expect(box().getByRole("button", { name: "Stop" })).toBeTruthy();
+  expect(box().getByText("build-agents is open in its tab.")).toBeTruthy();
+  expect(cancelled).not.toContain("DeleteSecrets");
+  // Nor does the dialog depend on the tab of its vault, which another one can hide.
+  expect(screen.getByRole("tabpanel", { name: "payments-prod" }).contains(screen.getByRole("dialog"))).toBe(false);
+  await answer(told({ done: ["api-token"], meanwhile: ["db-password"] }));
+  expect(said()).toEqual(["1 secret was deleted: api-token.", "1 has changed since the question and stays as it is: db-password."]);
+  await user.click(box().getByRole("button", { name: "Done" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+// What Go says and what things are called is text, whatever it looks like.
+test("names and messages in a report are never markup", async () => {
+  const user = await some("api-token", "db-password");
+  go.DeleteSecrets.mockResolvedValueOnce(told({ done: ["<b>a</b>"], failed: "<img src=x>", problem: trouble(Reason.Other, { message: "<i>no</i>" }).cause as Report["problem"] }));
+  await user.click(button("Delete…"));
+  await waitFor(() => expect(said()).toEqual(["1 secret was deleted: <b>a</b>.", "It stopped at <img src=x>."]));
+  expect(box().getByRole("alert").textContent).toContain("<i>no</i>");
+  expect(screen.getByRole("dialog").querySelector("b, img, i")).toBeNull();
 });
