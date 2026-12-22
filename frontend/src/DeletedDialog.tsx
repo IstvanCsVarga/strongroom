@@ -1,5 +1,5 @@
 import { Fragment, useContext, useEffect, useRef, useState } from "react";
-import { Kind, problem, Reason, service, until, type Problem } from "./api";
+import { Kind, problem, Reason, service, type Problem } from "./api";
 import { AppContext } from "./context";
 import { Dialog } from "./Dialog";
 import { away, date, moment } from "./format";
@@ -8,8 +8,12 @@ import { capital, plural, roleFor, Trouble } from "./Trouble";
 
 type Props = {
   vault: string;
+  /** shown says whether it is on screen. */
+  shown: boolean;
   /** back gets what is back, or nothing if something may be. */
   back: (kind?: Kind, name?: string) => void;
+  /** tell says in the vault what has come of something when this is not on screen. wrong is for what the user has to look at here. */
+  tell: (text: string, wrong?: boolean) => void;
   close: () => void;
 };
 
@@ -24,23 +28,31 @@ const called = ({ kind, name }: Pick<Row, "kind" | "name">, the = "the") => (kin
 /** same tells a row by the time when it was deleted as well: another one can get its name, and be deleted later. */
 const same = (a: Row, b: Row) => a.kind === b.kind && a.name === b.name && a.deleted === b.deleted;
 
-/** DeletedDialog lists what is deleted and Azure still keeps, brings it back and purges it. */
-export function DeletedDialog({ vault, back, close }: Props) {
+/**
+ * DeletedDialog lists what is deleted and Azure still keeps, brings it back and
+ * purges it. Azure can take minutes for that, and nobody has to wait here: what
+ * is on its way goes on when the dialog is closed. So this is there as long as
+ * its vault is, on screen or not. It keeps the one change that it makes at a
+ * time, and says what has come of it wherever the user is by then.
+ */
+export function DeletedDialog({ vault, shown, back, tell, close }: Props) {
   const { session } = useContext(AppContext);
   const again = `${session.connection}`;
+  const [times, setTimes] = useState(0); // how often it was closed. What it lists is read anew the next time.
   // Each kind is read on its own, so that one that cannot be read does not hide the others.
   const read = {
-    [Kind.Secret]: useLoad("deleted secrets", () => service.DeletedSecrets(vault), { again }),
-    [Kind.Key]: useLoad("deleted keys", () => service.DeletedKeys(vault), { again }),
-    [Kind.Certificate]: useLoad("deleted certificates", () => service.DeletedCertificates(vault), { again }),
+    [Kind.Secret]: useLoad(shown ? `deleted secrets ${times}` : "", () => service.DeletedSecrets(vault), { again }),
+    [Kind.Key]: useLoad(shown ? `deleted keys ${times}` : "", () => service.DeletedKeys(vault), { again }),
+    [Kind.Certificate]: useLoad(shown ? `deleted certificates ${times}` : "", () => service.DeletedCertificates(vault), { again }),
   };
   const [coming, setComing] = useState<Row | null>(null); // the one that is on its way
   const [going, setGoing] = useState<Row | null>(null); // the one that is being purged
   const [purged, setPurged] = useState<Row[]>([]);
   const [trouble, setTrouble] = useState<{ problem: Problem; change: "recover" | "purge"; kind: Listed } | null>(null);
   const tried = useRef(false); // whether a bring-back has failed here, which may have got through all the same
-  const asking = useRef<AbortController>(null);
-  useEffect(() => () => asking.current?.abort(), []);
+  // An answer can come long after its question, to a vault that shows something else by then.
+  const now = useRef({ shown, back, tell, close });
+  now.current = { shown, back, tell, close };
   const busy = !!coming || !!going;
   // The last one that was deleted is first, whatever its kind.
   const left = kinds
@@ -55,23 +67,33 @@ export function DeletedDialog({ vault, back, close }: Props) {
   const unread = kinds.filter((kind) => read[kind].problem);
   const kept = !unread.some((kind) => read[kind].problem!.reason === Reason.NotKept);
 
+  // What it has said was about this time. What is on its way stays.
+  const leave = () => {
+    setTrouble(null);
+    setPurged([]);
+    tried.current = false;
+    setTimes((n) => n + 1);
+    now.current.close();
+  };
+  // Nothing gives these two up. It would cut off what may have left for Azure, and nobody would hear what has come of it.
   const bring = (row: Row) => {
     if (busy) return;
     setComing(row);
     setTrouble(null);
-    const stop = (asking.current = new AbortController());
-    until(stop.signal, recover[row.kind](vault, row.name)).then(
+    recover[row.kind](vault, row.name).then(
       (yes) => {
         setComing(null);
         if (!yes) return;
-        back(row.kind, row.name);
-        close();
+        now.current.back(row.kind, row.name);
+        if (now.current.shown) leave();
       },
       (e) => {
-        if (stop.signal.aborted) return;
         setComing(null);
         tried.current = true;
         setTrouble({ problem: problem(e), change: "recover", kind: row.kind });
+        if (now.current.shown) return;
+        now.current.back();
+        now.current.tell(`Bringing ${called(row)} back went wrong. The deleted items say why.`, true);
       },
     );
   };
@@ -80,28 +102,29 @@ export function DeletedDialog({ vault, back, close }: Props) {
     if (busy) return;
     setGoing(row);
     setTrouble(null);
-    const stop = (asking.current = new AbortController());
-    until(stop.signal, remove[row.kind](vault, row.name)).then(
+    remove[row.kind](vault, row.name).then(
       (yes) => {
         setGoing(null);
-        if (yes) setPurged((old) => [...old, row]);
+        if (!yes) return;
+        setPurged((old) => [...old, row]);
+        if (!now.current.shown) now.current.tell(`${called(row, "The")} was purged. Its name is free again.`);
       },
       (e) => {
-        if (stop.signal.aborted) return;
         setGoing(null);
         setTrouble({ problem: problem(e), change: "purge", kind: row.kind });
         // It may be purged all the same, or it is not what the list shows any more.
         read[row.kind].reload();
+        if (!now.current.shown) now.current.tell(`The purge of ${called(row)} went wrong. The deleted items say why.`, true);
       },
     );
   };
   const cancel = () => {
-    if (going) return; // the purge may have left for Azure, and what comes of it shows here
-    if (coming || tried.current) back(); // it may be too late, or an earlier try may have got through
-    close();
+    if (tried.current) back(); // an earlier try may have got through
+    leave();
   };
+  if (!shown) return null;
   return (
-    <Dialog title={`Deleted items in ${vault}`} close={cancel} stay={!!going}>
+    <Dialog title={`Deleted items in ${vault}`} close={cancel}>
       {kept ? (
         <p>Azure keeps them for a while. Until they are gone for good, nothing else can have their names.</p>
       ) : (
@@ -164,7 +187,7 @@ export function DeletedDialog({ vault, back, close }: Props) {
               ? `Purging ${called(going)}, once you have said yes…`
               : !trouble && purged.length > 0 && `${called(purged.at(-1)!, "The")} was purged. Its name is free again.`}
         </p>
-        <button ref={closer} aria-disabled={!!going} title={going ? "A purge is on its way. Its outcome shows here in a moment." : undefined} onClick={cancel}>
+        <button ref={closer} onClick={cancel}>
           Close
         </button>
       </div>

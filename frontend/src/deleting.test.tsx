@@ -12,6 +12,20 @@ const bin = async (user: ReturnType<typeof start>) => {
   await user.click(await screen.findByRole("button", { name: "Deleted items" }));
   await box().findByText("old-login");
 };
+/** twice has Azure say the same about the deleted secrets whenever it is asked, as it does. Only the time of its deletion tells one that was purged. */
+const twice = () =>
+  go.DeletedSecrets.mockResolvedValue([
+    { name: "old-login", deleted: days(-3), until: days(87), protected: false },
+    { name: "older-login", deleted: days(-80), until: null, protected: false },
+  ]);
+/** leave closes the dialog with its button, or as Escape does. */
+const leave = async (user: ReturnType<typeof start>, way = "Close") => {
+  if (way === "Close") return user.click(box().getByRole("button", { name: "Close" }));
+  const dialog = screen.getByRole<HTMLDialogElement>("dialog");
+  if (!fireEvent(dialog, new Event("cancel", { cancelable: true }))) return;
+  dialog.close();
+  fireEvent(dialog, new Event("close"));
+};
 
 test("a deleted secret leaves the list, and the window says how to get it back", async () => {
   const user = await open("payments-prod", "db-password");
@@ -154,16 +168,31 @@ test("after a no the deleted secrets stay where they are", async () => {
   expect((await box().findByRole("alert")).textContent).toMatch(/the permission Recover/);
 });
 
-test("closing the deleted secrets gives up, and looks at what has come of it", async () => {
-  const user = await open("payments-prod");
-  await bin(user);
-  go.RecoverSecret.mockImplementationOnce(() => new Promise(() => {}));
-  await user.click(box().getByRole("button", { name: "Bring old-login back" }));
-  const reads = go.Items.mock.calls.length;
-  await user.click(box().getByRole("button", { name: "Close" }));
-  await closed();
-  expect(cancelled).toContain("RecoverSecret");
-  expect(go.Items.mock.calls.length).toBeGreaterThan(reads);
+// Azure can take minutes for it. Giving up would cut it off there, and nobody would hear what has come of it.
+test("a bring-back that is on its way goes on when the deleted items are closed, and the vault says that it is back", async () => {
+  const user = await open("payments-prod", "db-password");
+  const real = go.RecoverSecret.getMockImplementation()!;
+  for (const [way, name] of [
+    ["Close", "old-login"],
+    ["Escape", "older-login"],
+  ]) {
+    await bin(user);
+    let answer!: () => void;
+    go.RecoverSecret.mockImplementationOnce((...args) => new Promise((resolve) => (answer = () => resolve(real(...args)))) as never);
+    await user.click(box().getByRole("button", { name: `Bring ${name} back` }));
+    const reads = go.Items.mock.calls.length;
+    await leave(user, way);
+    await closed();
+    expect(cancelled, way).not.toContain("RecoverSecret");
+    expect(go.Items.mock.calls.length, way).toBe(reads); // there is nothing to look for yet
+    await act(async () => answer());
+    expect(screen.getByText(`${name} is back.`).closest("[role=status]"), way).toBeTruthy();
+    await waitFor(() => expect(rows(), way).toContain(name));
+    // Whoever has left is at something else by now, and stays there.
+    expect(screen.queryByRole("dialog"), way).toBeNull();
+    expect(screen.getByRole("region", { name: "db-password" }), way).toBeTruthy();
+    expect(screen.getByRole("row", { selected: true }).textContent, way).toContain("db-password");
+  }
 });
 
 // What is done afterwards says nothing about the bring-back before it, which may have got through.
@@ -298,32 +327,160 @@ test("a vault with purge protection offers no purge, and says why", async () => 
   expect(box().queryByRole("button", { name: /Purge/ })).toBeNull();
 });
 
-// The purge may have left for Azure by then. Whoever closes the dialog would never hear what came of it.
-test("a purge that is on its way keeps the deleted items open until its outcome shows", async () => {
+// The purge may have left for Azure by then, and Azure can take minutes. Nobody has to wait for it in front of the dialog.
+test("a purge that is on its way goes on when the deleted items are closed, and the vault says what has come of it", async () => {
+  const user = await open("payments-prod");
+  twice();
+  for (const [way, name, left] of [
+    ["Close", "old-login", ["older-login"]],
+    ["Escape", "older-login", []],
+  ] as const) {
+    await user.click(screen.getByRole("button", { name: "Deleted items" }));
+    let answer!: (yes: boolean) => void;
+    go.PurgeSecret.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await user.click(await box().findByRole("button", { name: `Purge ${name}` }));
+    const close = box().getByRole("button", { name: "Close" });
+    expect([close.getAttribute("aria-disabled"), close.title], way).toEqual([null, ""]);
+    await leave(user, way);
+    await closed();
+    expect(cancelled, way).not.toContain("PurgeSecret");
+    expect(screen.queryByText(`${name} was purged. Its name is free again.`), way).toBeNull();
+    const reads = go.Items.mock.calls.length;
+    await act(async () => answer(true));
+    expect(screen.getByText(`${name} was purged. Its name is free again.`).closest("[role=status]"), way).toBeTruthy();
+    expect(screen.queryByRole("dialog"), way).toBeNull();
+    expect(go.Items.mock.calls.length, way).toBe(reads); // the vault itself has not changed
+    // The deleted items know it as well. Azure's list can still have it for a moment.
+    await user.click(screen.getByRole("button", { name: "Deleted items" }));
+    await waitFor(() => expect(box().queryByText(/Asking Azure/), way).toBeNull());
+    expect(box().getByRole("status").textContent, way).toBe(`${name} was purged. Its name is free again.`);
+    expect(box().queryAllByRole("listitem").map((li) => within(li).getByRole("button", { name: /^Purge/ }).getAttribute("aria-label")), way).toEqual(left.map((l) => `Purge ${l}`));
+    await leave(user);
+    await closed();
+    go.DeletedSecrets.mockResolvedValue([{ name: "older-login", deleted: days(-80), until: null, protected: false }]); // by now Azure's list has caught up
+  }
+});
+
+// One change is made at a time there, and leaving is no way around that.
+test("a purge that is on its way shows when the deleted items are opened again, and nothing else is sent meanwhile", async () => {
+  const user = await open("payments-prod");
+  twice();
+  await bin(user);
+  let answer!: (yes: boolean) => void;
+  go.PurgeSecret.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+  await user.click(box().getByRole("button", { name: "Purge old-login" }));
+  await leave(user);
+  await closed();
+  await bin(user);
+  expect(box().getByRole("status").textContent).toBe("Purging old-login, once you have said yes…");
+  for (const name of ["Purge old-login", "Purge older-login", "Bring old-login back", "Bring older-login back"]) {
+    expect(box().getByRole("button", { name }).getAttribute("aria-disabled"), name).toBe("true");
+    await user.click(box().getByRole("button", { name }));
+  }
+  expect(go.PurgeSecret).toHaveBeenCalledTimes(1);
+  expect(go.RecoverSecret).not.toHaveBeenCalled();
+  await act(async () => answer(true));
+  // It is told where the user is, and once.
+  expect(screen.getAllByText("old-login was purged. Its name is free again.")).toEqual([box().getByRole("status")]);
+  expect(box().getAllByRole("listitem")).toHaveLength(1);
+  expect(box().getByRole("button", { name: "Purge older-login" }).getAttribute("aria-disabled")).toBe("false");
+});
+
+// What Go has to say about it is for the dialog, with what the user can do about it. The vault says that there is something.
+test("what goes wrong after the deleted items were closed shows in the vault, and the deleted items say why", async () => {
   const user = await open("payments-prod");
   await bin(user);
   let answer!: (e: Error) => void;
   go.PurgeSecret.mockImplementationOnce(() => new Promise((_, reject) => (answer = reject)));
   await user.click(box().getByRole("button", { name: "Purge old-login" }));
-  const close = box().getByRole("button", { name: "Close" });
-  expect(close.getAttribute("aria-disabled")).toBe("true");
-  expect(close.title).toBe("A purge is on its way. Its outcome shows here in a moment.");
-  await user.click(close);
-  const dialog = screen.getByRole<HTMLDialogElement>("dialog");
-  expect(fireEvent(dialog, new Event("cancel", { cancelable: true }))).toBe(false); // Escape
-  dialog.close(); // what some browsers do at the second Escape
-  fireEvent(dialog, new Event("close"));
-  expect(screen.getByRole<HTMLDialogElement>("dialog").open).toBe(true);
-  expect(cancelled).not.toContain("PurgeSecret");
-  await act(async () => answer(trouble(Reason.Unsure)));
-  expect(box().getByRole("alert").textContent).toMatch(/may be purged/);
-  // Now there is nothing to wait for.
-  expect(close.getAttribute("aria-disabled")).toBe("false");
-  expect(close.title).toBe("");
-  expect(fireEvent(dialog, new Event("cancel", { cancelable: true }))).toBe(true);
-  await user.click(close);
+  await leave(user);
   await closed();
+  await act(async () => answer(trouble(Reason.Unsure)));
+  let line = screen.getByText("The purge of old-login went wrong. The deleted items say why.").closest("p")!;
+  expect(line.closest("[role=status]")).toBeTruthy();
+  expect(line.classList.contains("done")).toBe(false); // it is no good news
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+  await user.click(within(line).getByRole("button", { name: "Deleted items" }));
+  expect(box().getByRole("alert").textContent).toMatch(/It is not clear whether that worked.*may be purged/);
+  await box().findByText("old-login");
+  // It was about that time. The next one begins without it.
+  await leave(user);
+  await closed();
+  await user.click(within(line).getByRole("button", { name: "Deleted items" }));
+  await box().findByText("old-login");
+  expect(box().queryByRole("alert")).toBeNull();
+  // A bring-back may have got through all the same, so the vault is read again.
+  go.RecoverSecret.mockImplementationOnce(() => new Promise((_, reject) => (answer = reject)));
+  await user.click(box().getByRole("button", { name: "Bring older-login back" }));
+  await leave(user, "Escape");
+  await closed();
+  const reads = go.Items.mock.calls.length;
+  await act(async () => answer(trouble(Reason.Unsure)));
+  line = screen.getByText("Bringing older-login back went wrong. The deleted items say why.").closest("p")!;
+  expect(go.Items.mock.calls.length).toBeGreaterThan(reads);
+  await user.click(within(line).getByRole("button", { name: "Deleted items" }));
+  expect(box().getByRole("alert").textContent).toMatch(/The secret may be back/);
+  // While the dialog is there, it says such things itself, and the vault behind it has nothing to add.
+  go.PurgeSecret.mockRejectedValueOnce(trouble(Reason.NoPolicy));
+  await user.click(await box().findByRole("button", { name: "Purge old-login" }));
+  await waitFor(() => expect(box().getByRole("alert").textContent).toMatch(/You may not purge here/));
+  go.RecoverSecret.mockRejectedValueOnce(trouble(Reason.NoPolicy));
+  await user.click(box().getByRole("button", { name: "Bring old-login back" }));
+  await waitFor(() => expect(box().getByRole("alert").textContent).toMatch(/the permission Recover/));
+  expect(screen.queryByText(/old-login went wrong|old-login back went wrong/)).toBeNull();
+  // Closing looks at the vault after a bring-back that may have worked, and once.
+  const before = go.Items.mock.calls.length;
+  await leave(user);
+  await closed();
+  expect(go.Items.mock.calls.length).toBeGreaterThan(before);
+  await user.click(within(line).getByRole("button", { name: "Deleted items" }));
+  const after = go.Items.mock.calls.length;
+  await leave(user);
+  await closed();
+  expect(go.Items.mock.calls.length).toBe(after);
+});
+
+// In a window the dialog covers the tabs, so only a test puts its vault behind another one. Whatever does that, nothing is given up.
+test("a purge goes on while its vault is behind another one, and is not given up with its tab", async () => {
+  const user = await open("payments-prod");
+  twice();
+  await user.click(screen.getByRole("button", { name: "web-prod" }));
+  await user.click(await screen.findByRole("tab", { name: "payments-prod" }));
+  await bin(user);
+  let answer!: (yes: boolean) => void;
+  go.PurgeSecret.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+  await user.click(box().getByRole("button", { name: "Purge old-login" }));
+  fireEvent.click(screen.getByRole("tab", { name: "web-prod" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
   expect(cancelled).not.toContain("PurgeSecret");
+  await act(async () => answer(true));
+  await user.click(screen.getByRole("tab", { name: "payments-prod" }));
+  expect(box().getByRole("status").textContent).toBe("old-login was purged. Its name is free again.");
+  await box().findByText("older-login");
+  expect(box().getAllByRole("listitem")).toHaveLength(1);
+  // A tab that is closed takes its vault along. What it has asked Go for goes on.
+  await user.click(box().getByRole("button", { name: "Purge older-login" }));
+  await leave(user);
+  await user.click(screen.getByTitle(/^Close payments-prod/));
+  expect(screen.queryByRole("tab", { name: "payments-prod" })).toBeNull();
+  expect(cancelled).not.toContain("PurgeSecret");
+  await act(async () => answer(true));
+});
+
+// What Azure keeps can have changed since, also by what was begun here and came to its end later.
+test("the deleted items are read anew each time that they are opened, and say nothing about the time before", async () => {
+  const user = await open("payments-prod");
+  await bin(user);
+  await user.click(box().getByRole("button", { name: "Purge old-login" }));
+  await waitFor(() => expect(box().getByRole("status").textContent).toBe("old-login was purged. Its name is free again."));
+  await leave(user);
+  await closed();
+  go.DeletedSecrets.mockImplementationOnce(() => new Promise(() => {}));
+  await user.click(screen.getByRole("button", { name: "Deleted items" }));
+  expect(box().getByText("Asking Azure…")).toBeTruthy();
+  expect(box().queryAllByRole("listitem")).toHaveLength(0);
+  expect(box().getByRole("status").textContent).toBe("");
 });
 
 // everything gives the vault a deleted key and a deleted certificate as well.

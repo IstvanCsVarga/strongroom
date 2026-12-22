@@ -78,7 +78,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const [saved, setSaved] = useState<Item>();
   const [removal, setRemoval] = useState<Removal | null>(null);
   const [restoring, setRestoring] = useState<Restoring | null>(null);
-  const [news, setNews] = useState<{ text: string; bin?: boolean } | null>(null); // what has come of something that the user wanted
+  const [news, setNews] = useState<{ text: string; bin?: boolean; wrong?: boolean } | null>(null); // what has come of something that the user wanted
   const [looking, look] = useState(false); // at what was deleted
   const [guarded, guard] = useState(false); // looking at how the vault is protected
   const [made, setMade] = useState(""); // the last version that the user has added
@@ -303,7 +303,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const back = (of?: Kind, thing?: string) => {
     refresh();
     if (!of || !thing) return;
-    present(thing, of);
+    // Whoever has left the deleted items is at something else by now, and stays there.
+    if (active && looking) present(thing, of);
     setNews({ text: of === Kind.Certificate ? `${thing} is back, with its key and its secret.` : `${thing} is back.` });
   };
   // What the list shows can be saved or copied, once it is certain that it shows all.
@@ -438,7 +439,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
             </p>
           )}
           {news && (
-            <p className="partly done">
+            <p className={news.wrong ? "partly" : "partly done"}>
+              {news.wrong && <Icon.Warning />}
               <span>{news.text}</span>
               {news.bin && <button onClick={() => look(true)}>Deleted items</button>}
             </p>
@@ -533,7 +535,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
         )}
         {/* Not a part of the details, which can go away while the user types. */}
         {active && choosing && <ColumnsDialog close={() => choose(false)} />}
-        {active && looking && <DeletedDialog vault={name} back={back} close={() => look(false)} />}
+        <DeletedDialog vault={name} shown={active && looking} back={back} tell={(text, wrong) => setNews({ text, bin: wrong, wrong })} close={() => look(false)} />
         {active && guarded && <ProtectionDialog vault={name} close={() => guard(false)} />}
         {active && writing && <SecretDialog vault={name} {...writing} saved={save} many={many} close={() => write(null)} />}
       </section>
