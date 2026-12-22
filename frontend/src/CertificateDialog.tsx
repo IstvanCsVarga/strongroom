@@ -11,7 +11,7 @@ const most = 10; // host names, which is what Go takes
 
 type Props = Doubts & {
   vault: string;
-  /** begun gets Go's words about a certificate that Azure has begun to make, and that is not there yet as far as anybody has seen. */
+  /** begun gets Go's words about a certificate that Azure has begun to make, and that nobody has seen yet: Azure may still be at it, or has made it and not shown it. */
   begun: (says: string) => void;
 };
 
@@ -70,7 +70,7 @@ export function CertificateDialog(props: Props) {
         // for again. What Go says of it is all that anybody knows.
         if (became.outcome === Making.Failed || became.outcome === Making.Cancelled) return setTrouble({ problem: problem(became.message) });
         if (became.item) made(became.item, became.message);
-        else begun(became.message); // Azure is still at it, or nobody has seen how it went
+        else begun(became.message); // Azure is still at it, nobody has seen how it went, or Azure has made it and not shown it
         close();
       },
       (e) => {

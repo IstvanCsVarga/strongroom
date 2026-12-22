@@ -32,8 +32,9 @@ type Creation struct {
 //
 // Azure makes a certificate in the background. What has become of it when
 // Strongroom stops looking is no error: the certificate is there, Azure could
-// not make it, somebody has stopped it, Azure is still at it, or it has begun
-// and nobody has seen how that went.
+// not make it, somebody has stopped it, Azure is still at it, it has begun
+// and nobody has seen how that went, or Azure has made it and has not shown
+// it.
 func (s *Service) CreateCertificate(ctx context.Context, vault string, spec azure.CertificateSpec) (*Creation, error) {
 	c, err := s.with(ctx, vault)
 	if err != nil {
@@ -95,6 +96,8 @@ func (s *Service) CreateCertificate(ctx context.Context, vault string, spec azur
 		made.Message = "Somebody has stopped Azure while it made the certificate " + spec.Name + ", so it is not there."
 	case azure.InProgress:
 		made.Message = "Azure is still making the certificate " + spec.Name + ". Look at the certificates of " + vault + " again in a while."
+	case azure.Unshown:
+		made.Message = "Azure has made the certificate " + spec.Name + ", but did not show it afterwards. Look at the certificates of " + vault + " once more."
 	default:
 		// Azure has not said that it is still at it, so Strongroom does not.
 		made.Message = "Azure has begun to make the certificate " + spec.Name + ", and Strongroom could not see how that went. Look at the certificates of " + vault + " again in a while."

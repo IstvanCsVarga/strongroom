@@ -347,6 +347,32 @@ test("a certificate that Azure is still making, or whose making nobody has seen,
   }
 });
 
+// Azure has made it, and Go could not read it afterwards. That is no failure of the certificate, so nothing says that it did not work.
+test("a certificate that Azure has made and not shown closes the dialog, and the vault says so in Go's words and reads its certificates once", async () => {
+  const user = await open("payments-prod", "db-password");
+  await begin(user);
+  const read = reads();
+  const message = "Azure has made the certificate tls, but did not show it afterwards. Look at the certificates of payments-prod once more.";
+  go.CreateCertificate.mockImplementationOnce(async (vault, spec) => {
+    contents[vault] = [...contents[vault], item(Kind.Certificate, spec.name)];
+    return { outcome: Making.Unshown, item: null, message };
+  });
+  const arrive = slowly();
+  await user.click(button("Create…"));
+  await closed();
+  const news = screen.getByText(message).closest("p")!;
+  expect([news.className, !!news.closest("[role=status]")]).toEqual(["partly", true]);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByText(/did not work/)).toBeNull();
+  await arrive();
+  await waitFor(() => expect(rows()).toContain("tls"));
+  await later(120_000);
+  expect(reads()).toBe(read + 1); // once
+  expect(go.CreateCertificate).toHaveBeenCalledOnce(); // and nothing asks for it again
+  // Whoever was at something else stays there.
+  expect(screen.getByRole("row", { selected: true }).textContent).toContain("db-password");
+});
+
 test("what Go refuses about the name or about a host name is said at that field, and the keyboard goes there", async () => {
   const user = await open("payments-prod");
   await begin(user);

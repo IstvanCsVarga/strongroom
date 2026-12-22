@@ -157,6 +157,7 @@ func TestCreateCertificateSaysWhatBecameOfIt(t *testing.T) {
 		message string
 	}{
 		"it is there":         {"", "", "", azure.Made, "Azure has made the certificate new-cert."},
+		"it is not shown":     {"", "", `shown 403 {"error":{"code":"Forbidden","message":"not now"}}`, azure.Unshown, "Azure has made the certificate new-cert, but did not show it afterwards. Look at the certificates of payments-prod once more."},
 		"it fails":            {fakeazure.Fails, "", "", azure.Failed, "Azure could not make the certificate new-cert. It says: The issuer could not sign the certificate."},
 		"it fails at large":   {fakeazure.Fails, "<b>no</b>\r\n\u202eon\u200b " + strings.Repeat("x", 1000), "", azure.Failed, "Azure could not make the certificate new-cert. It says: <b>no</b> on " + strings.Repeat("x", 287) + "…"},
 		"it fails in silence": {fakeazure.Fails, " \u200b", "", azure.Failed, "Azure could not make the certificate new-cert, and does not say why."},
@@ -174,10 +175,12 @@ func TestCreateCertificateSaysWhatBecameOfIt(t *testing.T) {
 				f.azure.Ends = tt.ends
 				if tt.why != "" || tt.look != "" {
 					f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
-						if r.Header.Get("Authorization") == "" || !strings.HasSuffix(r.URL.Path, "/pending") {
+						// With "shown" in front, the answer is for the look at the certificate that Azure has made.
+						look, made := strings.CutPrefix(tt.look, "shown ")
+						if r.Header.Get("Authorization") == "" || r.Method != http.MethodGet || made != (r.URL.Path == "/certificates/new-cert/") || !made && !strings.HasSuffix(r.URL.Path, "/pending") {
 							return false
 						}
-						if status, body, _ := strings.Cut(tt.look, " "); tt.look != "" {
+						if status, body, _ := strings.Cut(look, " "); tt.look != "" {
 							w.WriteHeader(map[string]int{"200": 200, "403": 403, "404": 404, "503": 503}[status])
 							_, _ = w.Write([]byte(body))
 							return true
