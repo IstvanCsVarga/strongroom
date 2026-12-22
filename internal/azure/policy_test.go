@@ -430,13 +430,20 @@ func TestAnAccessPolicyThatChangedMeanwhile(t *testing.T) {
 		sent   bool
 		want   Reason
 	}{
-		"it got more":           {func(v *fakeazure.Vault) { v.Policies[1] = entry(fakeazure.ObjectID, "get", "set") }, false, Other},
-		"it got less":           {func(v *fakeazure.Vault) { v.Policies[1] = entry(fakeazure.ObjectID) }, false, Other},
-		"it is gone":            {func(v *fakeazure.Vault) { v.Policies = v.Policies[:1] }, false, Other},
+		"it got more": {func(v *fakeazure.Vault) { v.Policies[1] = entry(fakeazure.ObjectID, "get", "set") }, false, Other},
+		"it got less": {func(v *fakeazure.Vault) { v.Policies[1] = entry(fakeazure.ObjectID) }, false, Other},
+		"it is gone":  {func(v *fakeazure.Vault) { v.Policies = v.Policies[:1] }, false, Other},
+		"it is for another kind": {func(v *fakeazure.Vault) {
+			v.Policies[1] = &fakeazure.Policy{ObjectID: fakeazure.ObjectID, Permissions: map[string][]string{"keys": {"get"}}}
+		}, false, Other},
 		"the vault has roles":   {func(v *fakeazure.Vault) { v.RBAC = new(true) }, false, NoRole},
 		"another tenant has it": {func(v *fakeazure.Vault) { v.Tenant = "22222222-2222-2222-2222-222222222222" }, false, WrongTenant},
 		"somebody else got one": {func(v *fakeazure.Vault) { v.Policies = append(v.Policies, entry(robot, "all")) }, true, ""},
 		"only its letters":      {func(v *fakeazure.Vault) { v.Policies[1] = entry(strings.ToUpper(fakeazure.ObjectID), "GET") }, true, ""},
+		"it is two entries now": {func(v *fakeazure.Vault) {
+			v.Policies[1] = entry(fakeazure.ObjectID)
+			v.Policies = append(v.Policies, entry(strings.ToUpper(fakeazure.ObjectID), "get"))
+		}, true, ""},
 	} {
 		v := withPolicies(entry(group, "get"), entry(fakeazure.ObjectID, "get"))
 		client, az, known := listed(t, v)
@@ -454,11 +461,61 @@ func TestAnAccessPolicyThatChangedMeanwhile(t *testing.T) {
 			t.Errorf("%s: got %+v, sent %v", name, p, changes(az))
 		}
 	}
-	// A look is what makes a change. There is none without it.
-	v := withPolicies()
+	// Whoever had no entry was asked whether they want one. An entry that is
+	// there by then is another matter, even with nothing in it.
+	v := withPolicies(entry(group, "get"))
 	client, az, known := listed(t, v)
+	seen, err := client.OwnPolicy(t.Context(), known, user, []Want{{Secret, Read}})
+	if err != nil || seen.Had {
+		t.Fatalf("got %+v, %v", seen, err)
+	}
+	az.Change(func() { v.Policies = append(v.Policies, entry(fakeazure.ObjectID)) })
+	err = client.AllowMore(t.Context(), known, user, seen)
+	if p := Explain(err); p == nil || p.Reason != Other || !strings.Contains(p.Message, "changed meanwhile") || len(changes(az)) != 0 {
+		t.Errorf("an entry with nothing in it: got %+v, sent %v", p, changes(az))
+	}
+	// A look is what makes a change. There is none without it.
+	v = withPolicies()
+	client, az, known = listed(t, v)
 	if err := client.AllowMore(t.Context(), known, user, OwnPolicy{}); err == nil || len(changes(az)) != 0 {
 		t.Errorf("got %v, sent %v", err, changes(az))
+	}
+}
+
+// Azure may have two entries for the same one. What they allow together is
+// what the user has. The question shows all of it, a tick for what only the
+// second one has adds nothing, and what both have is sent once.
+func TestAnAccessPolicyInTwoEntries(t *testing.T) {
+	v := withPolicies(entry(fakeazure.ObjectID, "get", "list"), entry(strings.ToUpper(fakeazure.ObjectID), "GET", "set", "purge"))
+	client, az, known := listed(t, v)
+	var sent []byte
+	az.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet {
+			sent = must(io.ReadAll(r.Body))
+			r.Body = io.NopCloser(bytes.NewReader(sent))
+		}
+		return false
+	}
+	seen, err := client.OwnPolicy(t.Context(), known, user, []Want{{Secret, Read}, {Secret, Write}})
+	if after := []Allowed{{"secrets", []Level{Read, Write}, []string{"purge"}}}; err != nil || !seen.Had || len(seen.New) != 0 || !reflect.DeepEqual(seen.After, after) {
+		t.Fatalf("got %+v, %v", seen, err)
+	}
+	if err := client.AllowMore(t.Context(), known, user, seen); err != nil || len(changes(az)) != 0 {
+		t.Errorf("got %v, sent %v", err, changes(az))
+	}
+	if err := allowMore(t.Context(), client, known, Want{Secret, Delete}); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Properties struct {
+			Policies []struct {
+				Permissions map[string][]string `json:"permissions"`
+			} `json:"accessPolicies"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(sent, &got); err != nil || len(got.Properties.Policies) != 1 ||
+		!slices.Equal(got.Properties.Policies[0].Permissions["secrets"], []string{"get", "list", "set", "purge", "delete", "recover"}) {
+		t.Errorf("sent %s (%v)", sent, err)
 	}
 }
 
@@ -557,6 +614,7 @@ func TestAnAccessPolicyNeedsAClearLook(t *testing.T) {
 		"a permission that turns around":    mine(`{"secrets":["get\u202e"]}`),
 		"a permission that is a sentence":   mine(`{"secrets":["get. Keys: all"]}`),
 		"a permission that is empty":        mine(`{"secrets":[""]}`),
+		"a permission with a digit in it":   mine(`{"secrets":["get2"]}`),
 		"a permission too long for a line":  mine(`{"secrets":["` + strings.Repeat("a", 33) + `"]}`),
 		"a permission that nobody can see":  mine(`{"keys":["\u200b"]}`),
 		"a permission in letters of others": mine(`{"secrets":["gеt"]}`), // its e is Cyrillic
