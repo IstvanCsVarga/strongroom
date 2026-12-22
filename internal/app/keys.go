@@ -137,6 +137,10 @@ func (s *Service) NewKeyVersion(ctx context.Context, vault, name string) (*azure
 	if err != nil {
 		return nil, s.fail(c, err)
 	}
+	// As a new key: the window shows it before a list has had it.
+	c.mu.Lock()
+	c.learn(strings.ToLower(vault), i)
+	c.mu.Unlock()
 	return &i, nil
 }
 

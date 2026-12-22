@@ -14,6 +14,7 @@ import (
 
 	"github.com/IstvanCsVarga/strongroom/internal/azure"
 	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
+	"github.com/IstvanCsVarga/strongroom/internal/search"
 )
 
 // "That key is from the old pipeline, and so is its certificate." A key and a
@@ -207,6 +208,32 @@ func TestNewKeyVersionOfAKeyWithADate(t *testing.T) {
 		}
 		if want := fmt.Sprintf(tt.says, tt.expires.Local().Format(moment)); len(f.questions) != 1 || !strings.HasSuffix(f.questions[0].Text, want) {
 			t.Errorf("asked %+v, want %q", f.questions, want)
+		}
+	}
+}
+
+// The window shows a key that was just made, and a version that was just
+// added, before a list has had them: it can search for them, by a tag as well,
+// and copy their names. A vault's name is kept in small letters for that,
+// however the window has spelled it.
+func TestWhatWasMadeCanBeFound(t *testing.T) {
+	f := signedIn(t)
+	ctx := t.Context()
+	f.azure.Change(func() { f.vaults[0].Keys[0].Versions[0].Tags = map[string]string{"team": "billing"} })
+	if _, err := f.CreateKey(ctx, "Payments-Prod", azure.KeySpec{Name: "spelled", Kind: "EC", Curve: "P-256"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.NewKeyVersion(ctx, "Payments-Prod", "signing"); err != nil {
+		t.Fatal(err)
+	}
+	for query, want := range map[string]string{"spelled": "key/spelled", "billing": "key/signing"} {
+		for _, vault := range []string{"payments-prod", "Payments-Prod"} {
+			if found, err := f.FindItems(vault, query, search.Options{}); err != nil || !slices.Equal(found, []string{want}) {
+				t.Errorf("%s in %s: found %v, %v", query, vault, found, err)
+			}
+		}
+		if err := f.CopyName(ctx, "payments-prod", azure.Key, strings.TrimPrefix(want, "key/")); err != nil {
+			t.Errorf("%s: %v", want, err)
 		}
 	}
 }
