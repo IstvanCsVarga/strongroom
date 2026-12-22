@@ -294,6 +294,43 @@ test("a change that runs stays in sight, shows how far it is, and ends when peop
   expect(go.DeleteSecrets).toHaveBeenCalledTimes(1);
 });
 
+// After a deletion that has stopped half way, what the dialog says is the only record of what is gone.
+test("a key that is still down when a change ends does not close what the dialog says of it", async () => {
+  const user = await some("api-token", "db-password", "old-token");
+  const partly = told({ done: ["api-token"], failed: "db-password", rest: ["old-token"], problem: unsure });
+  const done = () => box().getByRole("button", { name: "Done" });
+  // Enter presses a button when it goes down, and again and again while it is held.
+  const enter = (repeat: boolean) => {
+    const on = document.activeElement!;
+    if (fireEvent.keyDown(on, { key: "Enter", code: "Enter", repeat })) fireEvent.click(on);
+  };
+  let answer = later(go.EnableSecrets);
+  act(() => button("Switch off").focus());
+  enter(false);
+  expect(document.activeElement).toBe(done());
+  enter(true);
+  await answer(partly);
+  enter(true);
+  expect(said()).toHaveLength(3);
+  // Once it has come up, it is a new press.
+  enter(false);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  // Space presses a button when it comes up.
+  answer = later(go.EnableSecrets);
+  await user.click(button("Switch off"));
+  await user.keyboard("{ >}");
+  await answer(partly);
+  await user.keyboard("{/ }");
+  expect(said()).toHaveLength(3);
+  await user.keyboard(" ");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  // The way to Stop stays open meanwhile.
+  later(go.EnableSecrets);
+  await user.click(button("Switch off"));
+  await user.tab({ shift: true });
+  expect(document.activeElement).toBe(box().getByRole("button", { name: "Stop" }));
+});
+
 // Go answers with nothing if people stop it before it could ask them. Nothing was sent then.
 test("a change that people stop before the question ends as after a no", async () => {
   const user = await some("api-token", "db-password");

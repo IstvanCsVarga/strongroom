@@ -100,7 +100,9 @@ export function ChangeDialog({ vault, how, names, done, close }: Changing & { va
             Stop
           </button>
         )}
-        <button ref={end} className="primary" aria-disabled={busy} onClick={() => busy || close()}>
+        {/* A key that went down before the end, or that is held, would close what nobody has read yet: Enter presses
+            again and again while it is down, and Space when it comes up. Tab still leads to Stop. */}
+        <button ref={end} className="primary" aria-disabled={busy} onKeyDown={(e) => (busy || e.repeat) && e.key !== "Tab" && e.preventDefault()} onClick={() => busy || close()}>
           Done
         </button>
       </div>
