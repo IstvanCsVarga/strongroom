@@ -567,10 +567,13 @@ func TestEligibleReadsWhatARoleIsAtTheVault(t *testing.T) {
 // calls some characters printable that show nothing: fillers and blanks that
 // count as letters or symbols, and marks that only say how the character
 // before them is drawn. A text with one of them could look like another one,
-// or like nothing at all.
+// or like nothing at all. Accents are marks too, and a language writes a few
+// of them on a letter. More of them in a row are drawn over the lines above
+// and below, and over what stands there.
 func TestShown(t *testing.T) {
 	for _, text := range []string{
 		"Key Vault Secrets User", "Leser für Schlüssel (täglich)", "读者", "a b", `it said "yes" \ no`, strings.Repeat("x", 128),
+		"Vie\u0323\u0302t Nam", "ที่นี่", "שָׁלוֹם", "a\u0300\u0301\u0302\u0303", strings.Repeat("e\u0301\u0302\u0303\u0304", 25),
 	} {
 		if !Shown(text, 128) {
 			t.Errorf("%+q cannot be shown", text)
@@ -600,6 +603,10 @@ func TestShown(t *testing.T) {
 		"a word in such selectors":  "Reader\U000e0121\U000e0122",
 		"a Mongolian one":           "a\u180b",
 		"a tag":                     "a\U000e0041",
+		"five accents on a letter":  "a\u0300\u0301\u0302\u0303\u0304",
+		"marks piled on a letter":   "a" + strings.Repeat("\u0337\u0336\u0489", 40),
+		"marks piled on nothing":    "\u0300\u0301\u0302\u0303\u0304",
+		"marks at the end":          "shop.contoso.com" + strings.Repeat("\u0489", 5),
 	} {
 		if Shown(text, 128) {
 			t.Errorf("%s: %+q counts as a text that can be shown", name, text)

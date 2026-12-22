@@ -131,9 +131,27 @@ func hidden(r rune) bool {
 
 // Shown tells whether a text that somebody else has written can be in a
 // question as it is: all of it fits and can be seen, and it is more than
-// spaces. So it cannot pass for anything else, nor for nothing.
+// spaces. So it cannot pass for anything else, nor for nothing. Neither does
+// it cover what stands beside it: see piled.
 func Shown(text string, most int) bool {
-	return strings.Trim(text, " ") != "" && utf8.ValidString(text) && utf8.RuneCountInString(text) <= most && !strings.ContainsFunc(text, hidden)
+	return strings.Trim(text, " ") != "" && utf8.ValidString(text) && utf8.RuneCountInString(text) <= most && !strings.ContainsFunc(text, hidden) && !piled(text)
+}
+
+// piled tells whether a text has more than four marks in a row that are
+// drawn on the character before them, as accents are. A language writes a
+// few on a letter. Many of them stand on top of each other, over the lines
+// above and below.
+func piled(text string) bool {
+	row := 0
+	for _, r := range text {
+		if row++; !unicode.In(r, unicode.Mn, unicode.Me) {
+			row = 0
+		}
+		if row > 4 {
+			return true
+		}
+	}
+	return false
 }
 
 // reach tells how far a role reaches that is for scope, what that place is
