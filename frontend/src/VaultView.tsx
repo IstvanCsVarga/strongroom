@@ -111,7 +111,9 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   }, [chosen]);
   const selected = sought ? (target ? id(target) : "") : one;
   const select = (id: string, all = none) => {
-    seek(null);
+    // Selecting the item that is selected already is not turning to it anew. Its
+    // details stay as they are, and they may show the version of an address.
+    if (!id || id !== selected || all.size) seek(null);
     pick(id);
     setMore(all);
     setRemoval((old) => (old?.problem ? null : old));

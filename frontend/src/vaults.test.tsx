@@ -393,6 +393,41 @@ test("an address with a version opens that version, and nothing before", async (
   await waitFor(() => expect(within(screen.getByRole("group", { name: "Versions" })).getAllByRole("button")[1].getAttribute("aria-pressed")).toBe("true"));
 });
 
+// Its row is selected already. Selecting it once more is not turning to it anew, which would start
+// its details again with the current version: Copy would then copy another value than the one of the address.
+test("a click on the item of an address, and a key that stays on it, leave its details at the version of the address", async () => {
+  const user = start();
+  await paste(user, address(`secrets/api-token/${"1".repeat(32)}`));
+  const versions = () => within(screen.getByRole("group", { name: "Versions" })).getAllByRole("button").map((b) => b.getAttribute("aria-pressed"));
+  await waitFor(() => expect(versions()).toEqual(["false", "true"]));
+  const loaded = go.Versions.mock.calls.length;
+  const first = screen.getByRole("row", { name: /^api-token/ }); // of the list
+  const still = async (how: string) => {
+    await later(200); // details that start again load their versions after a moment
+    expect(versions(), how).toEqual(["false", "true"]);
+    expect(go.Versions.mock.calls.length, how).toBe(loaded);
+    expect(first.getAttribute("aria-selected"), how).toBe("true");
+  };
+  await user.click(first);
+  await still("a click");
+  await user.click(screen.getByRole("button", { name: "Copy value" }));
+  expect(go.Copy).toHaveBeenLastCalledWith("payments-prod", "api-token", "1".repeat(32), "");
+  await user.keyboard("{Shift>}");
+  await user.click(first);
+  await user.keyboard("{/Shift}");
+  await still("Shift and a click");
+  screen.getByRole("grid", { name: "Contents of payments-prod" }).focus();
+  for (const key of ["{ArrowUp}", "{Home}", "{PageUp}"]) {
+    await user.keyboard(key);
+    await still(key);
+  }
+  // Several rows are something else that the user has turned to, as another item is. After them it is the current version.
+  await user.keyboard("{Control>}a{/Control}");
+  expect(screen.queryByRole("region", { name: "api-token" })).toBeNull();
+  await user.click(first);
+  await waitFor(() => expect(versions()).toEqual(["true", "false"]));
+});
+
 test("an address of a version that is gone says so", async () => {
   const user = start();
   await paste(user, address(`secrets/db-password/${"9".repeat(32)}`));
