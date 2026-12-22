@@ -47,6 +47,7 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 	o.Clipboard, o.Version = clipboard.New(board), version
 	o.Quit = func() { wails.Quit() }
 	o.OpenURL = func(link string) error { return wails.Browser.OpenURL(link) }
+	o.OpenTerminal = openTerminal
 	o.Confirm = func(q app.Question) bool { return confirm(wails, window, q) }
 	o.SavePath = func(title, name string) (string, error) { return savePath(wails, window, title, name) }
 	o.OpenPath = func(title, ext string) (string, error) { return openPath(wails, window, title, ext) }

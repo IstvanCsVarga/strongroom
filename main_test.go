@@ -1,11 +1,16 @@
 package main
 
 import (
+	"go/ast"
+	"go/build"
+	"go/parser"
+	"go/token"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -20,6 +25,43 @@ func TestServerModeNeedsTheDemo(t *testing.T) {
 	out, err := exec.Command("go", "build", "-buildvcs=false", "-tags", "server", "-o", os.DevNull, ".").CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "the_server_tag_needs_the_demo_tag") {
 		t.Errorf("building with the server tag gave %v and\n%s", err, out)
+	}
+}
+
+// With the server tag, whoever can reach the port uses the page, from any
+// computer. A terminal would open on this one, in front of somebody else. So
+// no file of that build names what starts one, and one file of the others does.
+func TestTheServerOpensNoTerminal(t *testing.T) {
+	opening := func(tags ...string) []string {
+		t.Helper()
+		with := build.Default
+		with.BuildTags = tags
+		built, err := with.ImportDir(".", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := []string{}
+		for _, name := range built.GoFiles {
+			file, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ast.Inspect(file, func(n ast.Node) bool {
+				if named, ok := n.(*ast.SelectorExpr); ok && named.Sel.Name == "Open" {
+					if from, ok := named.X.(*ast.Ident); ok && from.Name == "terminal" {
+						files = append(files, name)
+					}
+				}
+				return true
+			})
+		}
+		return files
+	}
+	if got := opening("demo"); !slices.Equal(got, []string{"dialogs.go"}) {
+		t.Errorf("the files that open a terminal for the window are %v", got)
+	}
+	if got := opening("server", "demo"); len(got) != 0 {
+		t.Errorf("with the server tag, %v would open a terminal", got)
 	}
 }
 

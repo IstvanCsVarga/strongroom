@@ -11,6 +11,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/IstvanCsVarga/strongroom/internal/app"
+	"github.com/IstvanCsVarga/strongroom/internal/terminal"
 )
 
 // pause is how long a question has to be there before anybody can say yes to it.
@@ -101,3 +102,6 @@ func openPath(wails *application.App, window application.Window, title, ext stri
 	}
 	return path, err
 }
+
+// openTerminal starts the system's own terminal for a vault, in a new window.
+func openTerminal(v terminal.Values) ([]string, error) { return terminal.Open(v) }
