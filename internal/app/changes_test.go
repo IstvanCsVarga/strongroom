@@ -81,6 +81,10 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 	_, protection := f.Protection(ctx, vault)
 	_, roles := f.EligibleRoles(ctx, vault)
 	_, activate := f.ActivateRole(ctx, vault, "a", 60, "")
+	_, removeKey := f.DeleteKey(ctx, vault, "a")
+	_, removeCertificate := f.DeleteCertificate(ctx, vault, "a")
+	_, createKey := f.CreateKey(ctx, vault, azure.KeySpec{Name: "a", Kind: "RSA", Size: 2048})
+	_, renewKey := f.NewKeyVersion(ctx, vault, "a")
 	return map[string]error{
 		"Items": items, "Versions": versions, "Reveal": reveal, "Copy": copied, "KeyDetails": key, "CertificateDetails": certificate,
 		"OpenPortal": f.OpenPortal(ctx, vault, azure.Secret, "a"), "OpenPortal of the vault": f.OpenPortal(ctx, vault, "", ""),
@@ -91,6 +95,7 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 		"CopySecrets": copyFrom, "CopySecrets to it": copyTo, "DeleteSecrets": removeSeveral, "EnableSecrets": enable,
 		"Compare": compare, "Compare with it": compareWith, "CompareValues": values, "CompareValues with it": valuesWith,
 		"EligibleRoles": roles, "ActivateRole": activate,
+		"DeleteKey": removeKey, "DeleteCertificate": removeCertificate, "CreateKey": createKey, "NewKeyVersion": renewKey,
 	}
 }
 
@@ -292,6 +297,20 @@ var (
 		"a deletion": {func(f *fixture, ctx context.Context) (bool, error) {
 			return f.DeleteSecret(ctx, "payments-prod", "api-key-00")
 		}, []string{"payments-prod", "Delete api-key-00", "all 2 versions", "90 days"}, 1},
+		"a deletion of a key": {func(f *fixture, ctx context.Context) (bool, error) {
+			return f.DeleteKey(ctx, "payments-prod", "signing")
+		}, []string{"payments-prod", "Delete the key signing", "its only version", "cannot be read", "nothing can be signed", "may not start again", "90 days", "gone for good", "can end that time sooner"}, 1},
+		"a deletion of a certificate": {func(f *fixture, ctx context.Context) (bool, error) {
+			return f.DeleteCertificate(ctx, "payments-prod", "web")
+		}, []string{"payments-prod", "Delete the certificate web", "its only version", "its key and its secret", "stops working", "90 days"}, 1},
+		"a new key": {func(f *fixture, ctx context.Context) (bool, error) {
+			i, err := f.CreateKey(ctx, "payments-prod", azure.KeySpec{Name: "new-key", Kind: "RSA", Size: 3072})
+			return i != nil, err
+		}, []string{"payments-prod", "Create the key new-key", "an RSA key of 3072 bits", "switched on at once", "encrypt, decrypt, sign, verify, wrapKey, unwrapKey"}, 1},
+		"a new version of a key": {func(f *fixture, ctx context.Context) (bool, error) {
+			i, err := f.NewKeyVersion(ctx, "payments-prod", "signing")
+			return i != nil, err
+		}, []string{"payments-prod", "new version of the key signing", "an EC key on the curve P-256", "stay", "can still be checked", "takes the new one"}, 1},
 		"bringing a secret back": {func(f *fixture, ctx context.Context) (bool, error) {
 			old := &fakeazure.Object{Name: "old-key", Versions: []*fakeazure.Version{{ID: versionA, Value: "x"}}}
 			f.azure.Change(func() { f.vaults[0].Deleted = []*fakeazure.Deleted{{Object: old}} })
@@ -1101,7 +1120,11 @@ func TestQuestionsNeedRealNames(t *testing.T) {
 		_, err15 := f.RecoverCertificate(t.Context(), "payments-prod", name)
 		_, err16 := f.PurgeKey(t.Context(), "payments-prod", name)
 		_, err17 := f.PurgeCertificate(t.Context(), "payments-prod", name)
-		for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8, err9, err10, err11, err12, err13, err14, err15, err16, err17} {
+		_, err18 := f.DeleteKey(t.Context(), "payments-prod", name)
+		_, err19 := f.DeleteCertificate(t.Context(), "payments-prod", name)
+		_, err20 := f.CreateKey(t.Context(), "payments-prod", azure.KeySpec{Name: name, Kind: "RSA", Size: 2048})
+		_, err21 := f.NewKeyVersion(t.Context(), "payments-prod", name)
+		for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8, err9, err10, err11, err12, err13, err14, err15, err16, err17, err18, err19, err20, err21} {
 			if err == nil {
 				t.Errorf("%d accepted %q", i+1, name)
 			}

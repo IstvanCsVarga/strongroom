@@ -18,11 +18,15 @@ type EligibleRole struct {
 	// Handle stands for the role when the window asks to activate it. Where the
 	// role is for and what Azure calls it stay in Go: the window could send
 	// back any other.
-	Handle string      `json:"handle"`
-	Name   string      `json:"name"`  // as Azure calls it
-	Place  azure.Place `json:"place"` // how far it reaches
-	Where  string      `json:"where"` // that in words, such as "the whole subscription Production"
-	Until  *time.Time  `json:"until"` // when the user stops being eligible, if Azure says
+	Handle string       `json:"handle"`
+	Name   string       `json:"name"`  // as Azure calls it
+	Place  azure.Place  `json:"place"` // how far it reaches
+	Where  string       `json:"where"` // that in words, such as "the whole subscription Production"
+	Reads  []azure.Kind `json:"reads"` // what of the vault it opens: some of secrets, keys and certificates
+	// Values tells whether it reads the values of the secrets that it opens,
+	// and not their names alone.
+	Values bool       `json:"values"`
+	Until  *time.Time `json:"until"` // when the user stops being eligible, if Azure says
 }
 
 // Eligibility is what Azure has for somebody whom a vault refuses for a
@@ -69,7 +73,7 @@ func (s *Service) EligibleRoles(ctx context.Context, vault string) (Eligibility,
 		case azure.InManagement:
 			where = "the whole management group " + r.Where
 		}
-		found.Roles = append(found.Roles, EligibleRole{handle, r.Role, r.Place, where, r.Until})
+		found.Roles = append(found.Roles, EligibleRole{handle, r.Role, r.Place, where, r.Reads, r.Values, r.Until})
 	}
 	return found, nil
 }
@@ -102,7 +106,9 @@ func (s *Service) ActivateRole(ctx context.Context, vault, handle string, minute
 	c.mu.Unlock()
 	switch {
 	case !found || o.vault != strings.ToLower(v.Name):
-		return nil, s.fail(c, fmt.Errorf("Strongroom has not found this role for %s. Look for the roles again", v.Name))
+		// With a reason of its own: the window looks for the roles again for it,
+		// and does not have to know this sentence.
+		return nil, failure{&Problem{Reason: azure.UnknownRole, Message: fmt.Sprintf("Strongroom has not found this role for %s. Look for the roles again", v.Name)}}
 	case minutes < shortest || minutes > longest:
 		return nil, s.fail(c, errors.New("a role can be active for 30 minutes to 8 hours"))
 	case why != "" && !azure.Shown(why, 500):
@@ -170,11 +176,12 @@ func span(minutes int) string {
 }
 
 // said puts what has become of a request in words that say what to do next.
-// None of them are Azure's.
+// None of them are Azure's, and none says that the vault opens: a role can be
+// for a part of what is in it.
 func said(a azure.Activation) string {
 	switch a.Outcome {
 	case azure.Active:
-		return "The role is active. Azure can take some minutes until the vault opens."
+		return "The role is active. Azure can take some minutes until it works."
 	case azure.Waiting:
 		return "Azure has the request, but somebody has to approve it before the role is active. Ask whoever approves this role, then try the vault again."
 	case azure.Started:
@@ -192,7 +199,7 @@ func said(a azure.Activation) string {
 	case azure.Denied:
 		return "Azure says that the request was denied. Ask whoever approves this role."
 	case azure.AlreadyActive:
-		return "Azure says that this role is active already. It can take some minutes until the vault opens."
+		return "Azure says that this role is active already. It can take some minutes until it works."
 	case azure.NotEligible:
 		return "Azure says that you are not eligible for this role any more. Ask whoever gave it to you."
 	}

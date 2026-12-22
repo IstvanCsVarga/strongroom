@@ -37,7 +37,7 @@ const date = (field: string | null, was?: string | null) => (was && field === lo
 const wrong = (why: string | false) => (field: HTMLInputElement | HTMLTextAreaElement | null) => field?.setCustomValidity(why || "");
 
 /** reveal brings something new into view, once. */
-const reveal = (e: HTMLElement | null) => e?.scrollIntoView({ block: "nearest" });
+export const reveal = (e: HTMLElement | null) => e?.scrollIntoView({ block: "nearest" });
 
 /** SecretDialog is where people type a new secret, a new version of one, or what describes a version. */
 export function SecretDialog({ vault, item, edit, older, saved, many, close }: Props) {

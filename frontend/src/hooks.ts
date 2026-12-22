@@ -14,8 +14,12 @@ type Answer<T> = { key: string; again: string; value?: T; problem?: Problem; bus
  * called. An empty key stands for nothing. It drops answers that nobody waits
  * for any more, and never returns what was loaded for another key. If only again
  * has changed, it returns the old value until there is a new one.
+ *
+ * It also loads again when looks changes. That only asks whether the answer is
+ * another one by now, as reload does: what there is stays until then, also a
+ * problem.
  */
-export function useLoad<T>(key: string, load: () => CancellablePromise<T>, { again = "", wait = 0 } = {}): Loaded<T> {
+export function useLoad<T>(key: string, load: () => CancellablePromise<T>, { again = "", wait = 0, looks = 0 } = {}): Loaded<T> {
   const [answer, setAnswer] = useState<Answer<T>>({ key, again, busy: true });
   const [tries, setTries] = useState(0);
   const now = answer.key !== key ? { busy: true } : answer.again !== again ? { value: answer.value, busy: true } : answer;
@@ -33,7 +37,7 @@ export function useLoad<T>(key: string, load: () => CancellablePromise<T>, { aga
       clearTimeout(timer);
       stop.abort();
     };
-  }, [key, again, tries]);
+  }, [key, again, tries, looks]);
   const reload = useCallback(() => setTries((n) => n + 1), []);
   return { ...now, reload };
 }
