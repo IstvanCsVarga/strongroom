@@ -123,9 +123,15 @@ func read(file []byte, password string) (Importable, error) {
 	var certs []*x509.Certificate
 	var err error
 	isPEM := bytes.Contains(file, []byte("-----BEGIN "))
-	if isPEM {
+	switch {
+	case isPEM:
 		key, certs, err = readPEM(file)
-	} else {
+	// A PKCS #12 file wants its password in a form that has a place for the
+	// first 65,536 characters of Unicode and for no other. What opens the
+	// file stops at any other before it has looked at the file.
+	case strings.ContainsFunc(password, func(r rune) bool { return r > 0xFFFF }):
+		return Importable{}, &finding{WrongPassword, "the password has a character, such as an emoji, that Strongroom cannot open a file with. If it is the right password, the file needs another one before Strongroom can import it"}
+	default:
 		var first *x509.Certificate
 		key, first, certs, err = openPFX(file, password)
 		certs = append([]*x509.Certificate{first}, certs...)

@@ -151,6 +151,26 @@ func TestOpenCertificateWithTheWrongPassword(t *testing.T) {
 	if p := Explain(err); p == nil || p.Reason != WrongPassword || strings.Contains(err.Error(), "hunter2") {
 		t.Errorf("got %+v", p)
 	}
+	// A file wants its password in a form that has no place for a character
+	// from beyond the first 65,536 of Unicode, such as an emoji, and what
+	// opens the file stops at one before it has looked at the file. That is
+	// told as what it is, and as a matter of the password: the file stays, and
+	// somebody can type another one.
+	file := must(pkcs12.Modern.Encode(key, cert, nil, "hunter2"))
+	for _, password := range []string{"hunter2\U0001F600", "\U0001F600", "\U00020000", "a\U0010FFFFb"} {
+		_, err := OpenCertificate(t.Context(), file, password)
+		if p := Explain(err); p == nil || p.Reason != WrongPassword || !strings.Contains(p.Message, "such as an emoji") || strings.Contains(err.Error(), password) || strings.ContainsFunc(err.Error(), func(r rune) bool { return r > 0xFFFF }) {
+			t.Errorf("%q: got %+v", password, p)
+		}
+	}
+	// The last character that such a form has a place for is no trouble.
+	if _, err := OpenCertificate(t.Context(), must(pkcs12.Modern.Encode(key, cert, nil, "hunter2\uFFFD")), "hunter2\uFFFD"); err != nil {
+		t.Error(err)
+	}
+	// PEM has no password, so whatever is typed for it is not looked at.
+	if _, err := OpenCertificate(t.Context(), []byte(asPEM(key, cert)), "hunter2\U0001F600"); err != nil {
+		t.Error(err)
+	}
 }
 
 // Whoever made a file can have put anything into it. Strongroom takes a file

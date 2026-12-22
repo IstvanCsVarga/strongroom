@@ -382,7 +382,8 @@ func TestImportCertificate(t *testing.T) {
 	if _, err := f.ChooseCertificateFile(ctx, vault); err != nil {
 		t.Fatal(err)
 	}
-	for _, password := range []string{"", "hunter3", "HUNTER2"} {
+	// One with an emoji is a wrong password as well, whatever the file wants.
+	for _, password := range []string{"", "hunter3", "HUNTER2", "hunter2\U0001F600"} {
 		got, err := f.ImportCertificate(ctx, vault, "imported", password)
 		if got != nil || reason(err) != azure.WrongPassword || password != "" && strings.Contains(err.Error(), password) || f.kept() == nil {
 			t.Errorf("%q: got %+v, %v", password, got, err)
