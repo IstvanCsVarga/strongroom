@@ -102,6 +102,10 @@ var keyChanges = map[string]struct {
 		_, err := c.CreateCertificate(ctx, "myvault", wanted(nil))
 		return err
 	}, "certificates/create/action"},
+	"ImportCertificate": {func(ctx context.Context, c *Client) error {
+		_, err := c.ImportCertificate(ctx, "myvault", "new", chosen)
+		return err
+	}, "certificates/import/action"},
 }
 
 // A change to a key or a certificate that Azure refuses is told as what the

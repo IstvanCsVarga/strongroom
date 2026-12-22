@@ -40,6 +40,9 @@ const (
 	NoCLI       Reason = "no-cli"     // the Azure CLI is not installed
 	OtherUser   Reason = "other-user" // the Azure CLI is signed in as someone else by now
 	Other       Reason = "other"
+	// WrongPassword is for a file with a certificate that its password does
+	// not open, or that needs one.
+	WrongPassword Reason = "wrong-password"
 )
 
 type Problem struct {

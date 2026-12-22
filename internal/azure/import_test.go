@@ -1,0 +1,565 @@
+package azure
+
+import (
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"math/big"
+	"net"
+	"net/http"
+	"net/url"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"software.sslmate.com/src/go-pkcs12"
+
+	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
+)
+
+// signed makes a certificate that signs itself, as change wants it.
+func signed(key crypto.Signer, change func(*x509.Certificate)) *x509.Certificate {
+	c := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: "new.example"}, NotBefore: t0, NotAfter: t0.AddDate(50, 0, 0)}
+	if change != nil {
+		change(c)
+	}
+	return must(x509.ParseCertificate(must(x509.CreateCertificate(rand.Reader, c, c, key.Public(), key))))
+}
+
+// chosen is a file that somebody has chosen for an import and opened with its
+// password: a certificate for new.example with its key.
+var chosen = func() Importable {
+	key := ecKey(elliptic.P256())
+	return must(OpenCertificate(context.Background(), must(pkcs12.Modern.Encode(key, signed(key, nil), nil, "hunter2")), "hunter2"))
+}()
+
+// thumbprint is how Strongroom shows the SHA-256 of a certificate.
+func thumbprint(c *x509.Certificate) string {
+	sum := sha256.Sum256(c.Raw)
+	return strings.ToUpper(hex.EncodeToString(sum[:]))
+}
+
+// A file for an import is a PKCS #12 file, old or new, with a password or
+// without, or PEM. It has one private key and the certificate that belongs to
+// it, and other certificates can come along, in any order. What Strongroom
+// tells about it is what the certificate with the key says.
+func TestOpenCertificate(t *testing.T) {
+	root := issue(t, "root", ecKey(elliptic.P256()), nil)
+	intermediate := issue(t, "intermediate", ecKey(elliptic.P384()), &root)
+	leaf := issue(t, "shop.contoso.com", ecKey(elliptic.P256()), &intermediate)
+	rsaKey := must(rsa.GenerateKey(rand.Reader, 2048))
+	rsaLeaf := issue(t, "shop.contoso.com", rsaKey, &intermediate)
+	chain := []*x509.Certificate{intermediate.cert, root.cert}
+	block := func(kind string, der []byte) string {
+		return string(pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der}))
+	}
+	says := func(c *x509.Certificate, isPEM bool, others int) Importable {
+		return Importable{PEM: isPEM, Subject: "CN=shop.contoso.com", Names: []string{}, NotBefore: c.NotBefore, NotAfter: c.NotAfter, Thumbprint: thumbprint(c), Others: others}
+	}
+	for name, tt := range map[string]struct {
+		file     []byte
+		password string
+		want     Importable
+	}{
+		"a PFX":                      {must(pkcs12.Modern.Encode(leaf.key, leaf.cert, chain, "hunter2")), "hunter2", says(leaf.cert, false, 2)},
+		"a PFX as it was made once":  {must(pkcs12.LegacyRC2.Encode(leaf.key, leaf.cert, chain, "hunter2")), "hunter2", says(leaf.cert, false, 2)},
+		"a PFX as Windows made them": {must(pkcs12.LegacyDES.Encode(leaf.key, leaf.cert, nil, "hunter2")), "hunter2", says(leaf.cert, false, 0)},
+		"a PFX as it is made now":    {must(pkcs12.Modern2026.Encode(leaf.key, leaf.cert, chain, "hunter2")), "hunter2", says(leaf.cert, false, 2)},
+		"a PFX without a password":   {must(pkcs12.Modern.Encode(leaf.key, leaf.cert, chain, "")), "", says(leaf.cert, false, 2)},
+		"a PFX that hides nothing":   {must(pkcs12.Passwordless.Encode(leaf.key, leaf.cert, chain, "")), "", says(leaf.cert, false, 2)},
+		"a PFX with an RSA key":      {must(pkcs12.Modern.Encode(rsaKey, rsaLeaf.cert, chain, "hunter2")), "hunter2", says(rsaLeaf.cert, false, 2)},
+		"a PFX with its chain first": {must(pkcs12.Modern.Encode(leaf.key, root.cert, []*x509.Certificate{intermediate.cert, leaf.cert}, "hunter2")), "hunter2", says(leaf.cert, false, 2)},
+		"PEM":                        {[]byte(asPEM(leaf.key, leaf.cert, intermediate.cert, root.cert)), "", says(leaf.cert, true, 2)},
+		"PEM with the key last":      {[]byte(asPEM(nil, root.cert, intermediate.cert, leaf.cert) + asPEM(leaf.key)), "", says(leaf.cert, true, 2)},
+		"PEM with an RSA key":        {[]byte(asPEM(rsaKey, rsaLeaf.cert)), "", says(rsaLeaf.cert, true, 0)},
+		"PEM with a password given":  {[]byte(asPEM(leaf.key, leaf.cert)), "hunter2", says(leaf.cert, true, 0)},
+		"PEM with a key as OpenSSL made them": {
+			[]byte(block("RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(rsaKey)) + asPEM(nil, rsaLeaf.cert)), "", says(rsaLeaf.cert, true, 0),
+		},
+		"PEM with an EC key as OpenSSL makes them": {
+			[]byte(block("EC PARAMETERS", []byte{6, 8, 42, 134, 72, 206, 61, 3, 1, 7}) + block("EC PRIVATE KEY", must(x509.MarshalECPrivateKey(leaf.key.(*ecdsa.PrivateKey)))) + asPEM(nil, leaf.cert)), "", says(leaf.cert, true, 0),
+		},
+		"PEM with words around it": {
+			[]byte("Bag Attributes\n    localKeyID: 01 00 00 00\nsubject=CN = shop.contoso.com\n" + asPEM(nil, leaf.cert) + "Bag Attributes\nKey Attributes: <No Attributes>\n" + asPEM(leaf.key) + "\nthat was all\n"), "", says(leaf.cert, true, 0),
+		},
+		"PEM as Windows writes lines": {[]byte(strings.ReplaceAll(asPEM(leaf.key, leaf.cert, intermediate.cert), "\n", "\r\n")), "", says(leaf.cert, true, 1)},
+	} {
+		got, err := OpenCertificate(t.Context(), tt.file, tt.password)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		got.cer, got.content, got.password = nil, Value{}, Value{}
+		if !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("%s: got %+v, want %+v", name, got, tt.want)
+		}
+	}
+
+	// The names are those that the certificate is for, of every kind.
+	key := ecKey(elliptic.P256())
+	named := signed(key, func(c *x509.Certificate) {
+		c.Subject = pkix.Name{CommonName: "shop.contoso.com", Organization: []string{"Contoso, Ltd."}, Country: []string{"HU"}}
+		c.DNSNames, c.IPAddresses = []string{"shop.contoso.com", "*.contoso.com"}, []net.IP{net.ParseIP("192.0.2.7"), net.ParseIP("2001:db8::7")}
+		c.EmailAddresses, c.URIs = []string{"ada@contoso.com"}, []*url.URL{must(url.Parse("spiffe://contoso.com/shop"))}
+		c.NotBefore, c.NotAfter = t0.AddDate(-2, 0, 0), t0.AddDate(-1, 0, 0)
+	})
+	got, err := OpenCertificate(t.Context(), []byte(asPEM(key, named)), "")
+	names := []string{"shop.contoso.com", "*.contoso.com", "192.0.2.7", "2001:db8::7", "ada@contoso.com", "spiffe://contoso.com/shop"}
+	if err != nil || got.Subject != `CN=shop.contoso.com,O=Contoso\, Ltd.,C=HU` || !slices.Equal(got.Names, names) || !got.NotBefore.Equal(t0.AddDate(-2, 0, 0)) || !got.NotAfter.Equal(t0.AddDate(-1, 0, 0)) {
+		t.Errorf("got %+v, %v", got, err)
+	}
+}
+
+// A file that needs its password, or another one, is told as that, so that
+// somebody can type it once more. The error does not say what was typed.
+func TestOpenCertificateWithTheWrongPassword(t *testing.T) {
+	key := ecKey(elliptic.P256())
+	cert := signed(key, nil)
+	for name, encoder := range map[string]*pkcs12.Encoder{"new": pkcs12.Modern, "old": pkcs12.LegacyDES, "newest": pkcs12.Modern2026} {
+		file := must(encoder.Encode(key, cert, nil, "hunter2"))
+		for _, password := range []string{"", "hunter3", "Hunter2", "hunter2 ", strings.Repeat("hunter2", 1000)} {
+			_, err := OpenCertificate(t.Context(), file, password)
+			if p := Explain(err); p == nil || p.Reason != WrongPassword || password != "" && strings.Contains(err.Error(), password) || strings.Contains(err.Error(), "hunter") {
+				t.Errorf("%s, %q: got %+v", name, password, p)
+			}
+		}
+		if _, err := OpenCertificate(t.Context(), file, "hunter2"); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// A file without a password does not open with one.
+	_, err := OpenCertificate(t.Context(), must(pkcs12.Modern.Encode(key, cert, nil, "")), "hunter2")
+	if p := Explain(err); p == nil || p.Reason != WrongPassword || strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("got %+v", p)
+	}
+}
+
+// Whoever made a file can have put anything into it. Strongroom takes a file
+// that has one private key of a kind that Key Vault takes, one certificate
+// that belongs to that key, and no more than ten certificates in all, and that
+// is no larger than a megabyte. Whatever else it is, the error says what is
+// wrong with the file, in Strongroom's words, and nothing that the file says.
+func TestOpenCertificateRefuses(t *testing.T) {
+	key, other := ecKey(elliptic.P256()), ecKey(elliptic.P256())
+	cert := signed(key, func(c *x509.Certificate) { c.Subject.CommonName = "hunter2.example" })
+	again := signed(key, func(c *x509.Certificate) { c.Subject.CommonName = "hunter2.example" })
+	_, edKey, _ := ed25519.GenerateKey(rand.Reader)
+	edCert := signed(edKey, func(c *x509.Certificate) { c.Subject.CommonName = "hunter2.example" })
+	var many []*x509.Certificate
+	for range 10 {
+		many = append(many, signed(other, func(c *x509.Certificate) { c.Subject.CommonName = "hunter2.example" }))
+	}
+	block := func(kind string, der []byte, headers map[string]string) string {
+		return string(pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der, Headers: headers}))
+	}
+	pkcs8 := must(x509.MarshalPKCS8PrivateKey(key))
+	pfx := must(pkcs12.Modern.Encode(key, cert, nil, ""))
+	for name, tt := range map[string]struct {
+		file []byte
+		want string
+	}{
+		"nothing":             {nil, "neither"},
+		"something else":      {[]byte("hunter2 hunter2 hunter2"), "neither"},
+		"a certificate alone": {cert.Raw, "neither"},
+		"half a PFX":          {pfx[:len(pfx)/2], "neither"},
+		"a PFX and more":      {append(slices.Clone(pfx), 0), "neither"},
+		"too much":            {bytes.Repeat([]byte("hunter2 "), CertificateFileSize/8+1), "larger than 1 MiB"},
+		"too much PEM":        {[]byte(asPEM(key, cert) + strings.Repeat("hunter2\n", CertificateFileSize/8)), "larger than 1 MiB"},
+
+		"PEM without a key":              {[]byte(asPEM(nil, cert)), "no private key"},
+		"PEM without a certificate":      {[]byte(asPEM(key)), "no certificate"},
+		"PEM with two keys":              {[]byte(asPEM(key, cert) + asPEM(other)), "more than one private key"},
+		"PEM with the same key twice":    {[]byte(asPEM(key, cert) + asPEM(key)), "more than one private key"},
+		"PEM with a key that is locked":  {[]byte(block("ENCRYPTED PRIVATE KEY", pkcs8, nil) + asPEM(nil, cert)), "encrypted"},
+		"PEM with a key locked as once":  {[]byte(block("RSA PRIVATE KEY", pkcs8, map[string]string{"Proc-Type": "4,ENCRYPTED", "DEK-Info": "AES-256-CBC,00"}) + asPEM(nil, cert)), "encrypted"},
+		"PEM with a locked key and one":  {[]byte(asPEM(key, cert) + block("ENCRYPTED PRIVATE KEY", pkcs8, nil)), "encrypted"},
+		"PEM with half a key":            {[]byte(block("PRIVATE KEY", pkcs8[:len(pkcs8)/2], nil) + asPEM(nil, cert)), "private key in the file cannot be read"},
+		"PEM with a key of another form": {[]byte(block("RSA PRIVATE KEY", pkcs8, nil) + asPEM(nil, cert)), "private key in the file cannot be read"},
+		"PEM with half a certificate":    {[]byte(asPEM(key) + block("CERTIFICATE", cert.Raw[:len(cert.Raw)/2], nil)), "certificate in the file cannot be read"},
+		"PEM with another one's key":     {[]byte(asPEM(other, cert)), "no certificate in the file belongs"},
+		"PEM with two for the key":       {[]byte(asPEM(key, cert, again)), "more than one certificate in the file belongs"},
+		"PEM with eleven certificates":   {[]byte(asPEM(key, append([]*x509.Certificate{cert}, many...)...)), "more than 10 certificates"},
+		"PEM with a key of another kind": {[]byte(asPEM(edKey, edCert)), "neither an RSA nor an EC key"},
+
+		"a PFX with another one's key":     {must(pkcs12.Modern.Encode(other, cert, nil, "")), "no certificate in the file belongs"},
+		"a PFX with two for the key":       {must(pkcs12.Modern.Encode(key, cert, []*x509.Certificate{again}, "")), "more than one certificate in the file belongs"},
+		"a PFX with eleven certificates":   {must(pkcs12.Modern.Encode(key, cert, many, "")), "more than 10 certificates"},
+		"a PFX with a key of another kind": {must(pkcs12.Modern.Encode(edKey, edCert, nil, "")), "neither an RSA nor an EC key"},
+		"a PFX of certificates only":       {must(pkcs12.Modern.EncodeTrustStore([]*x509.Certificate{cert}, "")), "neither"},
+	} {
+		got, err := OpenCertificate(t.Context(), tt.file, "")
+		if p := Explain(err); p == nil || p.Reason != Other || !strings.Contains(p.Message, tt.want) || strings.Contains(err.Error(), "hunter2") || !reflect.DeepEqual(got, Importable{}) {
+			t.Errorf("%s: got %+v, %+v, want something about %q", name, got, p, tt.want)
+		}
+	}
+	// Ten certificates are not too many.
+	if got, err := OpenCertificate(t.Context(), []byte(asPEM(key, append([]*x509.Certificate{cert}, many[1:]...)...)), ""); err != nil || got.Others != 9 {
+		t.Errorf("ten certificates: got %+v, %v", got, err)
+	}
+}
+
+// A file says how often its password is to be stirred before it opens, and
+// whoever made it can ask for more than anybody waits for. The library goes by
+// what the file says. So opening has an end, and one file is opened at a time:
+// a file that asks for too much keeps one processor busy and no more, until it
+// is done or Strongroom quits.
+func TestOpeningACertificateHasAnEnd(t *testing.T) {
+	key := ecKey(elliptic.P256())
+	cert := signed(key, nil)
+	good := must(pkcs12.Modern.Encode(key, cert, nil, "hunter2"))
+	slow := must(pkcs12.Modern.WithIterations(2_000_000).Encode(key, cert, nil, "hunter2"))
+	defer func(was time.Duration) { opening = was }(opening)
+	opening = 20 * time.Millisecond
+
+	start := time.Now()
+	_, err := OpenCertificate(t.Context(), slow, "hunter2")
+	if p := Explain(err); p == nil || p.Reason != Other || !strings.Contains(p.Message, "too long to open") || strings.Contains(err.Error(), "hunter2") || time.Since(start) > 5*time.Second {
+		t.Fatalf("got %+v after %v", p, time.Since(start))
+	}
+	// Until it is done, no other file is opened.
+	_, err = OpenCertificate(t.Context(), good, "hunter2")
+	if p := Explain(err); p == nil || p.Reason != Other || !strings.Contains(p.Message, "still") {
+		t.Errorf("got %+v while a file is being opened", p)
+	}
+	// Whoever gives up does not wait for it either.
+	ctx, giveUp := context.WithCancel(t.Context())
+	giveUp()
+	if _, err := OpenCertificate(ctx, good, "hunter2"); err == nil || !strings.Contains(err.Error(), "canceled") {
+		t.Errorf("got %v from a call that was given up", err)
+	}
+	opening = time.Minute
+	if _, err := OpenCertificate(t.Context(), good, "hunter2"); err != nil {
+		t.Errorf("once the slow file is done: %v", err)
+	}
+	// A file that takes its time and no more opens.
+	if got, err := OpenCertificate(t.Context(), slow, "hunter2"); err != nil || got.Thumbprint != thumbprint(cert) {
+		t.Errorf("got %+v, %v", got, err)
+	}
+}
+
+// What reads a file can stumble over what is in it. That ends the import, and
+// not Strongroom.
+func TestOpeningACertificateThatBreaksTheReader(t *testing.T) {
+	file := must(pkcs12.Modern.Encode(ecKey(elliptic.P256()), must(x509.ParseCertificate(chosen.cer)), nil, ""))
+	openPFX = func([]byte, string) (any, *x509.Certificate, []*x509.Certificate, error) { panic("hunter2") }
+	_, err := OpenCertificate(t.Context(), file, "")
+	openPFX = pkcs12.DecodeChain
+	if p := Explain(err); p == nil || p.Reason != Other || !strings.Contains(p.Message, "neither") || strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("got %+v", p)
+	}
+	// And the next file is opened.
+	if _, err := OpenCertificate(t.Context(), file, ""); err == nil || !strings.Contains(err.Error(), "belongs") {
+		t.Errorf("got %v", err)
+	}
+}
+
+// Neither the password nor the private key shows where an Importable is
+// printed or sent.
+func TestAnImportableDoesNotPrint(t *testing.T) {
+	key := ecKey(elliptic.P256())
+	cert := signed(key, nil)
+	for name, file := range map[string][]byte{"a PFX": must(pkcs12.Modern.Encode(key, cert, nil, "hunter2")), "PEM": []byte(asPEM(key, cert))} {
+		got, err := OpenCertificate(t.Context(), file, "hunter2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		secret := base64.StdEncoding.EncodeToString(must(x509.MarshalPKCS8PrivateKey(key)))[:40]
+		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q"} {
+			if text := fmt.Sprintf(verb, got); strings.Contains(text, "hunter2") || strings.Contains(text, secret) || strings.Contains(text, "PRIVATE KEY") {
+				t.Errorf("%s: %s prints %s", name, verb, text)
+			}
+		}
+		if text, err := json.Marshal(got); err != nil || strings.Contains(string(text), "hunter2") || strings.Contains(string(text), "PRIVATE") {
+			t.Errorf("%s: as JSON it is %s, %v", name, text, err)
+		}
+	}
+}
+
+// An import sends the file as it is with its password, if it is a PKCS #12
+// file, because Azure needs the password to open it. Of a PEM file it sends
+// what Strongroom has read: the key in the form that Key Vault takes, then the
+// certificate that belongs to it, then the others, and nothing else that the
+// file says. Azure is told that such a file is PEM. The certificate is
+// switched on.
+func TestImportCertificate(t *testing.T) {
+	root := issue(t, "root", ecKey(elliptic.P256()), nil)
+	leaf := issue(t, "shop.contoso.com", ecKey(elliptic.P256()), &root)
+	rsaKey := must(rsa.GenerateKey(rand.Reader, 2048))
+	rsaLeaf := issue(t, "shop.contoso.com", rsaKey, &root)
+	on := map[string]any{"enabled": true}
+	asPFX := func(file []byte, password string) map[string]any {
+		body := map[string]any{"value": base64.StdEncoding.EncodeToString(file), "attributes": on}
+		if password != "" {
+			body["pwd"] = password
+		}
+		return body
+	}
+	isPEM := func(text string) map[string]any {
+		return map[string]any{"value": text, "attributes": on, "policy": map[string]any{"secret_props": map[string]any{"contentType": "application/x-pem-file"}}}
+	}
+	withPassword := must(pkcs12.Modern.Encode(leaf.key, leaf.cert, []*x509.Certificate{root.cert}, "hunter2"))
+	without := must(pkcs12.Modern.Encode(rsaKey, rsaLeaf.cert, nil, ""))
+	chainFirst := must(pkcs12.LegacyDES.Encode(leaf.key, root.cert, []*x509.Certificate{leaf.cert}, "hunter2"))
+	for name, tt := range map[string]struct {
+		file     []byte
+		password string
+		cert     *x509.Certificate
+		kind     string
+		want     map[string]any
+	}{
+		"a PFX":                      {withPassword, "hunter2", leaf.cert, "EC P-256", asPFX(withPassword, "hunter2")},
+		"a PFX without a password":   {without, "", rsaLeaf.cert, "RSA 2048", asPFX(without, "")},
+		"a PFX with its chain first": {chainFirst, "hunter2", leaf.cert, "EC P-256", asPFX(chainFirst, "hunter2")},
+		"PEM":                        {[]byte(asPEM(leaf.key, leaf.cert, root.cert)), "", leaf.cert, "EC P-256", isPEM(asPEM(leaf.key, leaf.cert, root.cert))},
+		"PEM in another order, with words, a key as OpenSSL made them, and lines as Windows writes them": {
+			[]byte(strings.ReplaceAll("hunter3\n"+asPEM(nil, root.cert)+"subject=hunter3\n"+string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rsaKey)}))+asPEM(nil, rsaLeaf.cert), "\n", "\r\n")),
+			"hunter3", rsaLeaf.cert, "RSA 2048", isPEM(asPEM(rsaKey, rsaLeaf.cert, root.cert)),
+		},
+	} {
+		file, err := OpenCertificate(t.Context(), tt.file, tt.password)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		v := vault("myvault")
+		v.Keys = []*fakeazure.Object{key("other")}
+		az := fakeazure.New(v)
+		asked := asking(az)
+		client, _ := connect(az)
+		before := time.Now().Truncate(time.Second)
+		i, err := client.ImportCertificate(t.Context(), "myvault", "new", file)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var asks map[string]any
+		if err := json.Unmarshal(*asked, &asks); err != nil || !reflect.DeepEqual(asks, tt.want) {
+			t.Errorf("%s: asked for %s, %v", name, *asked, err)
+		}
+		if c := changes(az); !slices.Equal(c, []string{"POST myvault /certificates/new/import"}) {
+			t.Errorf("%s: sent %v", name, c)
+		}
+		if i.Kind != Certificate || i.Name != "new" || i.Version == "" || !i.Enabled || i.Created.Before(before) || i.Expires == nil || !i.Expires.Equal(tt.cert.NotAfter) {
+			t.Errorf("%s: got %+v", name, i)
+		}
+		// The vault has the certificate that the key is for, with its key.
+		info, err := client.CertificateDetails(t.Context(), "myvault", "new", "")
+		contentType := map[bool]string{false: "application/x-pkcs12", true: "application/x-pem-file"}[file.PEM]
+		if err != nil || info.Subject != "CN=shop.contoso.com" || info.Issuer != "CN=root" || !info.Exportable || info.ContentType != contentType || !info.NotAfter.Equal(tt.cert.NotAfter) {
+			t.Errorf("%s: the vault has %+v, %v", name, info, err)
+		}
+		if k, err := client.KeyDetails(t.Context(), "myvault", "new", ""); err != nil || k.Type != tt.kind {
+			t.Errorf("%s: its key is %+v, %v", name, k, err)
+		}
+		exported, password, err := client.PrivateCertificate(t.Context(), "myvault", "new", "")
+		if err != nil {
+			t.Fatalf("%s: it cannot be exported: %v", name, err)
+		}
+		if _, first, others, err := pkcs12.DecodeChain(exported, password.Reveal()); err != nil || !first.Equal(tt.cert) || len(others) != file.Others {
+			t.Errorf("%s: exported %v with %d others, %v", name, first.Subject, len(others), err)
+		}
+	}
+}
+
+// As a new certificate, an imported one does not become a version of a
+// certificate that is there, and only a list says that the name is free.
+func TestImportCertificateOnlyWhereTheNameIsFree(t *testing.T) {
+	v := stocked()
+	v.Secrets = append(v.Secrets, secret("s"))
+	az := fakeazure.New(v)
+	client, _ := connect(az)
+	for _, name := range []string{"cert", "CERT"} {
+		_, err := client.ImportCertificate(t.Context(), "myvault", name, chosen)
+		if p := Explain(err); p == nil || p.Reason != Exists || !strings.Contains(p.Message, "a certificate named "+name) {
+			t.Errorf("%s: got %+v", name, p)
+		}
+	}
+	if c := changes(az); len(c) != 0 {
+		t.Errorf("sent %v", c)
+	}
+	for _, name := range []string{"k", "s"} {
+		_, err := client.ImportCertificate(t.Context(), "myvault", name, chosen)
+		if p := Explain(err); p == nil || p.Reason != Other || !strings.Contains(p.Message, "already") {
+			t.Errorf("%s: got %+v", name, p)
+		}
+	}
+	if len(v.Certificates) != 1 || len(v.Certificates[0].Versions) != 1 || len(v.Keys) != 2 || len(v.Secrets) != 2 {
+		t.Errorf("the vault has %d certificates, %d keys and %d secrets", len(v.Certificates), len(v.Keys), len(v.Secrets))
+	}
+
+	for _, body := range []string{``, `{}`, `null`, `{"value":null}`, `{"value":[null]}`, `{"value":[{}]}`, `{"value":[{"id":"cert"}]}`} {
+		v := stocked()
+		az := fakeazure.New(v)
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" || r.URL.Path != "/certificates/cert/versions" {
+				return false
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+			return true
+		}
+		client, _ := connect(az)
+		_, err := client.ImportCertificate(t.Context(), "myvault", "cert", chosen)
+		if p := Explain(err); p == nil || p.Reason == Exists || p.Reason == Unsure || !strings.Contains(p.Message, "not imported") {
+			t.Errorf("%s: got %+v", body, p)
+		}
+		if c := changes(az); len(c) != 0 || len(v.Certificates[0].Versions) != 1 {
+			t.Errorf("%s: sent %v", body, c)
+		}
+	}
+
+	deleted := bin()
+	client, _ = connect(fakeazure.New(deleted))
+	for _, name := range []string{"old-cert", "old-key", "old-secret"} {
+		_, err := client.ImportCertificate(t.Context(), "myvault", name, chosen)
+		if p := Explain(err); p == nil || p.Reason != Deleted || !strings.Contains(p.Message, "deleted but recoverable") {
+			t.Errorf("%s: got %+v", name, p)
+		}
+	}
+	if len(deleted.Certificates) != 0 {
+		t.Errorf("the vault has %d certificates", len(deleted.Certificates))
+	}
+}
+
+// Nothing is imported that nobody has opened.
+func TestImportCertificateNeedsAFile(t *testing.T) {
+	az := fakeazure.New(vault("myvault"))
+	client, _ := connect(az)
+	if _, err := client.ImportCertificate(t.Context(), "myvault", "new", Importable{}); err == nil || len(az.Requests()) != 0 {
+		t.Errorf("got %v after %v", err, az.Requests())
+	}
+}
+
+// Azure's yes to an import names the certificate that it has made, in the
+// vault that was asked, and holds the certificate. A yes that names another
+// one, or holds another certificate than the one that the user was asked
+// about, is not a yes to what was asked. The error says nothing of what came
+// back.
+func TestAYesToAnImportSaysWhichCertificate(t *testing.T) {
+	const version = "/11111111111111111111111111111111"
+	cer := base64.StdEncoding.EncodeToString(chosen.cer)
+	another := base64.StdEncoding.EncodeToString(signed(ecKey(elliptic.P256()), nil).Raw)
+	for how, tt := range map[string]struct {
+		id, cer string
+		yes     bool
+	}{
+		"another name":             {"https://myvault.vault.azure.net/certificates/hunter2" + version, cer, false},
+		"a name that begins so":    {"https://myvault.vault.azure.net/certificates/new2" + version, cer, false},
+		"another vault":            {"https://hunter2.vault.azure.net/certificates/new" + version, cer, false},
+		"a vault that begins so":   {"https://myvault.vault.azure.net.example/certificates/new" + version, cer, false},
+		"another kind":             {"https://myvault.vault.azure.net/secrets/new" + version, cer, false},
+		"a deleted one":            {"https://myvault.vault.azure.net/deletedcertificates/new", cer, false},
+		"no address":               {"hunter2", cer, false},
+		"nothing":                  {"", cer, false},
+		"another certificate":      {"https://myvault.vault.azure.net/certificates/new" + version, another, false},
+		"no certificate":           {"https://myvault.vault.azure.net/certificates/new" + version, "", false},
+		"half the certificate":     {"https://myvault.vault.azure.net/certificates/new" + version, base64.StdEncoding.EncodeToString(chosen.cer[:len(chosen.cer)/2]), false},
+		"the certificate and more": {"https://myvault.vault.azure.net/certificates/new" + version, base64.StdEncoding.EncodeToString(append(slices.Clone(chosen.cer), 0)), false},
+		"other capitals":           {"https://MyVault.vault.azure.net/certificates/NEW" + version, cer, true},
+		"with the port of HTTPS":   {"https://myvault.vault.azure.net:443/certificates/new" + version, cer, true},
+		"as Azure writes it":       {"https://myvault.vault.azure.net/certificates/new" + version, cer, true},
+	} {
+		az := fakeazure.New(vault("myvault"))
+		sent := 0
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if !writes(r) {
+				return false
+			}
+			sent++
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": tt.id, "cer": tt.cer, "pwd": "hunter2", "attributes": map[string]any{"enabled": true}})
+			return true
+		}
+		client, _ := connect(az)
+		i, err := client.ImportCertificate(t.Context(), "myvault", "new", chosen)
+		if p := Explain(err); tt.yes != (p == nil) || p != nil && (p.Reason != Unsure || strings.Contains(err.Error(), "hunter2") || strings.Contains(err.Error(), "new2") || i.Name != "") {
+			t.Errorf("%s: got %+v, %+v", how, i, p)
+		}
+		if sent != 1 {
+			t.Errorf("%s: sent %d changes", how, sent)
+		}
+	}
+}
+
+// Azure gets the password of a file, and its answer could repeat it, as it
+// repeats a secret. No error does.
+func TestImportErrorsDoNotQuoteThePassword(t *testing.T) {
+	for name, answer := range map[string]struct {
+		status int
+		body   string
+	}{
+		"a yes that nobody expects":        {http.StatusCreated, `{"pwd":"hunter2","value":"hunter2"}`},
+		"a yes that is not one":            {http.StatusOK, `{"pwd":"hunter2","value":"hunter2"}`},
+		"a yes that nobody can read":       {http.StatusOK, `hunter2`},
+		"a no in a form that is not Azure": {http.StatusBadRequest, `{"code":"BadParameter","message":"hunter2 does not open it"}`},
+		"a fault":                          {http.StatusInternalServerError, `hunter2`},
+	} {
+		az := fakeazure.New(vault("myvault"))
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if !writes(r) {
+				return false
+			}
+			w.WriteHeader(answer.status)
+			_, _ = w.Write([]byte(answer.body))
+			return true
+		}
+		client, _ := connect(az)
+		client.options.Retry.MaxRetries = -1
+		if _, err := client.ImportCertificate(t.Context(), "myvault", "new", chosen); err == nil || strings.Contains(err.Error(), "hunter2") || Explain(err).Reason != Unsure {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}
+
+// Whatever Azure refuses about a file is its clear no, and is told in its
+// words: a password that does not open the file, a certificate that has
+// ended, a file that it cannot read.
+func TestAzureRefusesAnImport(t *testing.T) {
+	key := ecKey(elliptic.P256())
+	ended := signed(key, func(c *x509.Certificate) { c.NotBefore, c.NotAfter = t0.AddDate(-2, 0, 0), t0.AddDate(-1, 0, 0) })
+	open := func(file []byte, password string) Importable {
+		return must(OpenCertificate(t.Context(), file, password))
+	}
+	wrong := chosen
+	wrong.password = newValue("hunter3")
+	garbled := chosen
+	garbled.content = newValue("aHVudGVyMg==")
+	asPEM1 := open([]byte(asPEM(key, signed(key, nil))), "")
+	notPEM := asPEM1
+	notPEM.PEM = false
+	for name, tt := range map[string]struct {
+		file Importable
+		want string
+	}{
+		"a password that does not open it":   {wrong, "PKCS#12"},
+		"a file that is not one":             {garbled, "PKCS#12"},
+		"PEM that is not said to be PEM":     {notPEM, "PKCS#12"},
+		"a certificate that has ended":       {open([]byte(asPEM(key, ended)), ""), "expired"},
+		"a certificate that has ended, PFX":  {open(must(pkcs12.Modern.Encode(key, ended, nil, "")), ""), "expired"},
+		"a PFX that is said to be PEM":       {Importable{PEM: true, cer: chosen.cer, content: chosen.content}, "PEM format"},
+		"PEM with a line that Windows wrote": {Importable{PEM: true, cer: asPEM1.cer, content: newValue(strings.ReplaceAll(asPEM1.content.Reveal(), "\n", "\r\n"))}, "PEM format"},
+	} {
+		v := vault("myvault")
+		az := fakeazure.New(v)
+		client, _ := connect(az)
+		_, err := client.ImportCertificate(t.Context(), "myvault", "new", tt.file)
+		if p := Explain(err); p == nil || p.Reason != Other || !strings.Contains(p.Message, tt.want) || strings.Contains(err.Error(), "hunter") {
+			t.Errorf("%s: got %+v", name, p)
+		}
+		if len(changes(az)) != 1 || len(v.Certificates)+len(v.Keys)+len(v.Secrets) != 0 {
+			t.Errorf("%s: sent %v, and the vault has %d certificates", name, changes(az), len(v.Certificates))
+		}
+	}
+}

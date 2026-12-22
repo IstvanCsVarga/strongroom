@@ -180,6 +180,7 @@ func New(vaults ...*Vault) *Azure {
 	a.data.HandleFunc("DELETE /keys/{name}", a.remove("keys"))
 	a.data.HandleFunc("DELETE /certificates/{name}", a.remove("certificates"))
 	a.data.HandleFunc("POST /certificates/{name}/create", a.createCertificate)
+	a.data.HandleFunc("POST /certificates/{name}/import", a.importCertificate)
 	a.data.HandleFunc("GET /certificates/{name}/pending", a.pendingCertificate)
 	for _, kind := range []string{"secrets", "keys", "certificates"} {
 		a.data.HandleFunc("GET /"+kind, a.list(kind))
@@ -318,6 +319,8 @@ func action(r *http.Request) string {
 		return "Microsoft.KeyVault/vaults/keys/create/action"
 	case r.Method == http.MethodPost && kind == "certificates" && strings.HasSuffix(r.URL.Path, "/create"):
 		return "Microsoft.KeyVault/vaults/certificates/create/action"
+	case r.Method == http.MethodPost && kind == "certificates" && strings.HasSuffix(r.URL.Path, "/import"):
+		return "Microsoft.KeyVault/vaults/certificates/import/action"
 	}
 	return "Microsoft.KeyVault/vaults/secrets/setSecret/action"
 }

@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"math/big"
 	"net/http"
 	"slices"
@@ -48,6 +49,9 @@ type wish struct {
 		Size  int    `json:"key_size"`
 		Curve string `json:"crv"`
 	} `json:"key_props"`
+	Secret struct {
+		ContentType string `json:"contentType"`
+	} `json:"secret_props"`
 	X509 struct {
 		Subject string `json:"subject"`
 		Names   struct {
@@ -198,25 +202,42 @@ func (v *Vault) issue(m *making) {
 	if err != nil {
 		panic(err)
 	}
-	v.keep(m.name, key, made).Policy = m.raw
+	v.keep(m.name, key, []*x509.Certificate{made}, false).Policy = m.raw
 }
 
 // keep gives a vault a certificate with the key and the secret that Key Vault
 // makes for it, or a version of each if the name has a certificate. The secret
-// holds the private key and the certificate as a PKCS #12 file without a
-// password.
-func (v *Vault) keep(name string, key crypto.Signer, c *x509.Certificate) *Object {
-	file, err := pkcs12.LegacyDES.Encode(key, c, nil, "")
-	if err != nil {
-		panic(err)
+// holds the private key and all the certificates, the one of the key first:
+// as a PKCS #12 file without a password, or as PEM.
+func (v *Vault) keep(name string, key crypto.Signer, chain []*x509.Certificate, asPEM bool) *Object {
+	leaf := chain[0]
+	var value string
+	contentType := "application/x-pkcs12"
+	if asPEM {
+		contentType = "application/x-pem-file"
+		der, err := x509.MarshalPKCS8PrivateKey(key)
+		if err != nil {
+			panic(err)
+		}
+		text := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+		for _, c := range chain {
+			text = append(text, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
+		}
+		value = string(text)
+	} else {
+		file, err := pkcs12.LegacyDES.Encode(key, leaf, chain[1:], "")
+		if err != nil {
+			panic(err)
+		}
+		value = base64.StdEncoding.EncodeToString(file)
 	}
 	id, now := VersionID(), time.Now().Truncate(time.Second) // the same for all three
 	var made *Object
 	for _, kind := range with("certificates") {
-		x := &Version{ID: id, Created: now, Updated: now, NotBefore: c.NotBefore, Expires: c.NotAfter}
+		x := &Version{ID: id, Created: now, Updated: now, NotBefore: leaf.NotBefore, Expires: leaf.NotAfter}
 		switch kind {
 		case "certificates":
-			x.CER, x.ContentType = c.Raw, "application/x-pkcs12"
+			x.CER, x.ContentType = leaf.Raw, contentType
 		case "keys":
 			x.Managed = true
 			if public, ok := key.Public().(*ecdsa.PublicKey); ok {
@@ -225,7 +246,7 @@ func (v *Vault) keep(name string, key crypto.Signer, c *x509.Certificate) *Objec
 				x.Modulus = key.Public().(*rsa.PublicKey).N.Bytes()
 			}
 		case "secrets":
-			x.Value, x.ContentType, x.Managed = base64.StdEncoding.EncodeToString(file), "application/x-pkcs12", true
+			x.Value, x.ContentType, x.Managed = value, contentType, true
 		}
 		live := v.live(kind)
 		i := slices.IndexFunc(*live, func(o *Object) bool { return strings.EqualFold(o.Name, name) })
@@ -240,4 +261,86 @@ func (v *Vault) keep(name string, key crypto.Signer, c *x509.Certificate) *Objec
 		}
 	}
 	return made
+}
+
+// importCertificate takes a certificate with its private key: a PKCS #12 file
+// in base64 that opens with the password, or PEM as it is, if the policy says
+// that it is PEM. Microsoft says what a request and the yes to it hold, that a
+// PEM file has the certificates and an unencrypted key in PKCS #8, and that
+// Azure does not take a certificate which has ended. It does not say in which
+// words the real one refuses a file. Those for a PEM file are from its page of
+// questions, the others are guesses, and so is that each of them is a 400
+// with the code BadParameter.
+func (a *Azure) importCertificate(w http.ResponseWriter, r *http.Request) {
+	v, _ := a.find(r, "certificates")
+	name := r.PathValue("name")
+	if v.taken(w, name) {
+		return
+	}
+	var body struct {
+		Value    string `json:"value"`
+		Password string `json:"pwd"`
+		Policy   wish   `json:"policy"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Value == "" {
+		fail(w, http.StatusBadRequest, "BadParameter", "Property value is required.", "")
+		return
+	}
+	var key crypto.PrivateKey
+	var chain []*x509.Certificate
+	asPEM := body.Policy.Secret.ContentType == "application/x-pem-file"
+	if asPEM {
+		ok := !strings.Contains(body.Value, "\r")
+		for block, rest := pem.Decode([]byte(body.Value)); ok && block != nil; block, rest = pem.Decode(rest) {
+			var err error
+			switch {
+			case len(block.Headers) > 0:
+				ok = false
+			case block.Type == "CERTIFICATE":
+				var c *x509.Certificate
+				c, err = x509.ParseCertificate(block.Bytes)
+				chain = append(chain, c)
+			case block.Type == "PRIVATE KEY" && key == nil:
+				key, err = x509.ParsePKCS8PrivateKey(block.Bytes)
+			default:
+				ok = false
+			}
+			ok = ok && err == nil
+		}
+		if !ok || key == nil || len(chain) == 0 {
+			fail(w, http.StatusBadRequest, "BadParameter", "The specified PEM X.509 certificate content is in an unexpected format. Check if certificate is in valid PEM format.", "")
+			return
+		}
+	} else {
+		raw, err := base64.StdEncoding.DecodeString(body.Value)
+		var first *x509.Certificate
+		var others []*x509.Certificate
+		if err == nil {
+			key, first, others, err = pkcs12.DecodeChain(raw, body.Password)
+		}
+		if err != nil {
+			fail(w, http.StatusBadRequest, "BadParameter", "The specified PKCS#12 X.509 certificate content can not be read. Please check if certificate is in valid PKCS#12 format.", "")
+			return
+		}
+		chain = append([]*x509.Certificate{first}, others...)
+	}
+	// The certificate that the key is for comes first.
+	signer, _ := key.(crypto.Signer)
+	i := slices.IndexFunc(chain, func(c *x509.Certificate) bool {
+		public, ok := c.PublicKey.(interface{ Equal(crypto.PublicKey) bool })
+		return signer != nil && ok && public.Equal(signer.Public())
+	})
+	switch {
+	case i < 0:
+		fail(w, http.StatusBadRequest, "BadParameter", "The private key does not match any certificate in the content.", "")
+		return
+	case chain[i].NotAfter.Before(time.Now()):
+		fail(w, http.StatusBadRequest, "BadParameter", "The certificate has expired and cannot be imported.", "")
+		return
+	}
+	chain = append([]*x509.Certificate{chain[i]}, slices.Concat(chain[:i], chain[i+1:])...)
+	o := v.keep(name, signer, chain, asPEM)
+	answer := whole(v, "certificates", o, o.Versions[len(o.Versions)-1])
+	answer["policy"] = policyOf(o)
+	reply(w, http.StatusOK, answer)
 }
