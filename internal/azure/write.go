@@ -431,6 +431,11 @@ func once(ctx context.Context) context.Context {
 type leaving struct{}
 
 func (leaving) Do(r *policy.Request) (*http.Response, error) {
+	// A call that was given up, or whose time is over, sends nothing any more.
+	// So such a try has not left, and nobody has to wonder what it changed.
+	if err := r.Raw().Context().Err(); err != nil {
+		return nil, err
+	}
 	resp, err := r.Next()
 	// The SDK tries no more after a yes that has come back as a whole, so what
 	// it then says is about that yes.

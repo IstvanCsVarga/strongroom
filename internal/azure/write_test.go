@@ -19,6 +19,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/IstvanCsVarga/strongroom/internal/auth"
 	"github.com/IstvanCsVarga/strongroom/internal/egress"
 	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
@@ -1110,6 +1112,74 @@ func TestAChangeThatWasNotSent(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// lapsing ends the time of a call when the call asks for a token, once end is
+// set.
+type lapsing struct {
+	*fakeCredential
+	end func()
+}
+
+func (l *lapsing) GetToken(ctx context.Context, o policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	if l.end != nil {
+		l.end()
+	}
+	return l.fakeCredential.GetToken(ctx, o)
+}
+
+// A call can be given up while it gets the token for its change. The change is
+// not sent then, and has changed nothing, so it is told as a call that was
+// given up, and not as a change that may have been made.
+func TestAChangeThatWasGivenUpBeforeItWasSent(t *testing.T) {
+	const version = "11111111111111111111111111111111"
+	for name, change := range map[string]struct {
+		do      func(context.Context, *Client, Vault) error
+		manages bool // through Azure's management API, which reads the vault's settings first
+	}{
+		"UpdateSecret": {func(ctx context.Context, c *Client, _ Vault) error {
+			_, err := c.UpdateSecret(ctx, "myvault", "a", version, Properties{Enabled: true}, Properties{})
+			return err
+		}, false},
+		"RecoverSecret": {func(ctx context.Context, c *Client, _ Vault) error { return c.Recover(ctx, "myvault", Secret, "old") }, false},
+		"GrantReading":  {func(ctx context.Context, c *Client, v Vault) error { return c.GrantReading(ctx, v, user) }, true},
+		"AllowAddress":  {func(ctx context.Context, c *Client, v Vault) error { return c.AllowAddress(ctx, v, fakeazure.Address) }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := vault("myvault")
+			v.RBAC, v.Network = new(true), network()
+			v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x"})}
+			v.Deleted = []*fakeazure.Deleted{{Object: secret("old")}}
+			az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
+			cred := &lapsing{fakeCredential: &fakeCredential{short: true}}
+			client := New(cred, egress.New(az))
+			vaults, err := client.Vaults(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The vault has said which token it takes, so the change is the next thing that it hears.
+			if _, err := client.Versions(t.Context(), "myvault", Secret, "a"); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if change.manages {
+				az.Intercept = func(http.ResponseWriter, *http.Request) bool {
+					cred.end = cancel // the settings are read, and the change is next
+					return false
+				}
+			} else {
+				cred.end = cancel
+			}
+			err = change.do(ctx, client, vaults[0])
+			if p := Explain(err); !errors.Is(err, context.Canceled) || p == nil || p.Reason == Unsure {
+				t.Errorf("got %+v, want a call that was given up", p)
+			}
+			if len(az.wrote) != 0 {
+				t.Errorf("sent %v", az.wrote)
+			}
+		})
 	}
 }
 
