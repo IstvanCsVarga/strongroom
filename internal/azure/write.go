@@ -522,7 +522,7 @@ func unsure(ctx context.Context, err error) error {
 	case errors.Is(err, egress.ErrWebPage):
 		message, network = p.Message, true
 	case errors.As(err, &answer) && errorCode(err) == "":
-		message, network = fmt.Sprintf("the answer was %d %s", answer.StatusCode, http.StatusText(answer.StatusCode)), answer.StatusCode/100 == 4
+		message, network = "the answer was "+inWords(answer.StatusCode), answer.StatusCode/100 == 4
 	case answer != nil && answer.StatusCode/100 == 4:
 		return err // Azure's no
 	case answer != nil, p.Reason == Unreachable:

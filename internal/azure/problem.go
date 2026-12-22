@@ -152,6 +152,12 @@ func busy(err error) bool {
 	return errors.As(err, &refused) && (refused.StatusCode == http.StatusTooManyRequests || refused.StatusCode >= 500)
 }
 
+// inWords is the status of an answer: its number, and Go's words for it if
+// Go has any.
+func inWords(status int) string {
+	return strings.TrimSpace(fmt.Sprintf("%d %s", status, http.StatusText(status)))
+}
+
 func explainResponse(refused *azcore.ResponseError) *Problem {
 	var body, none struct {
 		Error struct {
@@ -187,7 +193,7 @@ func explainResponse(refused *azcore.ResponseError) *Problem {
 		if body.Error.Code == "" {
 			who = "something on the way, such as a proxy,"
 		}
-		p.Message = fmt.Sprintf("%s answered %d %s", who, refused.StatusCode, http.StatusText(refused.StatusCode))
+		p.Message = who + " answered " + inWords(refused.StatusCode)
 	}
 	if m := clientAddress.FindStringSubmatch(p.Message); m != nil {
 		if a, err := netip.ParseAddr(m[1]); err == nil {

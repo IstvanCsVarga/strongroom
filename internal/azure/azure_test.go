@@ -986,6 +986,42 @@ func TestOnlyTheCodeInAzuresFormCounts(t *testing.T) {
 	}
 }
 
+// Go has no words for some statuses. What Strongroom says of such an answer
+// ends with the number then, and not with a space after it.
+func TestAStatusThatHasNoWords(t *testing.T) {
+	for name, tt := range map[string]struct {
+		body         string
+		read, change string // what is said if it answers something that is read, and a change
+	}{
+		"of something on the way": {``, "something on the way, such as a proxy, answered 599", "the answer was 599"},
+		"of Azure's":              {`{"error":{"code":"Odd"}}`, "Azure answered 599", "Azure answered 599"},
+	} {
+		az := fakeazure.New(vault("myvault"))
+		changing := false
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" || changing && !writes(r) {
+				return false
+			}
+			w.WriteHeader(599)
+			_, _ = w.Write([]byte(tt.body))
+			return true
+		}
+		client, _ := connect(az)
+		var failed error
+		for _, err := range pages(t.Context(), client, "myvault", Secret) {
+			failed = err
+		}
+		if got := Explain(failed); got == nil || got.Reason != Other || got.Message != tt.read {
+			t.Errorf("%s, read: got %+v", name, got)
+		}
+		changing = true
+		_, err := client.CreateSecret(t.Context(), "myvault", "b", "hunter2", Properties{Enabled: true})
+		if got := Explain(err); got == nil || got.Reason != Unsure || got.Message != tt.change {
+			t.Errorf("%s, changed: got %+v", name, got)
+		}
+	}
+}
+
 // Resource Graph puts what is wrong into the details.
 // way counts how often a client has to take new connections.
 type way struct {
