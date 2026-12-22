@@ -1795,6 +1795,18 @@ test("Go is only asked for roles where a listed vault refuses a value for lack o
   expect(go.EligibleRoles).not.toHaveBeenCalled();
 });
 
+// The vault is read again whenever the user asks for that. Only a refusal that is on screen has Go look for roles.
+test("Go is not asked for roles again once the details do not say any more that a value is refused", async () => {
+  const user = await closed([wide]);
+  await offer();
+  await user.click(await screen.findByRole("row", { name: /^api-token\b/ }));
+  await user.keyboard("{F5}");
+  await later(1000);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(read(Kind.Secret)).toBe(2);
+  expect(go.EligibleRoles).toHaveBeenCalledOnce();
+});
+
 test.each([
   ["Azure says that the role is active", became(Outcome.Active, active)],
   ["Azure says that it was active already", became(Outcome.Refused, already, Refusal.AlreadyActive)],
@@ -2556,6 +2568,23 @@ test("what a vault has for a copy is never said of something else that goes wron
   expect(said.some((text) => text.includes("Another app is using the clipboard"))).toBe(true);
   expect(said.filter((text) => text.includes("Activate a role…"))).toEqual([]);
   expect(screen.queryByRole("button", { name: "Activate a role…" })).toBeNull();
+});
+
+test("a role that reads values and was activated from the bar takes nothing else away that the details say of the value", async () => {
+  go.Reveal.mockRejectedValue(trouble(Reason.Disabled));
+  go.Copy.mockRejectedValue(trouble(Reason.NoRole));
+  go.EligibleRoles.mockResolvedValue({ roles: [narrow], problem: null });
+  const user = await open("payments-prod", "db-password");
+  await show(user);
+  const said = (await details().findByRole("alert")).textContent;
+  await user.click(screen.getByRole("button", { name: "Copy value" }));
+  await user.click(await offer());
+  go.ActivateRole.mockResolvedValueOnce(became(Outcome.Active, active));
+  await user.click(send());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await later(1000);
+  expect(bar().queryByRole("alert")).toBeNull();
+  expect(details().getByRole("alert").textContent).toBe(said);
 });
 
 test("a role that reads values takes nothing else away that the bar says", async () => {
