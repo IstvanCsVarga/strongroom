@@ -183,12 +183,18 @@ type CertificateFile struct {
 // One file is kept at a time, for this vault and this session, for a few
 // minutes after it was last used, and for no longer than a quarter of an hour
 // in all. A new choice takes its place, also one that Strongroom cannot use.
+// Where Strongroom opens no dialog, because one has just closed or a question
+// is open, there is no new choice: the window hears that as azure.NotNow, and
+// goes on showing the file that is kept.
 func (s *Service) ChooseCertificateFile(ctx context.Context, vault string) (*CertificateFile, error) {
 	c, err := s.with(ctx, vault)
 	if err != nil || s.o.OpenPath == nil {
 		return nil, err
 	}
 	path, err := s.openPath("Import a certificate into "+vault, ".pfx", ".p12", ".pem")
+	if errors.Is(err, errAsking) || errors.Is(err, errAsked) {
+		return nil, failure{&Problem{Reason: azure.NotNow, Message: err.Error()}}
+	}
 	if err != nil || path == "" || ctx.Err() != nil {
 		return nil, s.fail(c, err)
 	}

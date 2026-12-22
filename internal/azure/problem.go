@@ -50,6 +50,10 @@ const (
 	// NoFile is for an import without a file: none was chosen for the vault,
 	// or Strongroom does not keep it any more.
 	NoFile Reason = "no-file"
+	// NotNow is Strongroom's own no to a dialog that it does not open at this
+	// moment: one for a file has just closed, or another question is open.
+	// Nobody was asked, and what Strongroom keeps is as it was.
+	NotNow Reason = "not-now"
 )
 
 type Problem struct {

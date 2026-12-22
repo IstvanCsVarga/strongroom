@@ -948,7 +948,7 @@ test("a choice that goes wrong says why in Go's words, and no file is chosen the
   const user = await open("payments-prod");
   await user.click(await more());
   await user.click(entry("Import certificate…"));
-  for (const message of ["Strongroom cannot read the file as a PFX file with a certificate and its private key, nor as PEM", "Strongroom has asked for a file a moment ago. Try again in a second", "the file cannot be read: permission denied"]) {
+  for (const message of ["Strongroom cannot read the file as a PFX file with a certificate and its private key, nor as PEM", "the file cannot be read: permission denied"]) {
     go.ChooseCertificateFile.mockRejectedValueOnce(trouble(Reason.Other, { message }));
     await user.click(box().getByRole("button", { name: /^Choose a(nother)? file…$/ }));
     const alert = await box().findByRole("alert");
@@ -965,6 +965,34 @@ test("a choice that goes wrong says why in Go's words, and no file is chosen the
   }
   expect(reads()).toBe(1); // none of this is about the vault
   expect(go.ImportCertificate).not.toHaveBeenCalled();
+});
+
+// Go opens no dialog for a file within a second of the last one, nor while a question is open. Nobody has chosen anything then, and Go keeps what it has.
+test("a file dialog that Go does not open leaves the file, the name and the password as they were, and says why in Go's words", async () => {
+  const user = await open("payments-prod");
+  await bring(user, "tls", secret);
+  for (const message of ["Strongroom has asked for a file a moment ago. Try again in a second", "there is another question to answer first"]) {
+    go.ChooseCertificateFile.mockRejectedValueOnce(trouble(Reason.NotNow, { message }));
+    await user.click(button("Choose another file…"));
+    const alert = await box().findByRole("alert");
+    expect(alert.textContent).toBe(`That did not work${message.replace(/^t/, "T")}`);
+    expect(alert.closest(".field")).toBeNull();
+    expect(file()).toEqual(["tls.pfx", "A PFX file that opens with a password."]);
+    expect([field("Name").value, field("Password").value]).toEqual(["tls", secret]);
+    expect(document.activeElement).toBe(button("Choose another file…"));
+    expect(written(secret)).toBe(false);
+  }
+  // The file is still the one that is imported, with the password that was typed once.
+  await user.click(button("Import…"));
+  await closed();
+  expect(go.ImportCertificate.mock.calls).toEqual([["payments-prod", "tls", secret]]);
+  // Before any file is chosen, the dialog stays as it is as well.
+  await user.click(await more());
+  await user.click(entry("Import certificate…"));
+  go.ChooseCertificateFile.mockRejectedValueOnce(trouble(Reason.NotNow, { message: "there is another question to answer first" }));
+  await user.click(button("Choose a file…"));
+  expect((await box().findByRole("alert")).textContent).toBe("That did not workThere is another question to answer first");
+  expect(box().getAllByRole("button").map((b) => b.textContent)).toEqual(["Cancel", "Choose a file…"]);
 });
 
 test("another file takes the place of the first, and the password of the first goes with it", async () => {

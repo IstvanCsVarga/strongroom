@@ -71,9 +71,11 @@ export function CertificateFileDialog(props: Props) {
       (e) => {
         if (stop.signal.aborted) return;
         setBusy("");
+        const why = problem(e);
         // A choice that Strongroom cannot use takes the place of the file before as well, so Go may keep none now.
-        setFile(null);
-        setTrouble({ problem: problem(e) });
+        // Where Go has opened no dialog, nobody has chosen anything, and Go keeps what it has.
+        if (why.reason !== Reason.NotNow) setFile(null);
+        setTrouble({ problem: why });
         doubtful.begin(); // the alert is about the file now, so the line says what has come of a certificate in doubt
       },
     );
