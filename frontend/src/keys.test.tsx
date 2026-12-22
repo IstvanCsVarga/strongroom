@@ -421,6 +421,28 @@ test("a name that Go says is taken takes away the line that says that the list h
   expect(screen.getByText(other)).toBeTruthy();
 });
 
+// What the vault says of keys and certificates stays until the user turns to something in it. A vault without
+// items has nothing to turn to, and what somebody has typed into the search is not to go for it.
+test("Escape takes away what the vault says of keys and certificates when nothing is selected, and only after that what was typed into the search", async () => {
+  const lines = () => [...document.querySelectorAll("[role=tabpanel]:not([hidden]) [role=status] .partly")].map((p) => p.textContent);
+  const none = (called: string) => `The vault was read again, and it lists no key called ${called}.`;
+  const user = await open("sandbox");
+  const search = screen.getByRole<HTMLInputElement>("searchbox", { name: "Find in sandbox" });
+  await user.type(search, "x");
+  for (const called of ["a", "b"]) {
+    go.CreateKey.mockImplementationOnce(never);
+    await begin(user, called);
+    await user.click(create());
+    await user.click(box().getByRole("button", { name: "Cancel" }));
+    await closed();
+  }
+  await waitFor(() => expect(lines()).toEqual([none("a"), none("b")]));
+  await user.keyboard("{Escape}");
+  expect([lines(), search.value]).toEqual([[], "x"]);
+  await user.keyboard("{Escape}");
+  expect(search.value).toBe("");
+});
+
 test("a key that was not made says why, in Go's words", async () => {
   const user = await open("payments-prod");
   await begin(user);
