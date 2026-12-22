@@ -920,6 +920,58 @@ func TestAnAnswerThatIsNotInTheFormOfAzuresErrors(t *testing.T) {
 	}
 }
 
+// The SDK takes more for the code of an error than Azure's errors have: what a
+// header calls it, and what XML or JSON in another form calls it. A proxy's
+// page can name any code there. Only the code in Azure's own form counts, so
+// such an answer is never taken for something that the user may not do.
+func TestOnlyTheCodeInAzuresFormCounts(t *testing.T) {
+	const onTheWay = "something on the way, such as a proxy, answered "
+	for name, tt := range map[string]struct {
+		status int
+		header string // what the header x-ms-error-code calls the error, if the answer has it
+		kind   string
+		body   string
+		want   Problem
+	}{
+		"XML in plain text":           {403, "", "text/plain", `<Error><Code>AuthorizationFailed</Code></Error>`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"a gateway's web page":        {502, "", "text/html", `<html><code>AuthorizationFailed</code></html>`, Problem{Reason: Other, Message: onTheWay + "502 Bad Gateway"}},
+		"a header and nothing else":   {403, "AuthorizationFailed", "", ``, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"a header and a page":         {403, "AuthorizationFailed", "text/plain", `no`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"JSON with the code on top":   {403, "", "application/json", `{"code":"AuthorizationFailed","message":"Blocked by PROXY-7"}`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"Azure's no":                  {403, "", "application/json", `{"error":{"code":"AuthorizationFailed","message":"not you"}}`, Problem{Reason: NotAllowed, Message: "not you"}},
+		"Azure's no with its header":  {403, "AuthorizationFailed", "application/json", `{"error":{"code":"AuthorizationFailed","message":"not you"}}`, Problem{Reason: NotAllowed, Message: "not you"}},
+		"Azure's no to what is meant": {403, "", "application/json", `{"error":{"code":"LinkedAuthorizationFailed","message":"not that"}}`, Problem{Reason: NotAllowed, Message: "not that"}},
+		"another no with that header": {403, "AuthorizationFailed", "application/json", `{"error":{"code":"Forbidden","message":"not so"}}`, Problem{Reason: Other, Message: "not so"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			az := fakeazure.New(vault("myvault"))
+			az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Header.Get("Authorization") == "" {
+					return false // the vault says first how to sign in
+				}
+				if tt.header != "" {
+					w.Header().Set("x-ms-error-code", tt.header)
+				}
+				if tt.kind != "" {
+					w.Header().Set("Content-Type", tt.kind)
+				}
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+				return true
+			}
+			client, _ := connect(az)
+			client.options.Retry.RetryDelay = time.Millisecond
+			var failed error
+			for _, err := range pages(t.Context(), client, "myvault", Secret) {
+				failed = err
+			}
+			if got := Explain(failed); got == nil || *got != tt.want {
+				t.Errorf("got %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
 // Resource Graph puts what is wrong into the details.
 // way counts how often a client has to take new connections.
 type way struct {

@@ -200,7 +200,9 @@ func explainResponse(refused *azcore.ResponseError) *Problem {
 		p.Reason = PrivateOnly
 	case inner == "ForbiddenByFirewall", p.Address != "":
 		p.Reason = Firewall
-	case strings.HasSuffix(refused.ErrorCode, "AuthorizationFailed"): // also for what a rule refers to
+	// The code is the one in Azure's error. The SDK has one of its own, which
+	// can also be from a header or from a page that something else has sent.
+	case strings.HasSuffix(body.Error.Code, "AuthorizationFailed"): // also for what a rule refers to
 		p.Reason = NotAllowed
 	case inner == "ObjectIsDeletedButRecoverable":
 		p.Reason = Deleted
