@@ -30,6 +30,16 @@ export function problem(e: unknown): Problem {
   };
 }
 
+/**
+ * tried is problem for a change that was sent to Go. What Go says about one comes with its reason, also that there
+ * was no clear answer. Anything else, such as a crash in Go, is no answer of Go's: nobody knows how far the change
+ * has come by then, so that is no clear answer either.
+ */
+export function tried(e: unknown): Problem {
+  const why = problem(e);
+  return (e as { cause?: unknown } | undefined)?.cause ? why : { ...why, reason: Reason.Unsure };
+}
+
 /** until gives up on a call as soon as signal says so. */
 export function until<T>(signal: AbortSignal, call: CancellablePromise<T>): Promise<T> {
   return call.cancelOn(signal);

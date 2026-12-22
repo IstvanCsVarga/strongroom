@@ -1,9 +1,10 @@
-import { useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useContext, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import type { Target } from "./address";
 import { service } from "./api";
 import { CompareDialog } from "./CompareDialog";
 import { AppContext } from "./context";
 import { Behind } from "./Dialog";
+import { Edge, sizes, useDragged } from "./Edge";
 import { enter, shortcut, useKeys, useLoad } from "./hooks";
 import * as Icon from "./icons";
 import { InsideDialog } from "./InsideDialog";
@@ -14,6 +15,8 @@ import { TenantDialog } from "./TenantDialog";
 import { soon, VaultView, type Goal } from "./VaultView";
 
 const scrollTo = (tab: HTMLElement | null) => tab?.scrollIntoView({ block: "nearest", inline: "nearest" });
+
+const usual = 256; // of the list of vaults, as in the style sheet
 
 /** Workspace is the window once somebody is signed in: vaults, and open ones in tabs. */
 export function Workspace({ notices }: { notices: ReactNode }) {
@@ -46,6 +49,19 @@ export function Workspace({ notices }: { notices: ReactNode }) {
   const search = useRef<HTMLInputElement>(null);
   const inView = useRef(active); // for what is called long after it was made
   inView.current = active;
+
+  const [wide, setWide] = useState(innerWidth); // the window
+  useEffect(() => {
+    const measure = () => setWide(innerWidth);
+    addEventListener("resize", measure);
+    return () => removeEventListener("resize", measure);
+  }, []);
+  const side = useDragged((width: number) => service.SetPaneWidth("sidebar", width));
+  const chosen = side.dragged ?? app.settings.paneWidths?.sidebar ?? 0;
+  // The list of a vault keeps its room, with the details at their narrowest beside it. A window that is too
+  // small for that wins over what was chosen, but makes the list of vaults no narrower than it is by itself.
+  const most = Math.max(usual, Math.min(sizes.sidebar[1], wide - sizes.list - sizes.details[0]));
+  const width = Math.min(chosen || usual, most);
 
   /** view makes a tab the active one. However it got there, the user has looked at it then. */
   const view = (tab: string) => {
@@ -113,8 +129,9 @@ export function Workspace({ notices }: { notices: ReactNode }) {
   };
 
   return (
-    <div className="workspace">
+    <div className="workspace" style={chosen ? ({ "--sidebar": `${width}px` } as CSSProperties) : undefined}>
       <Sidebar vaults={vaults} tabs={tabs} active={active} open={open} search={search} ask={setDialog} look={setInside} compare={(name) => compare(name.toLowerCase())} />
+      <Edge label="Width of the list of vaults" value={width} min={sizes.sidebar[0]} max={most} follow={side.follow} keep={side.keep} />
       <main>
         <div className="tabs" role="tablist" aria-label="Open vaults" onKeyDown={keys}>
           {tabs.map((tab) => (
@@ -152,6 +169,7 @@ export function Workspace({ notices }: { notices: ReactNode }) {
               stale={copied.to === tab ? copied.times : 0}
               copied={arrived}
               active={tab === active}
+              room={wide - width}
               visits={visits}
               goal={goal?.vault === tab ? goal : null}
               due={due[tab] ?? 0}

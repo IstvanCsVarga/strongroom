@@ -34,6 +34,8 @@ type settings struct {
 	Name       string `json:"name"`
 	Properties struct {
 		RBAC       bool                       `json:"enableRbacAuthorization"` // old vaults leave it out, and use access policies
+		Tenant     string                     `json:"tenantId"`
+		Policies   json.RawMessage            `json:"accessPolicies"` // as they come: only OwnPolicy reads them
 		Access     string                     `json:"publicNetworkAccess"`
 		Network    map[string]json.RawMessage `json:"networkAcls"`
 		SoftDelete *bool                      `json:"enableSoftDelete"` // very old vaults leave it out

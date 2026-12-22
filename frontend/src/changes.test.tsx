@@ -359,6 +359,17 @@ test("a refused change says what it takes", async () => {
   expect(box().queryByRole("alert")).toBeNull(); // that was about the last try
 });
 
+// Go begins what it says with a small letter, or with the name of the secret, which is spelled as it is.
+test("what Go says about a secret that was not saved begins with its name as it is spelled", async () => {
+  const user = await open("payments-prod", "db-password");
+  await edit(user);
+  await user.clear(box().getByLabelText("Content type"));
+  await user.type(box().getByLabelText("Content type"), "text/html");
+  go.SaveProperties.mockRejectedValueOnce(trouble(Reason.Other, { message: "db-password has changed meanwhile, so nothing was saved. Look at it once more" }));
+  await user.click(box().getByRole("button", { name: "Save" }));
+  expect((await box().findByRole("alert")).textContent).toBe("That did not workdb-password has changed meanwhile, so nothing was saved. Look at it once more");
+});
+
 // The dialog can be longer than the window. Who has pressed the button at its
 // end would not notice a message at its start.
 test("a refused change says so next to the button, and in view", async () => {
@@ -759,15 +770,19 @@ test("the button for editing stays where it is after a change", async () => {
   expect([button.isConnected, button.getAttribute("aria-disabled")]).toEqual([true, "false"]);
 });
 
-test("only secrets that people look after can be changed", async () => {
+// A key gets a version like its current one, which Go asks about. There is nothing to type for it.
+test("only secrets that people look after can be edited, and only they and keys get a new version", async () => {
   contents["payments-prod"].push(item(Kind.Secret, "left-behind", { managed: true }));
   const user = await open("payments-prod");
   for (const name of ["signing", "pay", "left-behind"]) {
     await user.click(await screen.findByRole("row", { name: new RegExp(`^${name}`) }));
     await screen.findByTitle(current);
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "New version" })).toBeNull();
+    expect(screen.queryAllByRole("button", { name: "New version" }), name).toHaveLength(name === "signing" ? 1 : 0);
   }
+  await user.click(await screen.findByRole("row", { name: /^signing/ }));
+  await user.click(screen.getByRole("button", { name: "New version" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 test("people who manage a vault can give themselves access, and it opens by itself", async () => {

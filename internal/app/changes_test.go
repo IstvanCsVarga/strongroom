@@ -85,6 +85,8 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 	_, removeCertificate := f.DeleteCertificate(ctx, vault, "a")
 	_, createKey := f.CreateKey(ctx, vault, azure.KeySpec{Name: "a", Kind: "RSA", Size: 2048})
 	_, renewKey := f.NewKeyVersion(ctx, vault, "a")
+	_, policy := f.AllowMe(ctx, vault, []azure.Want{{Kind: azure.Secret, Level: azure.Read}})
+	_, terminal := f.OpenTerminal(ctx, vault)
 	return map[string]error{
 		"Items": items, "Versions": versions, "Reveal": reveal, "Copy": copied, "KeyDetails": key, "CertificateDetails": certificate,
 		"OpenPortal": f.OpenPortal(ctx, vault, azure.Secret, "a"), "OpenPortal of the vault": f.OpenPortal(ctx, vault, "", ""),
@@ -94,7 +96,7 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 		"ExportCertificate": exportCertificate, "ExportCertificate with its key": exportPrivate, "GrantAccess": grant, "AllowAddress": allow, "Protection": protection,
 		"CopySecrets": copyFrom, "CopySecrets to it": copyTo, "DeleteSecrets": removeSeveral, "EnableSecrets": enable,
 		"Compare": compare, "Compare with it": compareWith, "CompareValues": values, "CompareValues with it": valuesWith,
-		"EligibleRoles": roles, "ActivateRole": activate,
+		"EligibleRoles": roles, "ActivateRole": activate, "AllowMe": policy, "OpenTerminal": terminal,
 		"DeleteKey": removeKey, "DeleteCertificate": removeCertificate, "CreateKey": createKey, "NewKeyVersion": renewKey,
 	}
 }
@@ -129,8 +131,8 @@ func TestVaultsThatAzureDoesNotList(t *testing.T) {
 	if ok, _ := f.AllowVault(ctx, "build-agents"); ok || len(f.o.Store.Get().Opened) != 0 {
 		t.Error("a window that is gone has opened it")
 	}
-	if r := f.asksFor("build-agents"); len(r) != 0 || len(f.opened) != 0 || len(f.changes()) != 0 {
-		t.Errorf("sent %v %v, opened %v", r, f.changes(), f.opened)
+	if r := f.asksFor("build-agents"); len(r) != 0 || len(f.opened) != 0 || len(f.changes()) != 0 || len(f.terminals) != 0 {
+		t.Errorf("sent %v %v, opened %v and a terminal for %v", r, f.changes(), f.opened, f.terminals)
 	}
 	if len(f.questions) != 2 || !strings.Contains(f.questions[0].Title, "build-agents") {
 		t.Errorf("asked %+v", f.questions)
@@ -153,7 +155,8 @@ func TestVaultsThatAzureDoesNotList(t *testing.T) {
 	_, allow := f.AllowAddress(t.Context(), "build-agents")
 	_, roles := f.EligibleRoles(t.Context(), "build-agents")
 	_, activate := f.ActivateRole(t.Context(), "build-agents", "a", 60, "")
-	for _, err := range []error{grant, allow, roles, activate} {
+	_, policy := f.AllowMe(t.Context(), "build-agents", []azure.Want{{Kind: azure.Secret, Level: azure.Read}})
+	for _, err := range []error{grant, allow, roles, activate, policy} {
 		if err == nil || !strings.Contains(err.Error(), "does not list") {
 			t.Errorf("changing a vault that is not listed: got %v", err)
 		}
@@ -368,6 +371,10 @@ var (
 			got, err := f.ActivateRole(ctx, "payments-prod", found.Roles[0].Handle, 60, "on call")
 			return got != nil, err
 		}, []string{"payments-prod", fakeazure.User, "Key Vault Secrets User", "rg (shared)", "1 hour", "on call"}, 1},
+		"an access policy": {func(f *fixture, ctx context.Context) (bool, error) {
+			got, err := f.AllowMe(ctx, "payments-dev", []azure.Want{{Kind: azure.Secret, Level: azure.Read}, {Kind: azure.Key, Level: azure.Read}, {Kind: azure.Key, Level: azure.Write}})
+			return got != nil, err
+		}, []string{"payments-dev", fakeazure.User, "Secrets: read (get, list).", "Keys: read (get, list), write (create).", "can see the policy"}, 1},
 		"the firewall": {func(f *fixture, ctx context.Context) (bool, error) {
 			f.azure.Change(func() {
 				f.vaults[0].Refuse, f.vaults[0].Network = fakeazure.Firewall, map[string]any{"defaultAction": "Deny"}
@@ -1362,6 +1369,10 @@ func TestAChangeThatAzureWantsANewSignInFor(t *testing.T) {
 			_, err := f.ActivateRole(t.Context(), "payments-prod", f.offered(t, "payments-prod")[0].Handle, 60, "on call")
 			return err
 		},
+		"an access policy": func(t *testing.T, f *fixture) error {
+			_, err := f.AllowMe(t.Context(), "payments-dev", []azure.Want{{Kind: azure.Secret, Level: azure.Read}})
+			return err
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := signedIn(t)
@@ -1385,7 +1396,7 @@ func TestAChangeThatAzureWantsANewSignInFor(t *testing.T) {
 			if p.Reason != azure.SignIn || p.SignIn == "" || p.Message != "Azure wants to check that it is still you" {
 				t.Fatalf("got %+v", p)
 			}
-			if sent := f.changes(); len(sent) != 1 || len(f.questions) != 1 || len(f.vaults[0].Roles) != 0 || e.For != 0 {
+			if sent := f.changes(); len(sent) != 1 || len(f.questions) != 1 || len(f.vaults[0].Roles) != 0 || e.For != 0 || len(f.vaults[1].Policies) != 0 {
 				t.Errorf("sent %v after asking %+v", sent, f.questions)
 			}
 			// That sign-in asks for what Azure wanted, and the change can be made after it.
@@ -1396,7 +1407,7 @@ func TestAChangeThatAzureWantsANewSignInFor(t *testing.T) {
 			if got := f.login.asked[0]; !strings.Contains(got.Claims, `"acrs"`) || got.TenantID != string(home) || len(got.Scopes) != 1 || got.Scopes[0] != "https://management.core.windows.net//.default" {
 				t.Errorf("asked for %+v", got)
 			}
-			if err := change(t, f); err != nil || len(f.questions) != 2 || len(f.vaults[0].Roles) == 0 && e.For == 0 {
+			if err := change(t, f); err != nil || len(f.questions) != 2 || len(f.vaults[0].Roles) == 0 && e.For == 0 && len(f.vaults[1].Policies) == 0 {
 				t.Errorf("after signing in: %v, after asking %+v", err, f.questions)
 			}
 		})

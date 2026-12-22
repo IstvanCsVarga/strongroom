@@ -329,6 +329,9 @@ button.quiet:hover {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
+.segments input:disabled + span {
+  opacity: 0.55;
+}
 .badge {
   flex: none;
   padding: 0 6px;
@@ -361,10 +364,12 @@ button.quiet:hover {
 
 /* The frame */
 .workspace {
+  --sidebar: 256px; /* of the list of vaults, until somebody drags its edge */
+  position: relative;
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 256px minmax(0, 1fr);
+  grid-template-columns: var(--sidebar) minmax(0, 1fr);
 }
 .workspace > main {
   display: flex;
@@ -379,12 +384,178 @@ button.quiet:hover {
   border-right: 1px solid var(--line);
   background: var(--side);
 }
+/* An edge that can be dragged, to make what is beside it wider or narrower. It
+   takes 4 px on a line of 1 px, which shows when the pointer or the keyboard
+   has hold of it. */
+.edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 2; /* above the heads of the lists, which stick */
+  width: 4px;
+  cursor: col-resize;
+  outline-offset: -2px;
+  touch-action: none; /* a finger moves the edge, and not what is under it */
+}
+.edge::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  transition: background-color 150ms;
+}
+.edge:hover::after,
+.edge:focus-visible::after,
+.edge[data-dragged]::after {
+  background: var(--accent);
+}
+/* The pointer gets ahead of an edge that is as far as it goes. */
+:root:has(.edge[data-dragged]) * {
+  cursor: col-resize !important;
+}
+.workspace > .edge {
+  left: calc(var(--sidebar) - 2px);
+}
+.workspace > .edge::after {
+  left: 1px; /* on the border of the list of vaults */
+}
 .sidebar > header {
   padding: 8px 12px;
   --wails-draggable: drag;
 }
 .in-mac-window .sidebar > header {
   padding-top: 52px; /* below the window's own buttons */
+}
+/* The field for the vaults, with the filter beside it */
+.find {
+  position: relative; /* the panel of the filter hangs below it */
+  display: flex;
+  gap: 4px;
+}
+.find .search {
+  flex: 1;
+  min-width: 0;
+}
+.find .filter {
+  width: 28px; /* as high as the field */
+  height: 28px;
+}
+.find .filter[data-on="true"] {
+  background: var(--soft);
+  color: var(--accent);
+}
+.filters {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 3; /* above what sticks to the top and the bottom of the list */
+  max-height: calc(100vh - 48px); /* a small window has no room for all of it */
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  --wails-draggable: no-drag; /* a press on a name is for its checkbox, not for the window */
+}
+.in-mac-window .filters {
+  max-height: calc(100vh - 92px);
+}
+.filters fieldset + fieldset {
+  margin-top: 8px;
+}
+.filters legend {
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+/* A long group scrolls in itself. It shows half a line more than eight, so that it is seen to go on. */
+.filters fieldset div {
+  max-height: 204px;
+  overflow: auto;
+}
+.filters label {
+  position: relative; /* what only screen readers get of it scrolls along, and makes the panel no longer */
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0 4px;
+  border-radius: 4px;
+}
+.filters label:hover {
+  background: var(--hover);
+}
+.filters input {
+  flex: none;
+  margin: 0;
+}
+.filters bdi,
+.filters label small,
+.chosen bdi,
+.chosen small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.filters label small:last-child {
+  flex: none; /* the number of vaults is never cut */
+  margin-left: auto;
+}
+/* What the filter is set to. A long name is cut inside its label, and a label goes to the next line as a whole.
+   Many of them would leave no room for the list of vaults, and push what is below it out of the window. So they
+   scroll: three rows show and half of the next, so that it is seen to go on. The space around them is for the
+   ring of the button that the keyboard is on, which would be cut at the edge. */
+.chosen {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 85px;
+  overflow: auto;
+  margin: 5px -3px -3px;
+  padding: 3px;
+}
+.chosen > span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  height: 20px;
+  padding-left: 8px;
+  border-radius: 4px;
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: 12px;
+  --wails-draggable: no-drag;
+}
+.chosen .quiet {
+  width: 20px;
+  height: 20px;
+}
+.chosen .quiet:hover {
+  background: none; /* it would cover the line around the label */
+}
+.chosen .quiet .icon {
+  width: 12px;
+  height: 12px;
+  stroke-width: 1.7;
+}
+.chosen > button {
+  height: 20px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  font-size: 12px;
+  color: var(--muted);
+}
+.chosen > button:hover {
+  background: var(--hover);
+  color: var(--text);
 }
 .vaults {
   flex: 1;
@@ -505,6 +676,15 @@ button.quiet:hover {
 }
 .vaults .hint {
   padding: 12px 6px;
+}
+.vaults [role="status"] .hint {
+  padding-bottom: 8px;
+  overflow-wrap: anywhere; /* what was typed can be one long word */
+}
+.vaults .clear {
+  display: flex; /* in a line of its own */
+  width: fit-content;
+  margin-left: 6px; /* under the words */
 }
 .sidebar > footer {
   display: flex;
@@ -829,10 +1009,18 @@ button.quiet:hover {
   flex-direction: column;
 }
 .contents {
+  --details: clamp(300px, 34%, 420px); /* of the details, until somebody drags their edge */
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
   border-top: 1px solid var(--line);
+}
+.contents > .edge {
+  right: calc(var(--details) - 2px);
+}
+.contents > .edge::after {
+  left: 2px; /* on the border of the details */
 }
 .table {
   flex: 1;
@@ -948,6 +1136,23 @@ button.quiet:hover {
   font-size: 12px;
   color: var(--muted);
 }
+/* The line between two headings is in the middle of the space between them.
+   It moves with the left edge of the column on its right, and sizes that one.
+   Nothing shows where it is, so the pointer has hold of it in all that space. */
+.head > div {
+  position: relative;
+}
+.head .edge {
+  right: 4px;
+}
+.head .edge::before {
+  content: "";
+  position: absolute;
+  inset: 0 -4px;
+}
+.head .edge::after {
+  left: 2px;
+}
 .head [aria-sort] .icon {
   width: 12px;
   height: 12px;
@@ -983,7 +1188,7 @@ button.quiet:hover {
 /* An item */
 .details {
   flex: none;
-  width: clamp(300px, 34%, 420px);
+  width: var(--details);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1016,6 +1221,9 @@ button.quiet:hover {
 }
 .details .whole {
   margin-top: 8px;
+}
+.details > .hint {
+  overflow-wrap: anywhere; /* it can name the item, and a name can be longer than the panel is wide */
 }
 .details .delete,
 .selection .delete,
@@ -1355,7 +1563,8 @@ legend {
   align-items: center;
   gap: 4px;
 }
-fieldset > button {
+fieldset > button,
+fieldset > .segments {
   align-self: flex-start;
 }
 /* The buttons stay in view while the fields scroll. */
@@ -1719,6 +1928,14 @@ dialog:has(.comparison) {
   .table:focus-visible [data-active] {
     outline: 2px solid currentColor;
     outline-offset: -2px;
+  }
+  /* The line of an edge is a background as well. Without one, nothing shows which edge the pointer is on, or has
+     hold of. */
+  .edge:hover::after,
+  .edge:focus-visible::after,
+  .edge[data-dragged]::after {
+    forced-color-adjust: none;
+    background: Highlight;
   }
 }
 

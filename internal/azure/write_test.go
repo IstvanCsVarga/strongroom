@@ -1367,6 +1367,7 @@ func TestAChangeThatAzureWantsANewSignInFor(t *testing.T) {
 		}, false},
 		"CreateKey":     {func(c *Client, _ Vault) error { return keyChanges["CreateKey"].do(t.Context(), c) }, false},
 		"NewKeyVersion": {func(c *Client, _ Vault) error { return keyChanges["NewKeyVersion"].do(t.Context(), c) }, false},
+		"AllowMore":     {func(c *Client, _ Vault) error { return allowMore(t.Context(), c, oldVault, Want{Secret, Read}) }, false},
 	} {
 		for how, tt := range map[string]struct {
 			tries []func(http.ResponseWriter) // what each try gets, and every later one what the last one got
@@ -1390,7 +1391,7 @@ func TestAChangeThatAzureWantsANewSignInFor(t *testing.T) {
 				v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x"})}
 				stock(v)
 				v.Eligible = []*fakeazure.Eligible{eligible(fakeazure.SecretsUser, inGroup)}
-				az := fakeazure.New(v)
+				az := fakeazure.New(v, withPolicies()) // for what only a vault without roles takes
 				client, cred := connect(az)
 				client.options.Retry.RetryDelay = time.Millisecond
 				vaults, err := client.Vaults(t.Context())
@@ -1548,6 +1549,9 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 		"GrantReading":  {func(c *Client, v Vault) error { return c.GrantReading(t.Context(), v, user) }, true, true},
 		"AllowAddress":  {func(c *Client, v Vault) error { return c.AllowAddress(t.Context(), v, fakeazure.Address) }, true, false},
 		"Activate":      {func(c *Client, v Vault) error { return activate(t.Context(), c, v) }, false, false},
+		"AllowMore": {func(c *Client, _ Vault) error {
+			return allowMore(t.Context(), c, oldVault, Want{Secret, Read})
+		}, true, false},
 	} {
 		for how, tt := range map[string]struct {
 			status  int
@@ -1599,12 +1603,14 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 				v.DeleteCertificate("old-cert", t0)
 				stock(v)
 				v.Eligible = []*fakeazure.Eligible{eligible(fakeazure.SecretsUser, inGroup)}
-				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
+				// The second vault is for what only a vault without roles takes.
+				az := &losing{Azure: fakeazure.New(v, withPolicies()), lost: func(*http.Request) bool { return false }}
 				var way http.RoundTripper = az
 				if tt.cut {
 					way = wire(t, az)
 				}
 				client := New(&fakeCredential{}, egress.New(way))
+				client.Tenant = fakeazure.Tenant
 				client.options.Retry.RetryDelay = time.Millisecond
 				vaults, err := client.Vaults(t.Context())
 				if err != nil {

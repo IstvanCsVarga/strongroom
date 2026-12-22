@@ -7,6 +7,7 @@ If your problem is not here, [ask](https://github.com/IstvanCsVarga/strongroom/d
 - [Vaults](#vaults)
 - [Networks and proxies](#networks-and-proxies)
 - [Copying](#copying)
+- [The terminal](#the-terminal)
 - [The log](#the-log)
 - [Remove Strongroom](#remove-strongroom)
 
@@ -62,6 +63,8 @@ In Strongroom, sign out, choose **Use an app of your company**, and enter both. 
 
 **"This vault only takes private connections."** It has no public address, so only your company's network or VPN leads to it.
 
+**A key gets no new version.** A new version is like the current one: the same kind, the same size or curve and the same uses, switched on and valid at once. If the window says that "Strongroom cannot make a version like that", the current version is switched off or not valid yet, has a release policy, can be exported or can be used for nothing. If it says that the key "is a key of a kind that Strongroom does not make", the key is in an HSM, or it is neither an RSA key of 2048, 3072 or 4096 bits nor an EC key on the curve P-256, P-384 or P-521. Either way, make that version in the Azure portal or with the Azure CLI, where you choose each of these yourself.
+
 ## Networks and proxies
 
 On macOS and Windows, Strongroom uses the proxy from the system's settings, also if a script chooses it. It leaves out what Windows calls detecting the settings, because that asks the network for a script, and anybody there can answer. If the variable `HTTPS_PROXY` is set, that proxy counts instead, except for the hosts in `NO_PROXY`. On Linux this is the only way. Strongroom does not ask for the password that some proxies want.
@@ -79,6 +82,20 @@ If your company looks into encrypted traffic, its certificate has to be among th
 **Your clipboard manager keeps secrets.** Strongroom marks them as secret, and most managers respect that. If yours does not, look for a setting that ignores Strongroom.
 
 **"This desktop does not let Strongroom use the clipboard in the background."** GNOME on Wayland only lets the window in front use the clipboard, so a secret could not be cleared. Install `xwayland` with your package manager, on Fedora `xorg-x11-server-Xwayland`, then start Strongroom again.
+
+## The terminal
+
+**Open a terminal** opens your system's own terminal, with the vault's name in `KEY_VAULT_NAME`, its subscription in `AZURE_SUBSCRIPTION_ID` and your tenant in `AZURE_TENANT_ID`. The shortcut is ⌘T, on Windows and Linux Ctrl+T. A vault that Azure does not list for you has no subscription there, also if that name was set where you started Strongroom. `az` in that terminal is your own, with its own sign-in. Strongroom gives it none.
+
+**`az` is not found there.** Strongroom does not bring it. [Install the Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli), then open the terminal again.
+
+**`az` is signed in somewhere else, or not at all.** Run `az login --tenant "$AZURE_TENANT_ID"`. In PowerShell that is `az login --tenant $env:AZURE_TENANT_ID`.
+
+**One of the three names has another value.** The start-up files of your shell run after Strongroom has set the names. If they set one of them as well, theirs counts.
+
+**"Five terminals were opened within a minute."** Strongroom opens at most one terminal in a second and five in a minute, for all vaults together. It says how many seconds to wait.
+
+**"There is no terminal that Strongroom knows."** On Linux, Strongroom looks for `xdg-terminal-exec` and `x-terminal-emulator`, then for what the variable `TERMINAL` names, then for Ptyxis, GNOME Console, GNOME Terminal, Konsole, the terminal of Xfce, kitty, Alacritty, foot and xterm. It finds a program in the folders that `PATH` names by their full path, and in no other. If yours is another one, set `TERMINAL` to its name or its full path where your desktop reads it when you sign in, and start Strongroom again. Strongroom starts it with `-e` and a command, as xterm takes it.
 
 ## The log
 

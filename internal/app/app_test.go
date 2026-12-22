@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -26,6 +27,7 @@ import (
 	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
 	"github.com/IstvanCsVarga/strongroom/internal/search"
 	"github.com/IstvanCsVarga/strongroom/internal/store"
+	"github.com/IstvanCsVarga/strongroom/internal/terminal"
 )
 
 const (
@@ -167,6 +169,9 @@ type fixture struct {
 	choose    func(name string) (string, error)
 	pick      string // the file that the user opens
 	giveUp    func() // as the window does when it closes what it is showing
+
+	terminals  []terminal.Values // what a terminal was to open with. None ever opens
+	noTerminal error             // why none can, if so
 }
 
 // start makes an app that has saved these settings before.
@@ -201,6 +206,13 @@ func start(t *testing.T, saved string) *fixture {
 		Auth: f.login, HTTP: egress.New(f.azure), Store: st, Clipboard: clipboard.New(f.board), Version: "2.0.0",
 		OpenURL:   func(u string) error { f.opened = append(f.opened, u); return nil },
 		ShowTheme: func() { f.themes = append(f.themes, st.Get().Theme) },
+		OpenTerminal: func(v terminal.Values) ([]string, error) {
+			f.terminals = append(f.terminals, v)
+			if f.noTerminal != nil {
+				return nil, f.noTerminal
+			}
+			return terminal.Names(v)
+		},
 		Confirm: func(q Question) bool {
 			f.questions = append(f.questions, q)
 			return f.answer == nil || f.answer(q)
@@ -1481,6 +1493,72 @@ func TestSettings(t *testing.T) {
 	}
 }
 
+// The window says how wide the user has made its panes and the columns of the
+// lists. Go keeps a whole number of pixels for a pane or a column that there
+// is, and only one that it can be.
+func TestWidths(t *testing.T) {
+	f := start(t, `{"paneWidths":{"details":360},"columnWidths":{"tags":300}}`)
+	type widths = map[string]int
+	same := func(panes, columns widths) bool {
+		got := f.Settings()
+		return got.PaneWidths != nil && got.ColumnWidths != nil && maps.Equal(got.PaneWidths, panes) && maps.Equal(got.ColumnWidths, columns)
+	}
+	if !same(widths{"details": 360}, widths{"tags": 300}) {
+		t.Errorf("starts with %+v", f.Settings())
+	}
+	// A column keeps its width while the list does not show it.
+	if err := errors.Join(f.SetColumns([]string{"expires"}), f.SetColumnWidth("type", 200), f.SetColumns([]string{"type", "tags"})); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(f.SetPaneWidth("sidebar", 320), f.SetPaneWidth("details", 0), f.SetColumnWidth("tags", 0), f.SetColumnWidth("tags", 0)); err != nil {
+		t.Fatal(err)
+	}
+	if !same(widths{"sidebar": 320}, widths{"type": 200}) || !strings.Contains(f.saved(t), `"sidebar": 320`) {
+		t.Errorf("got %+v, saved %s", f.Settings(), f.saved(t))
+	}
+	for name, limits := range store.PaneLimits {
+		if err := errors.Join(f.SetPaneWidth(name, limits[0]), f.SetPaneWidth(name, limits[1])); err != nil {
+			t.Errorf("%s cannot be as narrow or as wide as it can be: %v", name, err)
+		}
+		for _, bad := range []int{limits[0] - 1, limits[1] + 1, -limits[0], 1, math.MaxInt, math.MinInt} {
+			if err := f.SetPaneWidth(name, bad); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("between %d and %d pixels", limits[0], limits[1])) {
+				t.Errorf("%s of %d pixels: got %v", name, bad, err)
+			}
+		}
+	}
+	for name, limits := range store.ColumnLimits {
+		if err := errors.Join(f.SetColumnWidth(name, limits[0]), f.SetColumnWidth(name, limits[1])); err != nil {
+			t.Errorf("%s cannot be as narrow or as wide as it can be: %v", name, err)
+		}
+		for _, bad := range []int{limits[0] - 1, limits[1] + 1, -limits[0], 1, math.MaxInt, math.MinInt} {
+			if err := f.SetColumnWidth(name, bad); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("between %d and %d pixels", limits[0], limits[1])) {
+				t.Errorf("%s of %d pixels: got %v", name, bad, err)
+			}
+		}
+	}
+	if len(store.PaneLimits) != 2 || len(store.ColumnLimits) != len(store.Columns) {
+		t.Errorf("there are limits for %d panes and %d of %d columns", len(store.PaneLimits), len(store.ColumnLimits), len(store.Columns))
+	}
+	for _, bad := range []string{"", "tabs", "Sidebar", "sidebar ", "tags", "paneWidths", "../sidebar", strings.Repeat("a", 4096)} {
+		for _, width := range []int{0, 300} {
+			if err := f.SetPaneWidth(bad, width); err == nil || !strings.Contains(err.Error(), "there is no pane") {
+				t.Errorf("took %.60q for a pane: %v", bad, err)
+			}
+		}
+	}
+	for _, bad := range []string{"", "name", "value", "Tags", "tags ", "sidebar", "columnWidths", strings.Repeat("a", 4096)} {
+		for _, width := range []int{0, 300} {
+			if err := f.SetColumnWidth(bad, width); err == nil || !strings.Contains(err.Error(), "there is no column") {
+				t.Errorf("took %.60q for a column: %v", bad, err)
+			}
+		}
+	}
+	want := [2]widths{{"sidebar": 480, "details": 2000}, {"expires": 480, "updated": 480, "created": 480, "type": 480, "tags": 480}}
+	if !same(want[0], want[1]) {
+		t.Errorf("a refused value was kept: %+v, want %v", f.Settings(), want)
+	}
+}
+
 // The window names a subscription to fold away, and nothing else. Go knows the
 // tenant, and keeps only what could be the ID of a subscription.
 func TestSetFolded(t *testing.T) {
@@ -1559,6 +1637,7 @@ func TestEveryErrorIsMadeForTheWindow(t *testing.T) {
 		return true
 	}
 	f.login.cli, f.login.signIn = errors.New("no"), errors.New("no")
+	f.noTerminal = errors.New("no")
 	f.pick = filepath.Join(f.folder, "missing.csv")
 	v := reflect.ValueOf(f.Service)
 	checked := 0

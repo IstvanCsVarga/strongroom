@@ -31,9 +31,9 @@ func TestALookInsideTheDemo(t *testing.T) {
 	if state := s.Start(t.Context()); !state.SignedIn {
 		t.Fatalf("not signed in: %+v", state)
 	}
-	listed, err := s.LookInside(t.Context(), 15)
+	listed, err := s.LookInside(t.Context(), 16)
 	look := s.Looked()
-	if err != nil || listed != 15 || look.Asked != 15 {
+	if err != nil || listed != 16 || look.Asked != 16 {
 		t.Fatalf("got %d and %+v, %v", listed, look, err)
 	}
 	found, err := s.FindInside("stripe-api-key", search.Options{}, "")
@@ -49,13 +49,13 @@ func TestALookInsideTheDemo(t *testing.T) {
 		why[r.Vault] = r.Problem.Reason
 	}
 	for vault, reason := range map[string]azure.Reason{
-		"people-prod": azure.NoRole, "billing-legacy": azure.NoPolicy, "finance-prod": azure.Firewall, "core-network-prod": azure.PrivateOnly, "reports-2019": azure.Unreachable,
+		"people-prod": azure.NoRole, "billing-legacy": azure.NoPolicy, "invoices-legacy": azure.NoPolicy, "finance-prod": azure.Firewall, "core-network-prod": azure.PrivateOnly, "reports-2019": azure.Unreachable,
 	} {
 		if why[vault] != reason {
 			t.Errorf("%s refused with %q, want %q", vault, why[vault], reason)
 		}
 	}
-	if len(why) != 5 {
+	if len(why) != 6 {
 		t.Errorf("refused: %v", why)
 	}
 }
@@ -75,7 +75,7 @@ func TestWhatExpiresInTheDemo(t *testing.T) {
 	if state := s.Start(t.Context()); !state.SignedIn {
 		t.Fatalf("not signed in: %+v", state)
 	}
-	if listed, err := s.LookInside(t.Context(), 15); err != nil || listed != 15 {
+	if listed, err := s.LookInside(t.Context(), 16); err != nil || listed != 16 {
 		t.Fatalf("got %d, %v", listed, err)
 	}
 	list := func(pattern string, expiry app.Expiry) []string {
@@ -396,6 +396,34 @@ func TestFoldingInTheDemo(t *testing.T) {
 	}
 }
 
+// "Which vaults do we have in the north?" Whoever tries the demo can filter the
+// list by region and see it change: development is in another one than the rest.
+func TestRegionsInTheDemo(t *testing.T) {
+	settings, err := store.Open(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := demo.Azure()
+	made.Delay = 0
+	s := app.New(app.Options{Auth: &demo.Auth{}, HTTP: egress.New(made), Store: settings, Demo: true})
+	state := s.Start(t.Context())
+	vaults, err := s.Vaults(t.Context())
+	if err != nil {
+		t.Fatalf("no vaults for %+v: %v", state, err)
+	}
+	in := map[string][]string{}
+	for _, v := range vaults {
+		in[v.Location] = append(in[v.Location], v.Name)
+		if north := v.Subscription == "Contoso Development"; north != (v.Location == "northeurope") {
+			t.Errorf("%s of %s is in %s", v.Name, v.Subscription, v.Location)
+		}
+	}
+	slices.Sort(in["northeurope"])
+	if len(in) != 2 || !slices.Equal(in["northeurope"], []string{"payments-dev", "sandbox", "web-dev"}) || len(in["westeurope"]) != len(vaults)-3 {
+		t.Errorf("the vaults are in %v", in)
+	}
+}
+
 // "A deleted secret has the name that I need." Whoever tries the demo can purge
 // one where a vault lets them, and sees why not where it has purge protection,
 // as production has, and where they may not change anything.
@@ -712,6 +740,62 @@ func TestAccessTakesAWhileInTheDemo(t *testing.T) {
 			})
 		})
 	}
+}
+
+// "The old vault refuses me, and roles do nothing there." Whoever tries the
+// demo finds a vault that still uses access policies and has none for them.
+// They may change the vault, so they can give themselves a policy for what
+// they tick. The vault opens after a moment, for that and for nothing else,
+// and what it tells about the others' access is as it was.
+func TestAnAccessPolicyInTheDemo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		settings, err := store.Open(filepath.Join(t.TempDir(), "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		made := demo.Azure()
+		made.Delay = 0
+		var asked []app.Question
+		s := app.New(app.Options{Auth: &demo.Auth{}, HTTP: egress.New(made), Store: settings, Demo: true, Confirm: func(q app.Question) bool {
+			asked = append(asked, q)
+			return true
+		}})
+		if state := s.Start(t.Context()); !state.SignedIn {
+			t.Fatalf("not signed in: %+v", state)
+		}
+		const vault = "invoices-legacy"
+		shut := func(kind azure.Kind) bool {
+			_, err := s.Items(t.Context(), vault, kind, "")
+			return err != nil
+		}
+		if !shut(azure.Secret) {
+			t.Fatal("the vault is open before anybody has a policy")
+		}
+		got, err := s.AllowMe(t.Context(), vault, []azure.Want{{Kind: azure.Secret, Level: azure.Read}, {Kind: azure.Certificate, Level: azure.Read}})
+		if err != nil || got == nil || !got.Changed {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+		want := "ada@contoso.com gets an access policy on this vault. It allows:\nSecrets: read (get, list).\nCertificates: read (get, list).\n" +
+			"Reading secrets also opens the private key of each certificate that can be exported, because Key Vault keeps it as a secret.\n" +
+			"Whoever manages the vault can see the policy, and can change or remove it."
+		if len(asked) != 1 || asked[0].Title != "Give yourself an access policy on invoices-legacy?" || asked[0].Text != want {
+			t.Errorf("asked %+v", asked)
+		}
+		if !shut(azure.Secret) {
+			t.Error("the vault has opened at once")
+		}
+		time.Sleep(time.Minute)
+		if page, err := s.Items(t.Context(), vault, azure.Secret, ""); err != nil || len(page.Items) == 0 {
+			t.Errorf("the vault has stayed shut: %+v, %v", page, err)
+		}
+		if shut(azure.Certificate) || !shut(azure.Key) {
+			t.Error("the vault lets the user see something else than what they ticked")
+		}
+		// Asking for the same once more changes nothing, and asks nothing.
+		if got, err := s.AllowMe(t.Context(), vault, []azure.Want{{Kind: azure.Secret, Level: azure.Read}}); err != nil || got == nil || got.Changed || len(asked) != 1 {
+			t.Errorf("got %+v, %v after asking %+v", got, err, asked[1:])
+		}
+	})
 }
 
 // One of the roles in the demo shows what is in the vault and reads no

@@ -62,7 +62,7 @@ const compared = (one: string, other: string): Compared[] => {
 };
 
 const company: Service = {
-  Settings: async () => ({ theme: "system", clipboardSeconds: 30, pins: [], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {}, rules: { app: false, updates: "", clipboardSeconds: 0, noFiles: false, unclear: "" } }),
+  Settings: async () => ({ theme: "system", clipboardSeconds: 30, pins: [], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {}, paneWidths: {}, columnWidths: {}, rules: { app: false, updates: "", clipboardSeconds: 0, noFiles: false, unclear: "" } }),
   Start: async () => next(ada),
   SignIn: async () => next(ada),
   UseCLI: async () => next(ada),
@@ -77,7 +77,9 @@ const company: Service = {
   SetClipboardSeconds: async () => {},
   SetPinned: async () => {},
   SetFolded: async () => {},
+  SetPaneWidth: async () => {},
   SetColumns: async () => {},
+  SetColumnWidth: async () => {},
   SetUpdates: async () => {},
   SetApp: async () => true,
   Update: async () => ({ version: "", ready: false, tried: false, problem: null }),
@@ -93,6 +95,8 @@ const company: Service = {
   // Nothing to activate, and whoever asks all the same says no.
   EligibleRoles: async () => ({ roles: [], problem: null }),
   ActivateRole: async () => null,
+  // And whoever asks for an access policy says no as well.
+  AllowMe: async () => null,
   Items: async (name, kind) => ({ items: (contents[name] ?? []).filter((i) => i.kind === kind), next: "" }),
   FindItems: async (name, query) => (contents[name] ?? []).filter((i) => i.name.includes(query.toLowerCase())).map((i) => `${i.kind}/${i.name}`),
   // Azure lists three vaults. They answer at once, and none refuses.
@@ -157,11 +161,25 @@ const company: Service = {
   },
   PurgeKey: async () => true,
   PurgeCertificate: async () => true,
-  // Whoever asks for one of these all the same says no.
-  DeleteKey: async () => false,
-  DeleteCertificate: async () => false,
-  CreateKey: async () => null,
-  NewKeyVersion: async () => null,
+  DeleteKey: async (vault, name) => {
+    contents[vault] = contents[vault].filter((i) => i.kind !== Kind.Key || i.name !== name);
+    return true;
+  },
+  // A certificate goes with its key and its secret.
+  DeleteCertificate: async (vault, name) => {
+    contents[vault] = contents[vault].filter((i) => i.name !== name || (i.kind !== Kind.Certificate && !i.managed));
+    return true;
+  },
+  CreateKey: async (vault, { name, expires }) => {
+    const made = item(Kind.Key, name, { expires, version: "3".repeat(32), created: days(0), updated: days(0) });
+    contents[vault] = [...contents[vault], made];
+    return made;
+  },
+  NewKeyVersion: async (vault, name) => {
+    const made = { ...contents[vault].find((i) => i.kind === Kind.Key && i.name === name)!, created: days(0), updated: days(0) };
+    contents[vault] = contents[vault].map((i) => (i.kind === Kind.Key && i.name === name ? made : i));
+    return { ...made, version: "3".repeat(32) };
+  },
   ImportSecrets: async (vault) => {
     const created = ["smtp-login", "smtp-password"];
     contents[vault] = [...contents[vault], ...created.map((name) => item(Kind.Secret, name))];
@@ -196,6 +214,7 @@ const company: Service = {
   ExportCertificate: async (_, name, _version, withKey) => ({ file: name + (withKey ? ".pfx" : ".crt"), seconds: withKey ? 30 : 0 }),
   CopyPassword: async () => 30,
   OpenPortal: async () => {},
+  OpenTerminal: async () => ["KEY_VAULT_NAME", "AZURE_SUBSCRIPTION_ID", "AZURE_TENANT_ID"],
   Protection: async () => ({ softDelete: Setting.On, days: 90, purgeProtection: true, roles: true, reach: Reach.Private, addresses: 0, subnets: 0, trusted: false }),
   OpenAdvice: async () => {},
 };
