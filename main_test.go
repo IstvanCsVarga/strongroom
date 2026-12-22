@@ -178,6 +178,18 @@ func TestTheWindowStartsInItsOwnColour(t *testing.T) {
 	}
 }
 
+// WebView2 can fill in a form with what was typed into one before, and can
+// offer to save a password. The dialog for an import has a field for the
+// password of a file. Wails switches both as the options of the window say,
+// and these say no, whichever colour the window has.
+func TestTheWindowKeepsNothingThatIsTypedIntoAForm(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		if on := windowOptions(dark).Windows; on.GeneralAutofillEnabled || on.PasswordAutosaveEnabled {
+			t.Errorf("dark %v: filling in forms is %v, and saving passwords is %v", dark, on.GeneralAutofillEnabled, on.PasswordAutosaveEnabled)
+		}
+	}
+}
+
 // The dialog for a new key says what such a key can be used for, before Go's
 // question says it. Both have to say what Azure is asked for.
 func TestThePageSaysWhatANewKeyCanBeUsedFor(t *testing.T) {
@@ -268,12 +280,15 @@ func TestTheLabelsOfTheFilterLeaveRoomForTheList(t *testing.T) {
 // class file. The tests of the page lay nothing out, so they only see that
 // class. This reads what it tells the browser: the name stays on one line,
 // and what does not fit there is cut, so no name makes the dialog wider or
-// taller.
+// taller. The line beside the buttons of a dialog can have the name of a key
+// or a certificate, or how the name of a file begins, and neither needs to
+// have a space: it goes on in the next line wherever its room ends.
 func TestTheNameOfAChosenFileStaysOnItsLine(t *testing.T) {
 	css := pageSource(t, "style.css")
 	for selector, lines := range map[string][]string{
-		".file":     {"  display: flex;"},
-		".file bdi": {"  min-width: 0;", "  overflow: hidden;", "  text-overflow: ellipsis;", "  white-space: nowrap;"},
+		".file":             {"  display: flex;"},
+		".file bdi":         {"  min-width: 0;", "  overflow: hidden;", "  text-overflow: ellipsis;", "  white-space: nowrap;"},
+		"form > .buttons p": {"  overflow-wrap: anywhere;"},
 	} {
 		_, rule, found := strings.Cut(css, "\n"+selector+" {\n")
 		rule, _, _ = strings.Cut(rule, "\n}\n")

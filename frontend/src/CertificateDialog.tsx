@@ -11,8 +11,8 @@ const most = 10; // host names, which is what Go takes
 
 type Props = Doubts & {
   vault: string;
-  /** begun gets Go's words about a certificate that Azure has begun to make, and that is not there yet as far as anybody has seen. */
-  begun: (says: string) => void;
+  /** begun gets the name of a certificate that Azure has begun to make, and that nobody has seen yet, and Go's words about it: Azure may still be at it, or has made it and not shown it. */
+  begun: (name: string, says: string) => void;
 };
 
 /**
@@ -21,7 +21,7 @@ type Props = Doubts & {
  * Azure makes anything.
  */
 export function CertificateDialog(props: Props) {
-  const { vault, unread, doubt, made, begun, refresh, close } = props;
+  const { vault, unread, made, begun, refresh, close } = props;
   const { session } = useContext(AppContext);
   const [name, setName] = useState("");
   const [commonName, setCommonName] = useState("");
@@ -38,8 +38,15 @@ export function CertificateDialog(props: Props) {
   useEffect(() => () => asking.current?.abort(), []);
   useEffect(() => setTrouble(null), [session.connection]); // signing in may have solved it
   const hosts = names.split(/[\s,]+/).filter(Boolean); // one on each line, and as somebody pastes them
-  // Go takes up to ten, and says so. The browser says it at the field, before anybody is asked.
-  useEffect(() => fields.names.current!.setCustomValidity(hosts.length > most ? `A certificate is for up to ${most} host names.` : ""), [hosts.length]);
+  // What Go takes for a host name has letters, digits, dots and hyphens, with a star and a dot in front at most. A
+  // name that is pasted can have something else that nobody sees, and Go's words about it would show a name that
+  // looks right. So the line is told, and not the name. Go checks the rest of what a host name is.
+  const odd = names.split("\n").findIndex((line) => line.split(/[\s,]+/).some((host) => host && !/^(\*\.)?[0-9A-Za-z.-]+$/.test(host)));
+  // Go takes up to ten, and says so. The browser says both at the field, before anybody is asked.
+  useEffect(() => {
+    const wrong = hosts.length > most ? `A certificate is for up to ${most} host names.` : odd < 0 ? "" : `Line ${odd + 1} is not a host name. One has letters, digits, dots and hyphens, with *. in front at most. If it looks right, it may have a character that does not show: type it again.`;
+    fields.names.current!.setCustomValidity(wrong);
+  }, [hosts.length, odd]);
   // Whoever is told at a field what is wrong with it is there to change it.
   useEffect(() => {
     if (trouble?.at) fields[trouble.at].current!.focus();
@@ -70,7 +77,7 @@ export function CertificateDialog(props: Props) {
         // for again. What Go says of it is all that anybody knows.
         if (became.outcome === Making.Failed || became.outcome === Making.Cancelled) return setTrouble({ problem: problem(became.message) });
         if (became.item) made(became.item, became.message);
-        else begun(became.message); // Azure is still at it, or nobody has seen how it went
+        else begun(name, became.message); // Azure is still at it, nobody has seen how it went, or Azure has made it and not shown it
         close();
       },
       (e) => {
@@ -85,7 +92,7 @@ export function CertificateDialog(props: Props) {
     );
   };
   const cancel = () => {
-    if (busy) doubt({ kind: Kind.Certificate, name }); // it may be too late, and Azure may be at it
+    if (busy) doubtful.left();
     close();
   };
 
@@ -100,24 +107,14 @@ export function CertificateDialog(props: Props) {
       <p>Strongroom makes a certificate that signs itself: no certificate authority stands behind it.</p>
       <form onSubmit={create}>
         <fieldset disabled={busy}>
-          <Field label="Name">
-            {(field) => (
-              <>
-                <input {...field} {...typed} ref={fields.name} required pattern="[0-9A-Za-z\-]{1,127}" title="Letters, digits and hyphens" value={name} onChange={(e) => setName(e.target.value)} />
-                {trouble?.at === "name" && alert}
-              </>
-            )}
+          <Field label="Name" error={trouble?.at === "name" && alert}>
+            {(field) => <input {...field} {...typed} ref={fields.name} required pattern="[0-9A-Za-z\-]{1,127}" title="Letters, digits and hyphens" value={name} onChange={(e) => setName(e.target.value)} />}
           </Field>
           <Field label="Common name" hint="Whom the certificate is for, such as www.example.com.">
-            {(field) => <input {...field} {...typed} required maxLength={64} pattern="[\p{L}\p{Nd} .\-_*@\(\)']+" title="Up to 64 letters, digits, spaces and . - _ * @ ( ) '" value={commonName} onChange={(e) => setCommonName(e.target.value)} />}
+            {(field) => <input {...field} {...typed} required maxLength={64} pattern="(?= *[^ ])[\p{L}\p{Nd} .\-_*@\(\)']+" title="Up to 64 letters, digits, spaces and . - _ * @ ( ) ', and not spaces alone" value={commonName} onChange={(e) => setCommonName(e.target.value)} />}
           </Field>
-          <Field label="Host names" hint={`One on each line, up to ${most}, such as www.example.com or *.example.com. You can leave this empty.`}>
-            {(field) => (
-              <>
-                <textarea {...field} {...typed} ref={fields.names} rows={3} value={names} onChange={(e) => setNames(e.target.value)} />
-                {trouble?.at === "names" && alert}
-              </>
-            )}
+          <Field label="Host names" hint={`One on each line, up to ${most}, such as www.example.com or *.example.com. You can leave this empty.`} error={trouble?.at === "names" && alert}>
+            {(field) => <textarea {...field} {...typed} ref={fields.names} rows={3} value={names} onChange={(e) => setNames(e.target.value)} />}
           </Field>
           <Field label="Valid for, in months" hint="From 1 to 120.">
             {(field) => <input {...field} type="number" required min={1} max={120} value={months} onChange={(e) => setMonths(e.target.value)} />}

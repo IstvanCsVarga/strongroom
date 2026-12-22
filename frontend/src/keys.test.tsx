@@ -318,6 +318,33 @@ test("giving up while Go looks and asks has the vault read again, and the vault 
   expect(box().getByRole("status").textContent).toBe(""); // what was said before this dialog is not said in it
 });
 
+// Go looks whether the name is free before it makes anything. What the vault had all along is not what was asked for.
+test("giving up under a name that the vault had before does not say that a key was created, and opens nothing", async () => {
+  go.CreateKey.mockImplementationOnce(never);
+  const user = await open("payments-prod", "db-password");
+  await row("signing"); // which the vault has had for 300 days
+  await begin(user, "Signing");
+  await user.click(create());
+  const arrive = slowly();
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  await closed();
+  // A dialog that has the name stays open, and says what the vault has.
+  await begin(user, "signing");
+  expect(create().getAttribute("aria-disabled")).toBe("true");
+  await arrive();
+  await waitFor(() => expect(create().getAttribute("aria-disabled")).toBe("false"));
+  const had = "The vault was read again. It has a key called signing, and it had one of that name before.";
+  expect(box().getByRole("status").textContent).toBe(had);
+  expect(name().value).toBe("signing");
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  await closed();
+  const line = screen.getByText(had).closest("p")!;
+  expect([line.className, !!line.closest("[role=status]")]).toEqual(["partly", true]);
+  expect(screen.queryByText(/was created/)).toBeNull();
+  expect(screen.getByRole("row", { selected: true }).textContent).toContain("db-password");
+  expect(go.CreateKey).toHaveBeenCalledOnce();
+});
+
 test("a key that was not made says why, in Go's words", async () => {
   const user = await open("payments-prod");
   await begin(user);
@@ -583,8 +610,10 @@ test("after no clear answer, the dialog does not say what an earlier reading of 
   expect(shown).toEqual([expect.stringMatching(/^It is not clear whether that worked/)]);
   expect(box().getAllByRole("alert")).toHaveLength(1);
   await arrive();
-  await closed();
-  expect(screen.getByRole("region", { name: "tls-signing" })).toBeTruthy();
+  // The keys could not be read before, so nobody knows whether the vault had the name then, and nothing is opened as made.
+  await waitFor(() => expect(box().getByRole("status").textContent).toBe("The vault was read again. It has a key called tls-signing. Strongroom cannot tell whether that is the one that was asked for, because it had no list of the vault's keys before."));
+  expect(box().queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("row", { selected: true })).toBeNull();
 });
 
 // Azure takes a name in any capitals. Under a name that a key has already, it makes a version of that key.
@@ -707,7 +736,9 @@ test("after no clear answer to two keys, the dialog and the vault say what has c
   // The alert is about the last try, and the line of the dialog about the one before.
   expect(box().getByRole("alert").textContent).toMatch(/^The list has no such key\s*The vault was read again, and it lists no key called tls-signing-2\./);
   expect(box().getByRole("status").textContent).toBe("The key tls-signing was created.");
-  expect(said("The key tls-signing was created. The vault was read again, and it lists no key called tls-signing-2.")).toBeTruthy();
+  // The vault has a line for each, and each line says how it went.
+  const lines = [...screen.getByRole("tabpanel").querySelectorAll("[role=status] .partly")].map((p) => [p.textContent, p.className]);
+  expect(lines).toEqual([["The key tls-signing was created.", "partly done"], ["The vault was read again, and it lists no key called tls-signing-2.", "partly"]]);
 });
 
 // Go asks, in a dialog of the system. It says there what the new version is like, so the page has nothing to ask.

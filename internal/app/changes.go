@@ -27,10 +27,17 @@ type Question struct {
 	Action string // on the button that means yes
 }
 
+// errAsking and errAsked are why Strongroom opens no dialog at this moment.
+// Nobody was asked then.
+var (
+	errAsking = errors.New("there is another question to answer first")
+	errAsked  = errors.New("Strongroom has asked for a file a moment ago. Try again in a second")
+)
+
 // alone makes sure that only one dialog is open at a time.
 func (s *Service) alone(show func() error) error {
 	if !s.asking.TryLock() {
-		return errors.New("there is another question to answer first")
+		return errAsking
 	}
 	defer s.asking.Unlock()
 	return show()
@@ -47,7 +54,7 @@ var between = time.Second
 func (s *Service) openPath(title string, ext ...string) (path string, err error) {
 	err = s.alone(func() error {
 		if time.Since(s.chosen) < between {
-			return errors.New("Strongroom has asked for a file a moment ago. Try again in a second")
+			return errAsked
 		}
 		defer func() { s.chosen = time.Now() }()
 		path, err = s.o.OpenPath(title, ext...)

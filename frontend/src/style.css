@@ -1586,9 +1586,11 @@ form > .buttons {
   border-top: 1px solid var(--line);
   background: var(--bg);
 }
+/* What the dialog says beside them can name a key, a certificate or a file, and such a name has no space. */
 form > .buttons p {
   margin-right: auto;
   color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 .choices {
