@@ -51,9 +51,10 @@ func (s *Service) stays() {
 	}
 }
 
-// underWay tells whether secrets are on their way to Azure, and what to ask
-// whoever wants to quit then. Nothing is on its way before the yes to a copy,
-// an import or a change to several secrets, nor after its end.
+// underWay tells whether secrets are on their way to Azure, or what there is
+// to say about them is still to be told, and what to ask whoever wants to quit
+// then. Nothing is on its way before the yes to a copy, an import or a change
+// to several secrets, nor after its end.
 func (s *Service) underWay() (q Question, sent bool) {
 	var far Progress
 	var doing, each string
@@ -63,6 +64,14 @@ func (s *Service) underWay() (q Question, sent bool) {
 		c.mu.Unlock()
 	}
 	switch {
+	// All of them were tried: only a deletion of several secrets comes here,
+	// while it waits until Azure has finished. Nothing is on its way then.
+	case far.Of != 0 && far.Done == far.Of:
+		return Question{
+			"Quit while Strongroom waits for Azure?",
+			"Every secret was tried, and none is on its way. Strongroom only waits until Azure has finished deleting them. If it quits now, the list of what was deleted is lost, and the vault can show deleted secrets for a while.\nStop ends the wait, and keeps the list.",
+			"Quit",
+		}, true
 	case far.Of != 0:
 		return Question{
 			"Quit while secrets are " + doing + "?",

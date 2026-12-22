@@ -2,8 +2,11 @@ package app
 
 import (
 	"net/http"
+	"reflect"
+	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 )
 
 // Quitting cuts off the secret that is on its way: nobody would hear whether
@@ -112,6 +115,57 @@ func TestQuittingAsksWhileSecretsAreOnTheirWay(t *testing.T) {
 			})
 		}
 	}
+}
+
+// After the last of several deletions Strongroom waits until Azure has
+// finished them. Nothing is on its way by then, so the question to whoever
+// quits does not say that a secret may be deleted or not. It says what is
+// lost, and that a stop ends the wait, which is true.
+func TestQuittingAsksWhileOnlyTheWaitIsLeft(t *testing.T) {
+	want := Question{
+		"Quit while Strongroom waits for Azure?",
+		"Every secret was tried, and none is on its way. Strongroom only waits until Azure has finished deleting them. If it quits now, the list of what was deleted is lost, and the vault can show deleted secrets for a while.\nStop ends the wait, and keeps the list.",
+		"Quit",
+	}
+	synctest.Test(t, func(t *testing.T) {
+		f := signedIn(t)
+		f.azure.Change(func() { f.azure.Settling = time.Hour })
+		f.o.Quit = func() { f.quits++ }
+		var asked []Question // about quitting
+		f.answer = func(q Question) bool {
+			if q.Action != "Quit" {
+				return true
+			}
+			asked = append(asked, q)
+			f.StopCreating()
+			return false
+		}
+		looks := 0
+		f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+			if !strings.HasPrefix(r.URL.Path, "/deletedsecrets/") {
+				return false
+			}
+			if looks++; looks == 1 {
+				if MayQuit(f.Service) {
+					t.Error("it may quit at once while the list of what was deleted is not told")
+				}
+				synctest.Wait() // for the user's answer
+			}
+			return false
+		}
+		from := time.Now()
+		names := []string{"api-key-00", "api-key-01"}
+		if got, err := f.DeleteSecrets(t.Context(), "payments-prod", names); err != nil || !reflect.DeepEqual(got, &Changed{Done: names}) {
+			t.Errorf("got %+v, %v", got, err)
+		}
+		if len(asked) != 1 || asked[0] != want || f.quits != 0 {
+			t.Errorf("asked %+v and has quit %d times, want %+v", asked, f.quits, want)
+		}
+		// The stop has ended the wait.
+		if took := time.Since(from); looks != 1 || took > 2*time.Second {
+			t.Errorf("after the stop it looked %d times and took %v", looks, took)
+		}
+	})
 }
 
 // Without anybody to ask, the answer is no, as to every other question.
