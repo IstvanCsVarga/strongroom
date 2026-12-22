@@ -200,7 +200,10 @@ func (s System) Plan(v Values, file string) (Plan, error) {
 
 // with adds variables to an environment, each in place of the one that has its
 // name. One without a value only takes the name away. Windows takes a name the
-// same in any case, and of two the first.
+// same in any case, and of two the first. It wants them in the order of their
+// names, whatever the case, which is how Go has them when it starts a program
+// itself. The ones that Windows keeps for itself have no name before the "="
+// and stay first.
 func with(env, more []string) []string {
 	name := func(one string) string {
 		name, _, _ := strings.Cut(one, "=")
@@ -217,6 +220,7 @@ func with(env, more []string) []string {
 			all = append(all, added)
 		}
 	}
+	slices.SortStableFunc(all, func(a, b string) int { return strings.Compare(strings.ToUpper(name(a)), strings.ToUpper(name(b))) })
 	return all
 }
 

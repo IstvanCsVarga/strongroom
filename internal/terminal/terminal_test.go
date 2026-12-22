@@ -466,17 +466,19 @@ func TestWindowsGetsNoScript(t *testing.T) {
 }
 
 // The terminal of Windows has Strongroom's environment and the three names,
-// each once: the first of two would count.
+// each once: the first of two would count. They are in the order of their
+// names, whatever the case, as Microsoft asks for and as Go has them when it
+// starts a program itself.
 func TestTheEnvironmentOfWindows(t *testing.T) {
-	own := []string{`=C:=C:\Users\ada`, "Path=C:\\Windows", "key_vault_name=old", "AZURE_TENANT_ID=old", "USERNAME=ada", "Azure_Subscription_Id=old"}
+	own := []string{`=C:=C:\Users\ada`, `=D:=D:\`, "windir=C:\\Windows", "Path=C:\\Windows", "key_vault_name=old", "PROCESSOR_LEVEL=6", "AZURE_TENANT_ID=old", "USERNAME=ada", "Azure_Subscription_Id=old", "appdata=C:\\Users\\ada"}
 	more := []string{"KEY_VAULT_NAME=payments-prod", "AZURE_SUBSCRIPTION_ID=", "AZURE_TENANT_ID=" + tenant}
 	got := with(own, more)
 	// A name without a value is one that the terminal does not get.
-	want := []string{`=C:=C:\Users\ada`, "Path=C:\\Windows", "USERNAME=ada", "KEY_VAULT_NAME=payments-prod", "AZURE_TENANT_ID=" + tenant}
+	want := []string{`=C:=C:\Users\ada`, `=D:=D:\`, "appdata=C:\\Users\\ada", "AZURE_TENANT_ID=" + tenant, "KEY_VAULT_NAME=payments-prod", "Path=C:\\Windows", "PROCESSOR_LEVEL=6", "USERNAME=ada", "windir=C:\\Windows"}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
-	if len(own) != 6 || own[2] != "key_vault_name=old" {
+	if len(own) != 10 || own[4] != "key_vault_name=old" {
 		t.Errorf("Strongroom's own environment is now %q", own)
 	}
 	if got, want := block([]string{"A=b", "C=é"}), []uint16{'A', '=', 'b', 0, 'C', '=', 0xe9, 0, 0}; !slices.Equal(got, want) {
