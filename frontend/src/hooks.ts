@@ -150,7 +150,7 @@ export function useNearbyFocus() {
 export const mac = navigator.userAgent.includes("Mac");
 
 /** character is what a key types, or would on a keyboard with Latin letters. */
-const character = (e: KeyboardEvent) =>
+export const character = (e: KeyboardEvent) =>
   e.key.length > 1 || e.key <= "~" ? e.key.toLowerCase() : e.code === "Comma" ? "," : e.code.replace("Key", "").toLowerCase();
 
 /** useKeys runs what belongs to a shortcut, such as "mod+k". Dialogs come first. */

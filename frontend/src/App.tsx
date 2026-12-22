@@ -51,7 +51,11 @@ export default function App() {
   useNoGestures();
   useNearbyFocus();
 
-  const fail = useCallback((e: unknown) => setTrouble({ problem: problem(e) }), []);
+  const fail = useCallback((e: unknown) => {
+    const shown = { problem: problem(e) };
+    setTrouble(shown);
+    return () => setTrouble((now) => (now === shown ? null : now));
+  }, []);
   const enter = useCallback((s: State, retry?: () => void) => {
     if (s.connection < newest.current) return; // it took longer than a later one
     if (s.connection > newest.current) {
@@ -104,7 +108,7 @@ export default function App() {
     fail,
     save: (call) =>
       call.then(
-        () => service.Settings().then(setSettings, fail),
+        () => service.Settings().then(setSettings, (e) => void fail(e)),
         (e) => {
           throw problem(e);
         },

@@ -48,8 +48,8 @@ export type App = {
   copyPassword: (file: string) => void;
   /** holdsPassword says that Go has put it on the clipboard, for some seconds or for good. */
   holdsPassword: (file: string, seconds: number) => void;
-  /** fail shows a problem that belongs to no place in particular. */
-  fail: (e: unknown) => void;
+  /** fail shows a problem that belongs to no place in particular. What it returns takes that one away again, if it is still shown. */
+  fail: (e: unknown) => () => void;
   /** save waits for a setting to be saved and shows it. It throws a Problem. */
   save: (call: PromiseLike<void>) => PromiseLike<void>;
 };
