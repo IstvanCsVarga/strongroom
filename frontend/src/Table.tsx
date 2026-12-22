@@ -4,6 +4,7 @@ import { AppContext } from "./context";
 import { away, moment, validity } from "./format";
 import * as Icon from "./icons";
 import { columns as all, id, tagged, type Column, type Order } from "./items";
+import { asks, pointer, under, type At } from "./Menu";
 
 const height = 32; // of a row, as in the style sheet
 const spare = 8; // rows above and below what can be seen
@@ -40,6 +41,8 @@ type Props = {
   sort: (o: Order) => void;
   selected: string;
   select: (item: string) => void;
+  /** menu is called for the menu of an item, which is the selected one by then. */
+  menu: (item: string, at: At) => void;
   handle: Ref<TableHandle>;
   children: ReactNode; // what to show without any items
 };
@@ -47,7 +50,7 @@ type Props = {
 const find = (items: Item[], it: string) => (it ? items.findIndex((i) => id(i) === it) : -1);
 
 /** Table draws only the rows that can be seen, so that size does not matter. */
-export function Table({ vault, items, busy, asked, columns, choose, order, sort, selected, select, handle, children }: Props) {
+export function Table({ vault, items, busy, asked, columns, choose, order, sort, selected, select, menu, handle, children }: Props) {
   const app = useContext(AppContext);
   const box = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ top: 0, height: 800, width: 0 });
@@ -115,6 +118,11 @@ export function Table({ vault, items, busy, asked, columns, choose, order, sort,
   }, [items, asked, selected]);
 
   const keys = (e: KeyboardEvent) => {
+    // The key for menus is about the selected row, as the arrows are.
+    if (asks(e) && at >= 0) {
+      e.preventDefault(); // the system would open its own
+      return menu(selected, under(document.getElementById(`${rowId}${at}`) ?? box.current!));
+    }
     const page = Math.max(1, Math.floor(view.height / height) - 2);
     const from = place.current;
     const to = { ArrowDown: from + 1, ArrowUp: from - 1, PageDown: from + page, PageUp: from - page, Home: 0, End: items.length - 1 }[e.key];
@@ -189,6 +197,11 @@ export function Table({ vault, items, busy, asked, columns, choose, order, sort,
               aria-selected={row === at}
               style={{ ...widths, transform: `translateY(${row * height}px)` }}
               onClick={() => go(row)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                go(row); // as a click would
+                menu(id(item), pointer(e));
+              }}
               onMouseEnter={() => (pointed.current = id(item))}
               onMouseLeave={() => (pointed.current = "")}
             >

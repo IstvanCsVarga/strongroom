@@ -1,8 +1,8 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
 import { Kind, Reason } from "./api";
-import { go, trouble } from "./test/go";
+import { contents, go, item, trouble } from "./test/go";
 import { later, open, start } from "./test/setup";
 
 const settings = { theme: "system", clipboardSeconds: 30, pins: [] as string[], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {} };
@@ -17,6 +17,21 @@ const tabs = () => screen.queryAllByRole("tab").map((t) => `${t.textContent}${t.
 const focused = () => document.activeElement;
 const vault = (name: string) => within(screen.getByRole("navigation", { name: "Vaults" })).getByRole("button", { name });
 const status = () => within(screen.getByRole("complementary", { name: "Clipboard" })).getByRole("status").textContent;
+const row = (name: string) => screen.findByRole("row", { name: new RegExp(`^${name}\\b`) });
+const details = (name: string) => screen.queryByRole("region", { name });
+const grid = () => screen.getByRole("grid", { name: "Contents of payments-prod" });
+const older = "1".repeat(32);
+
+/** slowly holds the versions of the first item back until it is called. */
+function slowly() {
+  let arrive!: () => void;
+  const real = go.Versions.getMockImplementation()!;
+  go.Versions.mockImplementationOnce((...args) => new Promise((resolve) => (arrive = () => resolve(real(...args)))) as never);
+  return async () => {
+    await waitFor(() => expect(go.Versions).toHaveBeenCalled());
+    await act(async () => arrive());
+  };
+}
 
 /** three opens three vaults. The last one is the one that shows. */
 async function three() {
@@ -32,6 +47,7 @@ test("a right click on a tab offers to close it, and does not go there", async (
   expect(screen.getByRole("menu", { name: "payments-prod" })).toBeTruthy();
   expect(entries()).toEqual(["Close", "Close the others"]);
   expect(tabs()).toEqual(["payments-prod", "web-prod", "sandbox (open)"]);
+  expect(fireEvent.contextMenu(tab("payments-prod"))).toBe(false); // the system does not show its own as well
   await user.click(entry("Close"));
   expect(menu()).toBeNull();
   expect(tabs()).toEqual(["web-prod", "sandbox (open)"]);
@@ -204,6 +220,14 @@ test("a menu opens at the pointer, or at what has the keyboard, and stays inside
   vault("web-prod").focus();
   await user.keyboard("{Shift>}{F10}{/Shift}");
   expect(place()).toEqual(["300px", "108px"]);
+  // And for an item of a vault.
+  await user.click(tab("payments-prod"));
+  await rightClick(user, await row("api-token"), { clientX: 400, clientY: 300 });
+  expect(place()).toEqual(["400px", "300px"]);
+  await user.keyboard("{Escape}");
+  expect(focused()).toBe(grid());
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  expect(place()).toEqual(["300px", "108px"]); // below its row
   measured.mockRestore();
 });
 
@@ -225,6 +249,7 @@ test("a right click on a vault offers what the buttons do, and does not open the
   expect(within(menu()!).getAllByRole("separator")).toHaveLength(3);
   expect(tabs()).toEqual([]);
   expect(go.Items).not.toHaveBeenCalled();
+  expect(fireEvent.contextMenu(vault("payments-prod"))).toBe(false); // the system does not show its own as well
   // The menu's way to open it is the button's.
   await user.click(entry("Open"));
   expect(menu()).toBeNull();
@@ -350,4 +375,261 @@ test("the keyboard opens the menu of the vault that it is on", async () => {
   vault("sandbox").focus();
   await user.keyboard("{ContextMenu}{Enter}");
   expect(tabs()).toEqual(["sandbox (open)"]);
+});
+
+test("a right click on a secret selects it, and offers what its details do", async () => {
+  const versions = slowly();
+  const user = await open("payments-prod");
+  const secret = await row("db-password");
+  await rightClick(user, secret);
+  expect(secret.getAttribute("aria-selected")).toBe("true");
+  expect(details("db-password")).toBeTruthy();
+  expect(screen.getByRole("menu", { name: "db-password" })).toBeTruthy();
+  expect(entries()).toEqual(["Copy valueCtrl+Shift+C", "Show value", "Copy name", "Copy address", "New version", "Edit", "Copy to a vault…", "Open in the Azure portal", "Delete secret"]);
+  expect(within(menu()!).getAllByRole("separator")).toHaveLength(4);
+  expect(entry("Delete secret").className).toBe("danger");
+  expect(fireEvent.contextMenu(secret)).toBe(false); // the system does not show its own as well
+  expect(focused()).toBe(entry("Copy value"));
+  // Azure wants to know which version to edit. Until it is known the button does nothing, and neither does the entry.
+  for (const edit of [entry("Edit"), screen.getByRole("button", { name: "Edit" })]) expect(edit.getAttribute("aria-disabled")).toBe("true");
+  await user.click(entry("Edit"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(menu()).toBeTruthy();
+  await versions();
+  await waitFor(() => expect(entry("Edit").getAttribute("aria-disabled")).toBe("false"));
+  expect(focused()).toBe(entry("Edit")); // the menu is the same one
+  await user.click(entry("Edit"));
+  expect(menu()).toBeNull();
+  expect(screen.getByRole("dialog", { name: "Edit db-password" })).toBeTruthy();
+});
+
+test("the entries of a secret's menu do what the buttons of its details do", async () => {
+  const user = await open("payments-prod", "db-password");
+  await screen.findByRole("group", { name: "Versions" });
+  const secret = await row("db-password");
+  const choose = async (name: string) => {
+    await rightClick(user, secret);
+    await user.click(entry(name));
+    expect(menu(), name).toBeNull();
+  };
+  const press = (name: string) => user.click(within(details("db-password")!).getByRole("button", { name }));
+  const twice = (...call: unknown[]) => [call, call];
+
+  await choose("Copy value");
+  await press("Copy value");
+  expect(go.Copy.mock.calls).toEqual(twice("payments-prod", "db-password", "", ""));
+  await choose("Copy address");
+  await press("Copy address");
+  expect(go.CopyAddress.mock.calls).toEqual(twice("payments-prod", Kind.Secret, "db-password", "", false));
+  await choose("Open in the Azure portal");
+  await press("Open in the Azure portal");
+  expect(go.OpenPortal.mock.calls).toEqual(twice("payments-prod", Kind.Secret, "db-password"));
+  for (const [name, title] of [
+    ["New version", "New version of db-password"],
+    ["Edit", "Edit db-password"],
+    ["Copy to a vault…", "Copy db-password"],
+  ]) {
+    for (const way of [choose, press]) {
+      await way(name);
+      expect(screen.getByRole("dialog", { name: title }), name).toBeTruthy();
+      await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog"), name).toBeNull());
+    }
+  }
+  // The details have no button for the name. Go copies it, as it copies the address.
+  go.CopyName.mockResolvedValue({} as never); // Go has no answer to this call
+  await choose("Copy name");
+  expect(go.CopyName).toHaveBeenCalledExactlyOnceWith("payments-prod", Kind.Secret, "db-password");
+  await waitFor(() => expect(status()).toBe("The name of db-password is on the clipboard."));
+  expect(screen.queryByRole("button", { name: "Clear now" })).toBeNull();
+  await later(5000);
+  expect(status()).toBe("");
+  expect(go.Reveal).not.toHaveBeenCalled();
+});
+
+test("the menu shows the value of a secret and hides it, and there is no menu on the value", async () => {
+  const user = await open("payments-prod");
+  const secret = await row("db-password");
+  await rightClick(user, secret);
+  await user.click(entry("Show value"));
+  const value = await screen.findByText("value of db-password");
+  expect(go.Reveal).toHaveBeenCalledExactlyOnceWith("payments-prod", "db-password", "");
+  expect(screen.getByRole("button", { name: "Hide value" })).toBeTruthy();
+  // Neither ours nor the system's, which would offer to look the value up on the web.
+  expect(fireEvent.contextMenu(value)).toBe(false);
+  await rightClick(user, value);
+  expect(menu()).toBeNull();
+  await rightClick(user, secret);
+  expect(entries().slice(0, 2)).toEqual(["Copy valueCtrl+Shift+C", "Hide value"]);
+  await user.click(entry("Hide value"));
+  expect(screen.queryByText("value of db-password")).toBeNull();
+  expect(screen.getByRole("button", { name: "Show value" })).toBeTruthy();
+  expect(go.Reveal).toHaveBeenCalledTimes(1);
+});
+
+test("what is not a secret that people look after has less in its menu", async () => {
+  contents["payments-prod"].push(item(Kind.Secret, "left-behind", { managed: true }));
+  const user = await open("payments-prod");
+  const less = ["Copy name", "Copy address", "Open in the Azure portal"];
+  for (const [name, offered] of [
+    ["signing", less],
+    ["pay", less],
+    ["left-behind", ["Copy valueCtrl+Shift+C", "Show value", ...less]], // Azure looks after this one, for a certificate
+  ] as const) {
+    await rightClick(user, await row(name));
+    expect(screen.getByRole("menu", { name })).toBeTruthy();
+    expect(entries(), name).toEqual(offered);
+  }
+  await rightClick(user, await row("signing"));
+  await user.click(entry("Copy name"));
+  expect(go.CopyName).toHaveBeenLastCalledWith("payments-prod", Kind.Key, "signing");
+  await rightClick(user, await row("pay"));
+  await user.click(entry("Copy address"));
+  expect(go.CopyAddress).toHaveBeenLastCalledWith("payments-prod", Kind.Certificate, "pay", "", false);
+  await rightClick(user, await row("pay"));
+  await user.click(entry("Open in the Azure portal"));
+  expect(go.OpenPortal).toHaveBeenLastCalledWith("payments-prod", Kind.Certificate, "pay");
+  await rightClick(user, await row("left-behind"));
+  await user.click(entry("Copy value"));
+  expect(go.Copy).toHaveBeenLastCalledWith("payments-prod", "left-behind", "", "");
+});
+
+test.each(["{Shift>}{F10}{/Shift}", "{ContextMenu}"])("%s opens the menu of the item that is selected", async (key) => {
+  const user = await open("payments-prod");
+  grid().focus();
+  await user.keyboard(key); // nothing is selected, so there is nothing to offer
+  expect(menu()).toBeNull();
+  await user.keyboard("{ArrowDown}{ArrowDown}");
+  expect(details("db-password")).toBeTruthy();
+  await user.keyboard(key);
+  expect(screen.getByRole("menu", { name: "db-password" })).toBeTruthy();
+  expect(focused()).toBe(entry("Copy value"));
+  // The arrows are for the menu now, and so is Escape, which leaves the details open.
+  await user.keyboard("{ArrowDown}");
+  expect(focused()).toBe(entry("Show value"));
+  expect((await row("db-password")).getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Escape}");
+  expect(menu()).toBeNull();
+  expect(details("db-password")).toBeTruthy();
+  expect(focused()).toBe(grid());
+  await user.keyboard("{Escape}");
+  expect(details("db-password")).toBeNull();
+});
+
+test("the menu of an item is about the version that its details show", async () => {
+  const user = await open("payments-prod", "db-password");
+  await user.click(within(await screen.findByRole("group", { name: "Versions" })).getAllByRole("button")[1]);
+  const secret = await row("db-password");
+  await rightClick(user, secret); // it is selected already, so its details stay as they are
+  await user.click(entry("Copy address"));
+  expect(go.CopyAddress).toHaveBeenLastCalledWith("payments-prod", Kind.Secret, "db-password", older, false);
+  await rightClick(user, secret);
+  await user.click(entry("Copy value"));
+  expect(go.Copy).toHaveBeenLastCalledWith("payments-prod", "db-password", older, "");
+  await waitFor(() => expect(status()).toMatch(/older version/));
+});
+
+test("a secret is deleted from its menu as with its button, and once is enough", async () => {
+  const user = await open("payments-prod");
+  const secret = await row("db-password");
+  let answer!: (yes: boolean) => void;
+  go.DeleteSecret.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+  await rightClick(user, secret);
+  await user.click(entry("Delete secret"));
+  expect(go.DeleteSecret).toHaveBeenCalledExactlyOnceWith("payments-prod", "db-password");
+  // Go asks the user. Until they have answered, the entry is as the button is.
+  await rightClick(user, secret);
+  expect(entry("Asking Azure…").textContent).toBe(screen.getByRole("button", { name: "Asking Azure…" }).textContent);
+  expect(entry("Asking Azure…").getAttribute("aria-disabled")).toBe("true");
+  await user.click(entry("Asking Azure…"));
+  expect(menu()).toBeTruthy();
+  expect(go.DeleteSecret).toHaveBeenCalledTimes(1);
+  await act(async () => answer(false)); // they have changed their mind
+  expect(entry("Delete secret").getAttribute("aria-disabled")).not.toBe("true");
+  await user.click(entry("Delete secret"));
+  expect(go.DeleteSecret).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(screen.queryByRole("row", { name: /^db-password/ })).toBeNull());
+  expect(screen.getByText("db-password was deleted.", { exact: false })).toBeTruthy();
+});
+
+// Its details draw it, so what takes them away takes it along. That is for good.
+test("the menu of an item that leaves the list does not come back with it", async () => {
+  const user = await open("payments-prod");
+  await rightClick(user, await row("db-password"));
+  expect(menu()).toBeTruthy();
+  const all = contents["payments-prod"];
+  contents["payments-prod"] = all.filter((i) => i.name !== "db-password");
+  fireEvent.keyDown(window, { key: "F5" });
+  await waitFor(() => expect(screen.queryByRole("row", { name: /^db-password/ })).toBeNull());
+  expect(menu()).toBeNull();
+  contents["payments-prod"] = all;
+  fireEvent.keyDown(window, { key: "F5" });
+  await row("db-password");
+  expect(details("db-password")).toBeTruthy(); // it is still the one selected
+  expect(menu()).toBeNull();
+  // Nor after another vault has come to the front without a click, as one does that opens late.
+  await rightClick(user, await row("db-password"));
+  expect(menu()).toBeTruthy();
+  fireEvent.click(vault("web-prod"));
+  expect(tabs()).toEqual(["payments-prod", "web-prod (open)"]);
+  expect(menu()).toBeNull();
+  fireEvent.click(tab("payments-prod"));
+  expect(details("db-password")).toBeTruthy();
+  expect(menu()).toBeNull();
+});
+
+// Enter in a menu that was about another item for a moment would do to that one what was meant for this one.
+test("the menu of an item is never drawn for another one", async () => {
+  const user = await open("payments-prod");
+  const drawn: (string | null)[] = [];
+  const watch = new MutationObserver((changes) => changes.forEach((c) => c.addedNodes.forEach((n) => n instanceof Element && n.matches("[role=menu]") && drawn.push(n.getAttribute("aria-label")))));
+  watch.observe(document.body, { childList: true });
+  await rightClick(user, await row("db-password"));
+  fireEvent.click(await row("api-token")); // without the button going down first, so the menu does not close by itself
+  await waitFor(() => expect(details("api-token")).toBeTruthy());
+  expect(menu()).toBeNull();
+  await later(50);
+  watch.disconnect();
+  expect(drawn).toEqual(["db-password"]);
+});
+
+// The current version in place of the one that was asked for could be copied unnoticed.
+test("there is no menu while the version of an address is looked for, and none comes later", async () => {
+  const versions = slowly();
+  const user = start();
+  await user.click(await screen.findByRole("searchbox", { name: "Find a vault" }));
+  await user.paste(`https://payments-prod.vault.azure.net/secrets/db-password/${older}`);
+  await user.keyboard("{Enter}");
+  expect(await screen.findByText("Looking for the version in the address…")).toBeTruthy();
+  grid().focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  expect(menu()).toBeNull();
+  await versions();
+  await screen.findByRole("button", { name: "Copy value" });
+  expect(menu()).toBeNull();
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  await user.click(entry("Copy address"));
+  expect(go.CopyAddress).toHaveBeenLastCalledWith("payments-prod", Kind.Secret, "db-password", older, false);
+});
+
+// In a release Wails shows the system's menu nowhere but where the style sheet asks for it,
+// which is in the fields to search in. The page takes it away from no field.
+test("a right click in a text field is left to the system, and elsewhere it does nothing", async () => {
+  const user = await open("payments-prod", "db-password");
+  for (const field of [screen.getByRole("searchbox", { name: "Find a vault" }), screen.getByRole("searchbox", { name: "Find in payments-prod" })]) {
+    await rightClick(user, tab("payments-prod"));
+    expect(menu()).toBeTruthy();
+    expect(fireEvent.contextMenu(field)).toBe(true);
+    expect(menu()).toBeNull();
+    await rightClick(user, field);
+    expect(menu()).toBeNull();
+  }
+  for (const nothing of [screen.getByRole("heading", { name: "payments-prod" }), screen.getByRole("columnheader", { name: "Name" }), details("db-password")!, screen.getByRole("complementary", { name: "Clipboard" })]) {
+    await rightClick(user, nothing);
+    expect(menu()).toBeNull();
+  }
+  await user.click(screen.getByRole("button", { name: "New secret" }));
+  const name = within(screen.getByRole("dialog", { name: "New secret in payments-prod" })).getByLabelText("Name");
+  expect(fireEvent.contextMenu(name)).toBe(true);
+  expect(menu()).toBeNull();
 });
