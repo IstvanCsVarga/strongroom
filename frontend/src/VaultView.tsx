@@ -566,7 +566,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
         <DeletedDialog vault={name} shown={active && looking} back={back} tell={(text, wrong) => say(text ? { text, wrong } : null)} close={() => look(false)} />
         {active && guarded && <ProtectionDialog vault={name} close={() => guard(false)} />}
         {active && writing && <SecretDialog vault={name} {...writing} saved={save} many={many} close={() => write(null)} />}
-        {active && forging && <KeyDialog vault={name} made={forged} refresh={refresh} close={() => forge(false)} />}
+        {active && forging && <KeyDialog vault={name} keys={lists[Kind.Key]} again={again} made={forged} refresh={refresh} close={() => forge(false)} />}
       </section>
       {/* While Go creates secrets, only these two can stop it and say what it has done. They are not in what is hidden with the tab, so they stay whatever becomes of that. The workspace keeps a vault that opens late from taking over meanwhile. */}
       {importing && <ImportDialog vault={name} changed={refresh} close={() => setImporting(false)} />}

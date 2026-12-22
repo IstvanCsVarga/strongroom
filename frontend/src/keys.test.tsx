@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { Kind, Reason } from "./api";
-import { cancelled, go, trouble } from "./test/go";
+import { cancelled, contents, go, item, trouble } from "./test/go";
 import { open, start } from "./test/setup";
 
 type User = ReturnType<typeof start>;
@@ -24,6 +24,24 @@ const begin = async (user: User, called = "tls-signing") => {
   await user.click(await more());
   await user.click(entry("New key…"));
   if (called) await user.type(name(), called);
+};
+
+/** unsure has Go say once that nobody knows whether Azure has made the key. The made-up vault has it then, or not. */
+const unsure = (made: boolean, more = {}) =>
+  go.CreateKey.mockImplementationOnce(async (vault, spec) => {
+    if (made) contents[vault] = [...contents[vault], item(Kind.Key, spec.name)];
+    throw trouble(Reason.Unsure, more);
+  });
+
+/** slowly holds the lists of keys back until what it returns is called. */
+const slowly = () => {
+  const waiting: (() => void)[] = [];
+  const real = go.Items.getMockImplementation()!;
+  go.Items.mockImplementation(async (...args) => {
+    if (args[1] === Kind.Key) await new Promise<void>((resolve) => waiting.push(resolve));
+    return real(...args);
+  });
+  return () => act(async () => waiting.splice(0).forEach((arrive) => arrive()));
 };
 
 /** escape is what the key does to a dialog. It tells whether the dialog has let it. */
@@ -241,4 +259,95 @@ test("text from Go about a key is never markup", async () => {
   await user.click(create());
   expect((await box().findByRole("alert")).textContent).toContain(evil);
   expect(document.querySelector("img, b")).toBeNull();
+});
+
+// Nobody knows then whether Azure has made the key. Asked once more, it could not be told any more which try has made it.
+test("after no clear answer the vault is read again, and the same key is not asked for until its list is there", async () => {
+  const user = await open("payments-prod");
+  await begin(user);
+  const arrive = slowly();
+  const read = reads();
+  unsure(false);
+  await user.click(create());
+  expect((await box().findByRole("alert")).textContent).toMatch(/^It is not clear whether that worked\s*The key may have been created\. Strongroom reads the vault again to see whether it is there\./);
+  await waitFor(() => expect(reads()).toBe(read + 1));
+  const offered = () => create().getAttribute("aria-disabled") === "false";
+  expect(offered()).toBe(false);
+  await user.click(create());
+  await user.type(name(), "{Enter}");
+  expect(go.CreateKey).toHaveBeenCalledOnce();
+  // Something else can be asked for, but not the same thing by another way.
+  await user.type(name(), "-2");
+  expect(offered()).toBe(true);
+  await user.type(name(), "{Backspace}{Backspace}");
+  expect(offered()).toBe(false);
+  await user.click(radio("3072 bits"));
+  expect(offered()).toBe(true);
+  await user.click(radio("2048 bits"));
+  expect(offered()).toBe(false);
+  // The list is there, and it has no such key. Go looks once more before it makes one.
+  await arrive();
+  await waitFor(() => expect(offered()).toBe(true));
+  expect(box().getByRole("alert").textContent).toMatch(/^The list has no such key\s*The vault was read again, and it lists no key called tls-signing\. You can try again: Strongroom looks first whether the name is still free\./);
+  expect(screen.getByRole("dialog", { name: "New key in payments-prod" })).toBeTruthy();
+  await user.click(create());
+  expect(go.CreateKey).toHaveBeenCalledTimes(2);
+  await arrive();
+  await closed();
+  expect(screen.getByRole("row", { name: /^tls-signing/ }).getAttribute("aria-selected")).toBe("true");
+});
+
+test("after no clear answer, a key that the list has then is shown as the one that was made", async () => {
+  const user = await open("payments-prod");
+  await user.type(screen.getByRole("searchbox", { name: "Find in payments-prod" }), "pass"); // which would hide it
+  await begin(user);
+  const arrive = slowly();
+  unsure(true, { intercepted: true });
+  await user.click(create());
+  expect((await box().findByRole("alert")).textContent).toMatch(/Something on your network answered instead of Azure\. The key may have been created\./);
+  expect(screen.queryByRole("row", { name: /^tls-signing/ })).toBeNull();
+  await arrive();
+  await closed();
+  expect(screen.getByRole("region", { name: "tls-signing" })).toBeTruthy();
+  expect(screen.getByRole("row", { name: /^tls-signing/ }).getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByText("The key tls-signing was created.").closest("[role=status]")).toBeTruthy();
+  expect(go.CreateKey).toHaveBeenCalledOnce();
+});
+
+// What has kept the answer away often keeps the list away as well.
+test("after no clear answer, a list that cannot be read says nothing about the key", async () => {
+  const user = await open("payments-prod");
+  await begin(user);
+  const real = go.Items.getMockImplementation()!;
+  go.Items.mockImplementation(async (...args) => {
+    if (args[1] === Kind.Key) throw trouble(Reason.Unreachable);
+    return real(...args);
+  });
+  unsure(true);
+  await user.click(create());
+  await waitFor(() => expect(box().getAllByRole("alert").map((a) => a.textContent)).toEqual([expect.stringMatching(/^It is not clear whether that worked/), expect.stringMatching(/^No answer from payments-prod/)]));
+  expect(create().getAttribute("aria-disabled")).toBe("true");
+  await user.click(create());
+  expect(go.CreateKey).toHaveBeenCalledOnce();
+  // The dialog has the way to read it once more.
+  go.Items.mockImplementation(real);
+  await user.click(box().getByRole("button", { name: "Try again" }));
+  await closed();
+  expect(screen.getByRole("region", { name: "tls-signing" })).toBeTruthy();
+  expect(go.CreateKey).toHaveBeenCalledOnce();
+});
+
+test("after no clear answer, what the user has typed since stays, and the key that was made shows behind it", async () => {
+  const user = await open("payments-prod");
+  await begin(user);
+  const arrive = slowly();
+  unsure(true);
+  await user.click(create());
+  await box().findByRole("alert");
+  await user.type(name(), "-2");
+  await arrive();
+  await waitFor(() => expect(rows()).toContain("tls-signing"));
+  expect(name().value).toBe("tls-signing-2");
+  expect(box().queryByRole("alert")).toBeNull(); // that is settled
+  expect(create().getAttribute("aria-disabled")).toBe("false");
 });

@@ -7,7 +7,8 @@ export const plural = { [Kind.$zero]: "All", [Kind.Secret]: "Secrets", [Kind.Key
 /** An item's name is only unique within its kind. Go's searches return this, too. */
 export const id = (i: Item) => `${i.kind}/${i.name}`;
 
-export type List = { items: Item[]; problem?: Problem; busy: boolean };
+/** read is the reading of the vault that a list is from, as useItems names it. A list that is still busy has none. */
+export type List = { items: Item[]; problem?: Problem; busy: boolean; read?: string };
 
 /**
  * useList reads all pages of a vault's secrets, keys or certificates, and again
@@ -25,7 +26,7 @@ function useList(vault: string, kind: Kind, again: string) {
       if (!l.busy) whole.current = !l.problem;
       const arrived = new Set(l.items.map((i) => i.name));
       setList((old) => {
-        if (!l.busy) return l;
+        if (!l.busy) return { ...l, read: again };
         return { items: whole.current ? old.items : [...l.items, ...old.items.filter((i) => !arrived.has(i.name))], busy: true };
       });
     };

@@ -1,10 +1,11 @@
 import { useContext, useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { Kind, problem, service, until, type Item, type Problem } from "./api";
+import { Kind, problem, Reason, service, until, type Item, type Problem } from "./api";
 import { AppContext } from "./context";
 import { Dialog } from "./Dialog";
+import type { List } from "./items";
 import { Field, Moment, reveal } from "./SecretDialog";
 import { typed } from "./Sidebar";
-import { Trouble } from "./Trouble";
+import { roleFor, Trouble } from "./Trouble";
 
 // What a new key of each kind can be used for. Go asks Azure for just that and says so in its question, and a test
 // at the root holds that these two lists are Go's.
@@ -17,6 +18,9 @@ const curves = ["P-256", "P-384", "P-521"];
 
 type Props = {
   vault: string;
+  /** keys is the vault's list of keys, and again names the latest reading of the vault. */
+  keys: List;
+  again: string;
   /** made gets the key that Azure has made. */
   made: (key: Item) => void;
   /** refresh has the vault read again. */
@@ -28,7 +32,7 @@ type Props = {
  * KeyDialog is where people choose what a new key is to be like. The page only says what they have chosen: Go
  * checks all of it, looks whether the name is free, and asks the user before it makes anything.
  */
-export function KeyDialog({ vault, made, refresh, close }: Props) {
+export function KeyDialog({ vault, keys, again, made, refresh, close }: Props) {
   const { session } = useContext(AppContext);
   const [name, setName] = useState("");
   const [kind, setKind] = useState<keyof typeof uses>("RSA");
@@ -42,12 +46,33 @@ export function KeyDialog({ vault, made, refresh, close }: Props) {
   useEffect(() => () => asking.current?.abort(), []);
   useEffect(() => setTrouble(null), [session.connection]); // signing in may have solved it
 
+  // After a try without a clear answer, nobody knows whether Azure has made the key. Only the vault can tell: its
+  // list of keys, whole, from the reading that this dialog asks for then, or from a later one. Until that is there,
+  // the same thing is not asked for again. If the list has no such key, it can be: Go looks once more before it
+  // makes one.
+  const [doubt, setDoubt] = useState<{ fields: string; name: string; absent?: boolean } | null>(null);
+  const fields = JSON.stringify([name, kind, kind === "RSA" ? size : curve, expires]);
+  const open = !!doubt && !doubt.absent;
+  const held = open && doubt.fields === fields;
+  const read = open && keys.read === again;
+  useEffect(() => {
+    if (!doubt || !read || keys.problem) return;
+    const found = keys.items.find((i) => i.name.toLowerCase() === doubt.name.toLowerCase());
+    if (!found) return setDoubt({ ...doubt, absent: true });
+    setDoubt(null);
+    made(found);
+    // Whoever has typed something else since goes on with that.
+    if (held) close();
+    else setTrouble(null);
+  }, [read, keys]);
+
   const create = (e: FormEvent) => {
     e.preventDefault();
-    if (busy) return;
+    if (busy || held) return;
     submit.current!.focus(); // the fields are about to let go of the keyboard
     setBusy(true);
     setTrouble(null);
+    setDoubt(null);
     const stop = (asking.current = new AbortController());
     // Go refuses a key that has both a size and a curve, so what was chosen for the other kind stays here.
     const spec = { name, kind, size: kind === "RSA" ? size : 0, curve: kind === "EC" ? curve : "", expires: expires ? new Date(expires).toISOString() : null };
@@ -61,7 +86,11 @@ export function KeyDialog({ vault, made, refresh, close }: Props) {
       (e) => {
         if (stop.signal.aborted) return;
         setBusy(false);
-        setTrouble(problem(e));
+        const why = problem(e);
+        setTrouble(why);
+        if (why.reason !== Reason.Unsure) return;
+        setDoubt({ fields, name });
+        refresh(); // which names a new reading, so the list that is there is not taken for it
       },
     );
   };
@@ -86,15 +115,22 @@ export function KeyDialog({ vault, made, refresh, close }: Props) {
         </fieldset>
         {trouble && (
           <div ref={reveal}>
-            <Trouble problem={trouble} vault={vault} change="make" kind={Kind.Key} />
+            <Trouble
+              problem={trouble}
+              vault={vault}
+              change="make"
+              kind={Kind.Key}
+              says={doubt?.absent ? { title: "The list has no such key", text: `The vault was read again, and it lists no key called ${doubt.name}. You can try again: Strongroom looks first whether the name is still free.` } : undefined}
+            />
           </div>
         )}
+        {read && keys.problem && <Trouble problem={keys.problem} vault={vault} role={roleFor(Kind.Key)} retry={refresh} />}
         <div className="buttons">
           <p role="status">{busy && "Asking Azure…"}</p>
           <button type="button" onClick={cancel}>
             Cancel
           </button>
-          <button ref={submit} className="primary" aria-disabled={busy}>
+          <button ref={submit} className="primary" aria-disabled={busy || held}>
             Create
           </button>
         </div>
