@@ -138,7 +138,7 @@ sudo install -d -o root -g root -m 755 /etc/strongroom
 sudo install -o root -g root -m 644 policy.json /etc/strongroom/policy.json
 ```
 
-If the file or the folder belongs to somebody else, if its group or everybody can write to it, or if one of the two is a link, Strongroom ignores the file, and its settings say so. Rules that others can write would let one user of a computer take things away from another. A file that is root's and that Strongroom cannot read counts as rules that it did not understand, so all four are at their strictest.
+If the file or the folder belongs to somebody else, if its group or everybody can write to it, if one of the two is a link, or if the file is anything else than a plain file, Strongroom ignores the file. Its settings and the page for signing in say so, and what the file has to be. Rules that others can write would let one user of a computer take things away from another. A file that is root's and that Strongroom cannot read counts as rules that it did not understand, so all four are at their strictest.
 
 On Linux, Strongroom never installs a new version itself, with or without a rule.
 

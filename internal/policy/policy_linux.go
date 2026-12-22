@@ -27,7 +27,7 @@ func fromFile(path string, owner uint32) Rules {
 		return Rules{}
 	// A link is not followed: it could lead to where others write.
 	case folder != nil && !(folder.IsDir() && only(folder, owner)), file != nil && !(file.Mode().IsRegular() && only(file, owner)):
-		return Rules{Unclear: "Strongroom has ignored the rules in " + path + ": that file and its folder have to belong to root, and nobody else may be able to write to them."}
+		return Rules{Unclear: "Strongroom has ignored the rules in " + path + ". That has to be a plain file, not a link, a folder or anything else, in a folder that is no link. Both have to belong to root, and nobody else may be able to write to them."}
 	case err != nil:
 		return unreadable()
 	}

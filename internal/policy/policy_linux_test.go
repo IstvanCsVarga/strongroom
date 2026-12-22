@@ -77,8 +77,9 @@ func TestAFileThatOthersCanWriteIsNoRule(t *testing.T) {
 	ignored := func(what, path string, owner uint32) {
 		t.Helper()
 		got := fromFile(path, owner)
-		if !strings.Contains(got.Unclear, path) || !strings.Contains(got.Unclear, "ignored") {
-			t.Errorf("%s: says %q", what, got.Unclear)
+		// The sentence says what the file has to be, for whoever has to put it right.
+		if want := "Strongroom has ignored the rules in " + path + ". That has to be a plain file, not a link, a folder or anything else, in a folder that is no link. Both have to belong to root, and nobody else may be able to write to them."; got.Unclear != want {
+			t.Errorf("%s: says %q, want %q", what, got.Unclear, want)
 		}
 		if got.Unclear = ""; got != (Rules{}) {
 			t.Errorf("%s: got %+v", what, got)
