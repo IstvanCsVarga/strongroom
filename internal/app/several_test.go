@@ -128,7 +128,7 @@ func TestEnableSecrets(t *testing.T) {
 	}
 }
 
-// One yes is for all of them. The question has their number, the first names
+// One yes is for all of them. The question has their number, the name of each
 // and the vault. It says that everything that reads these secrets stops
 // working, and for how long deleted ones can be brought back. Before the yes,
 // and after a no, Strongroom has looked at the list of the vault and at
@@ -146,7 +146,6 @@ func TestSeveralSayWhatTheyDo(t *testing.T) {
 	for i := range 30 {
 		names = append(names, fmt.Sprintf("api-key-%02d", i))
 	}
-	const first = "api-key-00, api-key-01, api-key-02, api-key-03, api-key-04, api-key-05, api-key-06, api-key-07, api-key-08, api-key-09, api-key-10, api-key-11"
 	remove := func(names []string) (*Changed, error) { return f.DeleteSecrets(ctx, "payments-prod", names) }
 	off := func(names []string) (*Changed, error) { return f.EnableSecrets(ctx, "payments-prod", names, false) }
 	on := func(names []string) (*Changed, error) { return f.EnableSecrets(ctx, "payments-prod", names, true) }
@@ -157,14 +156,14 @@ func TestSeveralSayWhatTheyDo(t *testing.T) {
 	}{
 		{remove, names, Question{
 			"Delete 30 secrets?",
-			"In payments-prod, each with all its versions: " + first + " and 18 more.\nEverything that reads these secrets stops working.\nFor 7 days they can be brought back.",
+			"In payments-prod, each with all its versions: " + strings.Join(names, ", ") + ".\nEverything that reads these secrets stops working.\nFor 7 days they can be brought back.",
 			"Delete",
 		}},
 		{remove, names[2:4], Question{"Delete 2 secrets?", "In payments-prod, each with all its versions: api-key-02, api-key-03.\nEverything that reads these secrets stops working.\nFor 7 days they can be brought back.", "Delete"}},
 		{remove, names[2:3], Question{"Delete api-key-02?", "In payments-prod, with all its versions. Everything that reads this secret stops working.\nFor 7 days it can be brought back.", "Delete"}},
 		{off, names, Question{
 			"Switch off 20 secrets?",
-			"In payments-prod: " + first + " and 8 more.\nThe current version of each is switched off, so everything that reads these secrets stops working. Their other versions stay as they are." +
+			"In payments-prod: " + strings.Join(names[:20], ", ") + ".\nThe current version of each is switched off, so everything that reads these secrets stops working. Their other versions stay as they are." +
 				"\nAlready switched off, and left as they are: 10 (api-key-20, api-key-21, api-key-22 and 7 more).",
 			"Switch off",
 		}},
@@ -769,42 +768,78 @@ func TestNoSecondChangeOfSeveralDuringAWrite(t *testing.T) {
 	}
 }
 
-// The question stays short enough to read, however many secrets there are and
-// however long their names. There is no most for them: the list of the vault
-// says what there is, so no more is looked at than the vault has, whatever the
-// window sends. The window lists all of them afterwards.
-func TestSeveralAskInFewWords(t *testing.T) {
+// One yes is for at most 50 secrets, and the question names each of them:
+// whoever says yes has had every name to read, and two sets of secrets are
+// two questions. More than that is refused before anybody is asked and before
+// anything is sent. What counts is what would be changed, not what the window
+// sends: the list of the vault says what there is, so what the window makes up
+// costs nothing, and secrets that stay as they are take none of the 50. Of
+// those the question names the first.
+func TestOneYesIsForSecretsThatTheQuestionNames(t *testing.T) {
 	long := func(kind string, n int) string {
 		return fmt.Sprintf("%s-%02d-%s", kind, n, strings.Repeat("x", 127-len(kind)-4))
 	}
 	for name, change := range atOnce {
 		f := signedIn(t)
-		var names []string
+		var names, fresh []string
+		holds := func(kind string, n int) {
+			v := &fakeazure.Version{ID: versionA, Value: "v", Managed: kind == "tls"}
+			names = append(names, long(kind, n))
+			f.vaults[0].Secrets = append(f.vaults[0].Secrets, &fakeazure.Object{Name: long(kind, n), Versions: []*fakeazure.Version{v}})
+		}
 		f.azure.Change(func() {
 			f.vaults[0].Secrets = nil
-			for _, kind := range []string{"fresh", "off", "tls"} {
-				for n := range 40 {
-					v := &fakeazure.Version{ID: versionA, Value: "v", Disabled: kind == "off", Managed: kind == "tls"}
-					names = append(names, long(kind, n))
-					f.vaults[0].Secrets = append(f.vaults[0].Secrets, &fakeazure.Object{Name: long(kind, n), Versions: []*fakeazure.Version{v}})
-				}
+			for n := range 50 {
+				holds("fresh", n)
+				fresh = append(fresh, long("fresh", n))
+			}
+			for n := range 40 {
+				holds("tls", n)
 			}
 		})
 		for range 5000 { // what the window makes up costs nothing
 			names = append(names, long("made-up", 0), long("fresh", 0))
 		}
 		got, err := change.do(f, t.Context(), names)
-		if err != nil || len(got.Done)+len(got.Already) != 80 || len(got.Managed) != 40 || !slices.Equal(got.Missing, []string{long("made-up", 0)}) {
+		if err != nil || !slices.Equal(got.Done, fresh) || len(got.Managed) != 40 || !slices.Equal(got.Missing, []string{long("made-up", 0)}) {
 			t.Fatalf("%s: got %+v, %v", name, got, err)
 		}
 		q := f.questions[0]
-		for _, part := range []string{long("fresh", 0) + ", ", ", " + long("fresh", 11) + " and ", "\nLeft out, because they belong to a certificate: 40 (" + long("tls", 0) + ", " + long("tls", 1) + ", " + long("tls", 2) + " and 37 more)."} {
-			if !strings.Contains(q.Text, part) {
+		for _, part := range []string{" 50 secrets?", ": " + strings.Join(fresh, ", ") + ".\n", "\nLeft out, because they belong to a certificate: 40 (" + long("tls", 0) + ", " + long("tls", 1) + ", " + long("tls", 2) + " and 37 more)."} {
+			if !strings.Contains(q.Title+q.Text, part) {
 				t.Errorf("%s: the question does not say %q", name, part)
 			}
 		}
-		if len(q.Text) > 3000 || strings.Contains(q.Text, "made-up") {
+		if strings.Contains(q.Text, "made-up") || strings.Contains(q.Text, long("tls", 3)) {
 			t.Errorf("%s: asked %q in %d letters: %s", name, q.Title, len(q.Text), q.Text)
+		}
+
+		// One more is too many, whatever else the window sends with it.
+		f = signedIn(t)
+		f.azure.Change(func() {
+			f.vaults[0].Secrets = nil
+			for n := range 51 {
+				holds("fresh", n)
+			}
+			holds("tls", 0)
+		})
+		got, err = change.do(f, t.Context(), names)
+		if got != nil || err == nil || reason(err) != azure.Other || !strings.Contains(err.Error(), " at most 50 secrets at a time, so that its question can name each of them") {
+			t.Errorf("%s, 51 of them: got %+v, %v", name, got, err)
+		}
+		if len(f.questions) != 0 || len(f.changes()) != 0 || slices.ContainsFunc(f.asksFor("payments-prod"), func(r string) bool { return r != "GET payments-prod /secrets" }) {
+			t.Errorf("%s, 51 of them: asked %+v, and Azure for %q", name, f.questions, f.asksFor("payments-prod"))
+		}
+
+		// Two sets of 14 secrets that differ in the last one are not the same question.
+		f.answer = func(Question) bool { return false }
+		for _, last := range []int{13, 14} {
+			if got, err := change.do(f, t.Context(), append(slices.Clone(fresh[:13]), long("fresh", last))); got != nil || err != nil {
+				t.Errorf("%s, 14 of them: got %+v, %v after a no", name, got, err)
+			}
+		}
+		if len(f.questions) != 2 || f.questions[0] == f.questions[1] || !strings.Contains(f.questions[1].Text, long("fresh", 14)) || strings.Contains(f.questions[0].Text, long("fresh", 14)) {
+			t.Errorf("%s, 14 of them: asked %+v", name, f.questions)
 		}
 	}
 }

@@ -28,9 +28,15 @@ type Changed struct {
 	Problem *Problem `json:"problem"`
 }
 
+// oneYes is how many secrets one yes can be for. The question names each of
+// them, so that whoever says yes has had all of them to read, and a dialog of
+// the system has room for no more names than these.
+const oneYes = 50
+
 // several is one way to change several secrets of a vault.
 type several struct {
 	doing string // what happens to them, in a word, as begin takes it
+	does  string // what Strongroom does to them, for a sentence about that
 	// stays puts a secret that the vault lists into the list of those that are
 	// left as they are, and tells whether it has.
 	stays func(azure.Item, *Changed) bool
@@ -52,6 +58,7 @@ type several struct {
 func (s *Service) DeleteSecrets(ctx context.Context, vault string, names []string) (*Changed, error) {
 	return s.several(ctx, vault, names, several{
 		doing: "deleted",
+		does:  "deletes",
 		stays: func(i azure.Item, left *Changed) bool {
 			switch {
 			case i.Managed:
@@ -64,7 +71,7 @@ func (s *Service) DeleteSecrets(ctx context.Context, vault string, names []strin
 			return true
 		},
 		asks: func(can []azure.Item, left *Changed) Question {
-			q := Question{fmt.Sprintf("Delete %d secrets?", len(can)), "In " + vault + ", each with all its versions: " + some(namesOf(can)) + ".\nEverything that reads these secrets stops working.", "Delete"}
+			q := Question{fmt.Sprintf("Delete %d secrets?", len(can)), "In " + vault + ", each with all its versions: " + strings.Join(namesOf(can), ", ") + ".\nEverything that reads these secrets stops working.", "Delete"}
 			it := "they"
 			if len(can) == 1 {
 				q.Title, q.Text, it = "Delete "+can[0].Name+"?", "In "+vault+", with all its versions. Everything that reads this secret stops working.", "it"
@@ -106,6 +113,7 @@ func (s *Service) EnableSecrets(ctx context.Context, vault string, names []strin
 	}
 	return s.several(ctx, vault, names, several{
 		doing: "switched " + to,
+		does:  "switches " + to,
 		stays: func(i azure.Item, left *Changed) bool {
 			switch {
 			case i.Managed:
@@ -118,7 +126,7 @@ func (s *Service) EnableSecrets(ctx context.Context, vault string, names []strin
 			return true
 		},
 		asks: func(can []azure.Item, left *Changed) Question {
-			q := Question{fmt.Sprintf("Switch %s %d secrets?", to, len(can)), "In " + vault + ": " + some(namesOf(can)) + ".\nThe current version of each is switched " + to + ", so " + then + ". Their other versions stay as they are.", "Switch " + to}
+			q := Question{fmt.Sprintf("Switch %s %d secrets?", to, len(can)), "In " + vault + ": " + strings.Join(namesOf(can), ", ") + ".\nThe current version of each is switched " + to + ", so " + then + ". Their other versions stay as they are.", "Switch " + to}
 			if len(can) == 1 {
 				q.Title = "Switch " + to + " " + can[0].Name + "?"
 				q.Text = "In " + vault + ".\nIts current version is switched " + to + ", so " + strings.Replace(then, "these secrets", "this secret", 1) + ". Its other versions stay as they are."
@@ -133,8 +141,9 @@ func (s *Service) EnableSecrets(ctx context.Context, vault string, names []strin
 }
 
 // several changes secrets of a vault in one of the ways, one after the other,
-// after one yes for all of them. It stops at the first trouble. That is also
-// an answer that is not clear: the next one could go the same way, and nobody
+// after one yes for all of them. More than oneYes that could be changed are an
+// error, and nobody is asked. It stops at the first trouble. That is also an
+// answer that is not clear: the next one could go the same way, and nobody
 // would know what has come of any of them.
 func (s *Service) several(ctx context.Context, vault string, names []string, how several) (*Changed, error) {
 	c, err := s.with(ctx, vault)
@@ -157,6 +166,9 @@ func (s *Service) several(ctx context.Context, vault string, names []string, how
 	}
 	if len(can) == 0 {
 		return left, nil
+	}
+	if len(can) > oneYes {
+		return nil, s.fail(c, fmt.Errorf("Strongroom %s at most %d secrets at a time, so that its question can name each of them", how.does, oneYes))
 	}
 	if c.ends(0, 0) {
 		return nil, nil
