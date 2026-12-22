@@ -41,7 +41,7 @@ export function Selection({ items, saving, copy, save, change, clear, menu }: Pr
   // A right click offers what the buttons do: the same functions, in the same states. Without a secret that they are for, it has none of them.
   const [toVault, toFile, switchOn, switchOff, remove] = names.length ? acts.map(({ entry, why, run, danger }) => ({ label: entry, off: !!why, why: why || undefined, run, danger })) : [];
   return (
-    <div className="selection" role="toolbar" aria-label="Selected items">
+    <div className="selection" role="group" aria-label="Selected items">
       {menu && <Menu label={selected} at={menu.at} entries={[[toVault, toFile], [switchOn, switchOff], [remove], [{ label: "Clear selection", run: clear }]]} close={menu.close} />}
       <button className="quiet" aria-label="Clear selection" title="Clear selection (Esc)" onClick={clear}>
         <Icon.Close />

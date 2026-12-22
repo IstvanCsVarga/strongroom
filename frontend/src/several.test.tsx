@@ -10,7 +10,7 @@ const grid = () => screen.getByRole("grid", { name: "Contents of payments-prod" 
 const row = (name: string) => screen.findByRole("row", { name: new RegExp(`^${name}\\b`) });
 const rows = () => screen.queryAllByRole("row").slice(1).map((r) => within(r).getAllByRole("gridcell")[0].textContent!.trim());
 const selected = () => screen.queryAllByRole("row", { selected: true }).map((r) => within(r).getAllByRole("gridcell")[0].textContent!.trim().replace(" Disabled", ""));
-const bar = () => screen.queryByRole("toolbar", { name: "Selected items" });
+const bar = () => screen.queryByRole("group", { name: "Selected items" });
 const button = (name: string) => within(bar()!).getByRole("button", { name });
 const off = (name: string) => [button(name).getAttribute("aria-disabled"), button(name).title];
 const box = () => within(screen.getByRole("dialog"));
@@ -91,6 +91,8 @@ test("several selected rows have a bar below the list, with their number and wha
   expect(within(bar()!).getByText("2 selected")).toBeTruthy();
   expect(bar()!.textContent).toMatch(/^2 selectedCopy/); // all of them are secrets that it is for
   expect(within(bar()!).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Clear selection", ...all]);
+  // Tab leads from one button to the next. A toolbar would promise the arrow keys for that.
+  expect(screen.queryByRole("toolbar")).toBeNull();
   // The list stays where it is: the bar comes after it, and is hidden with the tab as the list is.
   expect(grid().compareDocumentPosition(bar()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(screen.getByRole("tabpanel", { name: "payments-prod" }).contains(bar())).toBe(true);
