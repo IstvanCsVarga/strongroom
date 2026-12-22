@@ -238,13 +238,16 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   // names only. Where the details say that of a value that the user has asked for, Go is asked as well, once for
   // each read of the vault. The value itself is never asked for again but by the user.
   const [unread, setUnread] = useState(0); // when the vault has refused the value that the details say so of
+  // The bar with the clipboard says the same of a copy, and gets what the vault has for it while this vault is in
+  // view: the dialog of a vault says what has become of a role where that vault is.
+  const uncopied = active && app.uncopied?.vault === name ? app.uncopied.at : 0;
   // A role that reads values takes Azure a while too. A value that is refused until then is refused for that, as
   // far as anybody knows, so nobody looks for another role. After ten minutes a refusal is one as any other.
   const [due, setDue] = useState(0); // until when Azure can take to act on a role that reads values
   const [activating, activate] = useState<"" | "choosing" | "sent">("");
   // The dialog is for what the vault refuses in view, or for the values alone, where a refusal of one has offered it.
   const [reader, wantReader] = useState(false);
-  const eligible = useLoad(vault && (lacking || (unread > 0 && unread >= due) || (reader && activating) || looked === again) ? again : "", () => {
+  const eligible = useLoad(vault && (lacking || [unread, uncopied].some((at) => at > 0 && at >= due) || (reader && activating) || looked === again) ? again : "", () => {
     setLooked(again);
     return service.EligibleRoles(name);
   });
@@ -317,6 +320,15 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
             },
           }
         : undefined;
+  // The bar is drawn outside the vaults, so it is told what the vault has: when that becomes an offer, the word
+  // that a role is on its way, or nothing.
+  const forCopy = uncopied ? has(uncopied) : undefined;
+  const which = forCopy?.says ? "soon" : forCopy?.first ? "offer" : "";
+  useEffect(() => {
+    if (!which) return;
+    app.explain(name, forCopy);
+    return () => app.explain(name);
+  }, [which]);
   // A role that is active takes Azure a while as well, and Go has said so in its own words. The wait is for what
   // that role opens. Without Go's words, only the vault knows whether a role is active.
   const activated = (says?: string, opens: Kind[] = [], values = false) => {
@@ -324,7 +336,11 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     // Where the dialog was for the values, the vault lists its secrets already. What it does not keep back is not
     // waited for, and nobody hears that it has opened.
     if (says) waitFor({ reason: Reason.NoRole, until: Date.now() + patience, says }, reader ? opens.filter((k) => lists[k].problem) : opens);
-    if (says && values) setDue(Date.now() + patience);
+    // What Azure has refused before a role that reads values was active says nothing about now.
+    if (says && values) {
+      setDue(Date.now() + patience);
+      if (app.uncopied?.vault === name) app.forget();
+    }
     // No value comes by itself, however long anybody waits: a value only goes to the window when the user asks
     // for it. So the window says what is left to do.
     if (says && reader) setNews({ text: `${says} Show or copy the value again then. Strongroom does not read it by itself.` });
