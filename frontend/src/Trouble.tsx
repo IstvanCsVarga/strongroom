@@ -54,7 +54,7 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
         };
       return {
         title: "You don't have access to this",
-        text: "The vault uses access policies, and you are not in them. Ask someone who manages it to add you with the permissions Get and List.",
+        text: "The vault uses access policies, and they do not allow you this. Ask someone who manages it for the permissions Get and List.",
       };
     case Reason.Firewall:
       return {

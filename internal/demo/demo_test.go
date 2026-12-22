@@ -860,6 +860,21 @@ func TestAnAccessPolicyInTheDemo(t *testing.T) {
 		if got, err := s.AllowMe(t.Context(), vault, []azure.Want{{Kind: azure.Secret, Level: azure.Read}}); err != nil || got == nil || got.Changed || len(asked) != 1 {
 			t.Errorf("got %+v, %v after asking %+v", got, err, asked[1:])
 		}
+		// A policy that gets more goes on allowing what it allowed, also while
+		// the vault does not go by the new one yet. What is new comes later.
+		if got, err := s.AllowMe(t.Context(), vault, []azure.Want{{Kind: azure.Key, Level: azure.Read}}); err != nil || got == nil || !got.Changed {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+		if shut(azure.Secret) || shut(azure.Certificate) {
+			t.Error("the vault has shut what the policy allowed before it got more")
+		}
+		if !shut(azure.Key) {
+			t.Error("the vault goes by the new policy at once")
+		}
+		time.Sleep(time.Minute)
+		if shut(azure.Secret) || shut(azure.Certificate) || shut(azure.Key) {
+			t.Error("the vault does not go by the new policy after a while")
+		}
 	})
 }
 

@@ -2,7 +2,7 @@ import type { CancellablePromise } from "@wailsio/runtime";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { ActivateDialog } from "./ActivateDialog";
 import type { Target } from "./address";
-import { Kind, problem as explain, Reason, service, tried, until, type Eligibility, type Item, type Problem, type Saved, type Vault } from "./api";
+import { Kind, Level, problem as explain, Reason, service, tried, until, type Eligibility, type Item, type Problem, type Saved, type Vault, type Want } from "./api";
 import { CertificateDialog } from "./CertificateDialog";
 import { CertificateFileDialog } from "./CertificateFileDialog";
 import { ChangeDialog, complete, told, type Changing, type Report } from "./ChangeDialog";
@@ -21,6 +21,7 @@ import { id, kinds, named, plural, sorted, together, unanswered, useItems, type 
 import { KeyDialog, outcome, type Came, type Doubt } from "./KeyDialog";
 import type { At } from "./Menu";
 import { NewMenu } from "./NewMenu";
+import { PolicyDialog } from "./PolicyDialog";
 import { ProtectionDialog } from "./ProtectionDialog";
 import { SecretDialog, type Writing } from "./SecretDialog";
 import { Selection } from "./Selection";
@@ -110,7 +111,9 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
   const [restoring, setRestoring] = useState<Restoring | null>(null);
   const [renewing, setRenewing] = useState<Renewing | null>(null);
   const [unseen, setUnseen] = useState<string[]>([]); // keys that may have a new version since their versions were read: there was no clear answer
-  const [news, setNews] = useState<{ text: string; bin?: boolean; wrong?: boolean } | null>(null); // what has come of something that the user wanted
+  // What has come of something that the user wanted. Go's words about a change that Azure takes a moment to act on
+  // are news until then at most.
+  const [news, setNews] = useState<{ text: string; bin?: boolean; wrong?: boolean; until?: number } | null>(null);
   // What the deleted items say while they are not on screen: what is on its way there, or what has come of it. That can
   // be minutes after it was asked for. It is not news: nothing else takes it away, and it takes nothing else away.
   const [word, say] = useState<{ text: string; wrong?: boolean } | null>(null);
@@ -124,6 +127,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
   const reload = useRef<HTMLButtonElement>(null);
   const table = useRef<TableHandle>(null);
   const open = useRef(""); // the item whose details are drawn, for what is called long after it was made
+  const latest = useRef(lists); // the lists as they are, for the same
+  latest.current = lists;
 
   const everything = useMemo(() => together(lists), [lists[Kind.Secret], lists[Kind.Key], lists[Kind.Certificate]]);
   const { found, problem, settled } = useSearch(query, () => service.FindItems(name, query, { regex, caseSensitive }), [regex, caseSensitive, everything]);
@@ -235,6 +240,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
   // the vault keeps that back for another reason then, and nothing else would say that the role is active.
   const stuck = awaited.filter((k) => lists[k].problem && !late(k));
   const words = [...new Set(stuck.flatMap((k) => waits[k]!.says ?? []))].filter((says) => !each((wait) => wait.says).includes(says));
+  // Nor are they said again as news where a wait says them.
+  const said = [...each((wait) => wait.says), ...words];
   const broken = wanted.filter((k) => lists[k].problem && !late(k));
   const reasons = new Set(broken.map((k) => lists[k].problem!.reason));
   // Nothing to show, for one reason: say that instead of an empty table.
@@ -271,14 +278,63 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
       });
     },
   });
+  // Where access policies keep the user out, they can tick what their own is to allow. That starts with reading
+  // what the vault refuses in view, or with what it takes to read a thing or to change it, where the policies did
+  // not allow that. Go decides whether the vault is one that a policy helps with: this only offers.
+  // The dialog for it stays until the user closes it or Go says that the policy allows what is ticked, also where
+  // the vault opens meanwhile, as it can after a sign-in from the dialog. The one for a role goes then, because it
+  // only offers what opens the vault in view. This one is for writing and deleting as well, which no list shows,
+  // and what is ticked in it is the user's: it would be lost with the dialog.
+  const [granting, grant] = useState<Want[] | null>(null); // what the dialog for an access policy begins with
+  const [allowed, setAllowed] = useState(0); // how often Go has said that the user's access policy allows what was ticked
   // Only a vault that Azure lists can be changed.
   const fix = !vault
     ? undefined
     : refused && refused.reason === Reason.NoRole
       ? allow("Give yourself access", Reason.NoRole, service.GrantAccess)
-      : refused && refused.reason === Reason.Firewall && refused.public
-        ? allow("Let this address through", Reason.Firewall, service.AllowAddress)
-        : undefined;
+      : refused && refused.reason === Reason.NoPolicy
+        ? { label: "Give yourself an access policy…", run: () => grant(wanted.map((kind) => ({ kind, level: Level.Read }))) }
+        : refused && refused.reason === Reason.Firewall && refused.public
+          ? allow("Let this address through", Reason.Firewall, service.AllowAddress)
+          : undefined;
+  // A policy that has changed takes Azure a moment as well, and Go has said so in its own words. One that allows
+  // already what was ticked can take that moment too, where the vault refuses it all the same: it was changed
+  // just before then, as by a change that got no clear answer. So the vault does the same for both. The wait is
+  // for the kinds that the user has ticked reading for and that the vault does not list: the policy opens nothing
+  // else. Which those are is decided when Go answers. That can be long after the press, and the vault may keep
+  // back by then what it was still reading. Whatever it keeps back counts, for any reason: a read that Azure did
+  // not answer says nothing about the policy. What is still being read when Go answers is waited for as for a
+  // role: nobody hears that it has opened, unless the vault keeps it back first. Where the vault lists all that
+  // was ticked, no list can tell whether it goes by the policy yet, so the vault only says Go's words, as news.
+  const granted = (says: string, wants: Want[]) => {
+    grant(null);
+    // What the details say that the vault has refused for lack of a permission was about the policy as it was. It
+    // goes with the dialog, as the refusal of a value goes with the role for it, and the details read again what
+    // they read by themselves, which is never a value. The button that the dialog gives the keyboard back to goes
+    // as well, so the keyboard goes where it goes for a role.
+    const old = <T extends { problem?: Problem }>(was: T | null) => (was?.problem?.reason === Reason.NoPolicy ? null : was);
+    setRemoval(old);
+    setRestoring(old);
+    setRenewing(old);
+    setAllowed((n) => n + 1);
+    park((n) => n + 1);
+    const now = latest.current;
+    const reads = kinds.filter((k) => wants.some((w) => w.kind === k && w.level === Level.Read));
+    const kept = reads.filter((k) => now[k].problem);
+    const wait = { reason: Reason.NoPolicy, until: Date.now() + patience, says };
+    waitFor(wait, kept);
+    waitFor({ ...wait, quiet: true }, reads.filter((k) => !now[k].problem && now[k].busy));
+    if (!kept.length) return setNews({ text: says, until: wait.until });
+    refresh();
+  };
+  // Such news says what the vault may take a moment for. It is old once the vault has been read again, as it is
+  // for a newer change that the vault waits for, and when the time is over that the vault would have waited.
+  useEffect(() => setNews((old) => (old?.until ? null : old)), [again]);
+  useEffect(() => {
+    if (!news?.until) return;
+    const timer = setTimeout(() => setNews((old) => (old === news ? null : old)), news.until - Date.now());
+    return () => clearTimeout(timer);
+  }, [news]);
   // Where a company gives its roles for a time, the user may have one to activate. Go is asked once each time that
   // the vault is read and refuses what is in view for lack of a role. What it has found counts for that read only,
   // and for all of it: whoever turns to a kind that is open and back does not have Go asked again.
@@ -774,7 +830,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
               {saved.name} was saved
             </p>
           )}
-          {news && (
+          {news && !said.includes(news.text) && (
             <p className={news.wrong ? "partly" : "partly done"}>
               {news.wrong && <Icon.Warning />}
               <span>{news.text}</span>
@@ -865,7 +921,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
                 )}
               </Table>
               {active && item && <Edge label="Width of the details" value={width} min={sizes.details[0]} max={widest} left follow={beside.follow} keep={beside.keep} />}
-              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} turned={turned} vault={name} item={item} again={again} looks={looks(item.kind)} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item)} removal={removal && id(removal.item) === id(item) ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} renew={() => renew(item.name)} renewing={item.kind === Kind.Key && renewing?.name === item.name ? renewing : undefined} seen={item.kind === Kind.Key && unseen.includes(item.name) ? () => setUnseen((old) => old.filter((k) => k !== item.name)) : undefined} held={held} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} closed={unread ? has(unread) : undefined} unread={setUnread} due={due} close={() => select("")} />}
+              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} turned={turned} vault={name} item={item} again={again} looks={looks(item.kind)} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item)} removal={removal && id(removal.item) === id(item) ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} renew={() => renew(item.name)} renewing={item.kind === Kind.Key && renewing?.name === item.name ? renewing : undefined} seen={item.kind === Kind.Key && unseen.includes(item.name) ? () => setUnseen((old) => old.filter((k) => k !== item.name)) : undefined} held={held} allow={vault ? (kind, level) => grant([...new Set([Level.Read, level])].map((level) => ({ kind, level }))) : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} closed={unread ? has(unread) : undefined} unread={setUnread} due={due} allowed={allowed} close={() => select("")} />}
             </div>
             {/* Below the list and across it, so that the rows stay where they are. What is selected is certain, also in a list that is not
                 complete. It is in one element with the list, so the keyboard goes on in the list when the bar goes away with it. */}
@@ -900,6 +956,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
       {comparing && <CompareDialog vault={name} vaults={vaults} changed={copied} close={() => compare(false)} />}
       {/* Nor this one, which waits for what Azure makes of a request. */}
       {activating && <ActivateDialog vault={name} found={roles} secrets={wanted.includes(Kind.Secret)} values={reader} unasked={unasked} hold={(on) => activate(on ? "sent" : "choosing")} active={activated} close={() => activate("")} />}
+      {/* Nor this one, which waits for Go's question and for what Azure makes of the change. */}
+      {granting && <PolicyDialog vault={name} ticked={granting} changed={granted} kept={kinds.filter((k) => lists[k].problem)} refresh={refresh} close={() => grant(null)} />}
     </>
   );
 }

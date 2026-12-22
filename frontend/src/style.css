@@ -1637,6 +1637,32 @@ form > .buttons p {
 form > .outcome:empty {
   position: absolute;
 }
+/* What an access policy is to allow: a kind in each row, and how much of it in each column. */
+.ticks {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(3, 72px);
+  align-items: center;
+  justify-items: center;
+}
+.ticks > span {
+  font-weight: 500;
+}
+.ticks > :nth-child(4n + 1) {
+  justify-self: start;
+}
+/* A press beside a box is one on the box. */
+.ticks label {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 28px;
+}
+.ticks input {
+  margin: 0;
+}
+.ticks [aria-disabled="true"] {
+  opacity: 0.55;
+}
 
 /* Two vaults side by side */
 dialog:has(.comparison) {

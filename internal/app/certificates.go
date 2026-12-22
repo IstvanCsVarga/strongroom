@@ -172,7 +172,7 @@ func (s *Service) ChooseCertificateFile(ctx context.Context, vault string) (*Cer
 		return nil, s.fail(c, err)
 	}
 	c.keep(nil)
-	raw, err := readChosen(path)
+	raw, err := readChosen(path, azure.CertificateFileSize, "a certificate")
 	if err != nil {
 		// What the system says about a file is no word about the network.
 		return nil, failure{&Problem{Reason: azure.Other, Message: err.Error()}}
@@ -203,21 +203,22 @@ func (s *Service) ChooseCertificateFile(ctx context.Context, vault string) (*Cer
 	return about, nil
 }
 
-// readChosen reads a file for an import, and no more of it than such a file
-// can have. Its error does not say where the file is.
+// readChosen reads a file for an import, and at most one byte more of it than
+// such a file can have. Its error does not say where the file is.
 //
 // What is called as a file is can be a pipe or a device, and nobody knows
 // when what comes out of one ends: opening a pipe waits already. So it reads
-// a file that the system keeps as one, and nothing else.
-func readChosen(path string) ([]byte, error) {
+// a file that the system keeps as one, and nothing else. what is in such a
+// file, as in "a certificate".
+func readChosen(path string, most int64, what string) ([]byte, error) {
 	if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() {
-		return nil, errors.New("Strongroom reads a certificate from a file, and what was chosen is something else, such as a folder or a pipe")
+		return nil, errors.New("Strongroom reads " + what + " from a file, and what was chosen is something else, such as a folder or a pipe")
 	}
 	f, err := os.Open(path)
 	var raw []byte
 	if err == nil {
 		defer f.Close()
-		raw, err = io.ReadAll(io.LimitReader(f, azure.CertificateFileSize+1))
+		raw, err = io.ReadAll(io.LimitReader(f, most+1))
 	}
 	if inPath := (*fs.PathError)(nil); errors.As(err, &inPath) {
 		err = inPath.Err

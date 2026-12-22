@@ -1077,11 +1077,12 @@ test("access is only offered where Strongroom can give it", async () => {
   };
   await screen.findByRole("button", { name: "payments-prod" });
   expect(await offered("payments-prod", trouble(Reason.NoRole))).toEqual(["Give yourself access", "Try again"]);
-  expect(await offered("payments-prod", trouble(Reason.NoPolicy))).toEqual(["Try again"]);
+  expect(await offered("payments-prod", trouble(Reason.NoPolicy))).toEqual(["Give yourself an access policy…", "Try again"]);
   expect(await offered("payments-prod", trouble(Reason.Firewall, { address: "203.0.113.7", public: true }))).toEqual(["Let this address through", "Try again"]);
   expect(await offered("payments-prod", trouble(Reason.Firewall, { address: "10.0.0.1" }))).toEqual(["Try again"]); // no firewall takes that
   expect(await offered("payments-prod", trouble(Reason.Firewall))).toEqual(["Try again"]);
   expect(await offered("not-listed", trouble(Reason.NoRole))).toEqual(["Try again"]);
+  expect(await offered("not-listed", trouble(Reason.NoPolicy))).toEqual(["Try again"]);
 });
 
 test("who may not give access is told so", async () => {

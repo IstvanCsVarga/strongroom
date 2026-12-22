@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"os"
 	"strings"
 	"unicode/utf8"
 
@@ -165,17 +163,9 @@ func some(names []string) string {
 // readSecrets reads a CSV file. Its errors say where something is wrong, and
 // never what is there: any part of the file can be a secret by mistake.
 func readSecrets(path string) ([]entry, error) {
-	f, err := os.Open(path)
-	var b []byte
-	if err == nil {
-		defer f.Close()
-		b, err = io.ReadAll(io.LimitReader(f, importSize+1))
-	}
-	if inPath := (*fs.PathError)(nil); errors.As(err, &inPath) {
-		err = inPath.Err
-	}
+	b, err := readChosen(path, importSize, "secrets")
 	if err != nil {
-		return nil, fmt.Errorf("the file cannot be read: %w", err)
+		return nil, err
 	}
 	return parseSecrets(b)
 }

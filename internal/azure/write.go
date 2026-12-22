@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -304,7 +305,7 @@ func (c *Client) set(ctx context.Context, vault, name, value string, p Propertie
 		SecretAttributes: &azsecrets.SecretAttributes{Enabled: &p.Enabled, Expires: p.Expires, NotBefore: p.NotBefore},
 	}, nil)
 	if err != nil {
-		return Item{}, unsure(change, err)
+		return Item{}, unsaid(unsure(change, err), value, "secret", "the value of the secret")
 	}
 	return changed(vault, name, made.Secret)
 }
@@ -529,6 +530,34 @@ func unsure(ctx context.Context, err error) error {
 		return errors.Join(&finding{Unsure, message}, errNotAzure)
 	}
 	return &finding{Unsure, message}
+}
+
+// unsaid is the error of a change, unless it says the secret that went to
+// Azure with it: the value of a secret, or the password of a file. What Azure
+// answers can repeat what it was sent: its no to a secret names the property
+// that it does not like. Such an answer is not passed on, neither in Azure's
+// words nor as the error of the SDK, which holds all of the answer. What
+// Strongroom has sorted it as stays, with Strongroom's words in place of
+// Azure's: why Azure said no to the thing that was sent, or that the answer
+// leaves open whether the change was made. A secret can be as short as a
+// digit, which every answer has somewhere, and whoever sent it still has to
+// hear that they lack a role. what names the secret in words, as in "the
+// value of the secret".
+func unsaid(err error, secret, thing, what string) error {
+	if err == nil || secret == "" {
+		return err
+	}
+	p := Explain(err)
+	// The error of the SDK has the answer as it came, and the message has what
+	// JSON makes of it.
+	if !strings.Contains(err.Error(), secret) && !strings.Contains(p.Message, secret) {
+		return err
+	}
+	p.Message = "Azure refused the " + thing + ". Its words are not shown here, because they repeat " + what
+	if p.Reason == Unsure {
+		p.Message = "the change was sent, and the answer to it is not shown here, because it repeats " + what
+	}
+	return &retold{*p}
 }
 
 // changed is Azure's yes to a change of a secret, without the value, which it

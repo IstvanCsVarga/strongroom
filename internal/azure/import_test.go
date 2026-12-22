@@ -814,9 +814,9 @@ func TestImportErrorsDoNotQuoteThePassword(t *testing.T) {
 		"Azure's no with more to it":       {http.StatusBadRequest, `{"error":{"code":"BadParameter","message":"The file cannot be read.","details":[{"message":"pwd was hunter2"}]}}`, chosen, Other},
 		"Azure's no with it somewhere":     {http.StatusBadRequest, `{"error":{"code":"BadParameter","message":"The file cannot be read.","innererror":{"code":"hunter2"}}}`, chosen, Other},
 		"Azure's no in the way of JSON":    {http.StatusBadRequest, `{"error":{"code":"BadParameter","message":"Property pwd has the invalid value hunter\u00222"}}`, quoted, Other},
-		"Azure's no without the right":     {http.StatusForbidden, `{"error":{"code":"Forbidden","message":"hunter2 may not import","innererror":{"code":"ForbiddenByRbac"}}}`, chosen, Other},
+		"Azure's no without the right":     {http.StatusForbidden, `{"error":{"code":"Forbidden","message":"hunter2 may not import","innererror":{"code":"ForbiddenByRbac"}}}`, chosen, NoRole},
 		"a fault in Azure's words":         {http.StatusInternalServerError, `{"error":{"code":"InternalServerError","message":"hunter2 could not be used"}}`, chosen, Unsure},
-		"a busy Azure in its words":        {http.StatusTooManyRequests, `{"error":{"code":"Throttled","message":"Too many requests with hunter2"}}`, chosen, Other},
+		"a busy Azure in its words":        {http.StatusTooManyRequests, `{"error":{"code":"Throttled","message":"Too many requests with hunter2"}}`, chosen, Throttled},
 	} {
 		az := fakeazure.New(vault("myvault"))
 		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
