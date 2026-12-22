@@ -1503,8 +1503,12 @@ func TestSettings(t *testing.T) {
 
 // The window can send megabytes where a word is wanted, and Azure, or something
 // in its place, can answer with as much. What Strongroom says of either goes to
-// the window and into the log, so it has an end.
+// the window and into the log, so it has an end: the first 4000 bytes of it,
+// in whole characters, and then the words that say that there was more.
 func TestWhatStrongroomSaysOfAnErrorHasAnEnd(t *testing.T) {
+	// The number and the words are written out here, so that the test holds
+	// them and not only that they are used.
+	const most, more = 4000, "… Strongroom has left the rest out."
 	f := signedIn(t)
 	long := strings.Repeat("é", 1<<20)
 	second := func(_ any, err error) error { return err }
@@ -1523,13 +1527,20 @@ func TestWhatStrongroomSaysOfAnErrorHasAnEnd(t *testing.T) {
 			continue
 		}
 		said := err.Error()
-		if len(said) > mostSaid+len(leftOut) || !utf8.ValidString(said) {
-			t.Errorf("what is said of %s has %d bytes, want %d at most and whole characters", what, len(said), mostSaid+len(leftOut))
+		kept, cut := strings.CutSuffix(said, more)
+		switch {
+		case !utf8.ValidString(said):
+			t.Errorf("what is said of %s has half a character in it", what)
+		case what == "a vault":
+			// Its error quotes no more of a name than a vault's name can have.
+			if cut || len(said) > 100 {
+				t.Errorf("what is said of %s has %d bytes", what, len(said))
+			}
+		// The character of this test has two bytes, so the last one can be left out.
+		case !cut || len(kept) != most && len(kept) != most-1:
+			t.Errorf("what is said of %s has %d bytes and ends %q, want the first %d bytes and then %q", what, len(said), said[max(0, len(said)-60):], most, more)
 		}
-		if len(said) > mostSaid && !strings.HasSuffix(said, leftOut) {
-			t.Errorf("what is said of %s does not say that it leaves something out: …%q", what, said[len(said)-60:])
-		}
-		if sent, _ := json.Marshal(err); len(sent) > 2*mostSaid {
+		if sent, _ := json.Marshal(err); len(sent) > 2*most {
 			t.Errorf("the window gets %d bytes for %s", len(sent), what)
 		}
 	}
