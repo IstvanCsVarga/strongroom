@@ -1041,6 +1041,27 @@ test.each<[string, string, () => typeof go.KeyDetails | typeof go.CertificateDet
   expect(status()).toBe(changed);
 });
 
+// What the details had read was not refused, so it says nothing about the policy either way. A vault that does not go
+// by its new policy yet could refuse it, and the details would lose what they showed.
+test.each<[string, string, string, () => { mockRejectedValueOnce: (e: unknown) => unknown }, () => { mock: { calls: unknown[] } }[]]>([
+  ["a secret", "db-password", "Delete secret", () => go.DeleteSecret, () => [go.Versions]],
+  ["a key", "signing", "Delete key", () => go.DeleteKey, () => [go.Versions, go.KeyDetails]],
+  ["a certificate", "pay", "Delete certificate", () => go.DeleteCertificate, () => [go.Versions, go.CertificateDetails]],
+])("what the details of %s had read stays after a yes, and is not read again", async (_, name, label, refused, reads) => {
+  const user = await open("payments-prod", name);
+  await details(name).findByRole("group", { name: "Versions" });
+  await user.click(within(await lacking(user, name, label, refused())).getByRole("button", { name: "Give yourself an access policy…" }));
+  const before = reads().map((read) => read.mock.calls.length);
+  go.AllowMe.mockResolvedValueOnce({ changed: true, message: changed });
+  await user.click(send());
+  await closed();
+  expect(details(name).queryByRole("alert")).toBeNull();
+  await later(30_000);
+  expect(reads().map((read) => read.mock.calls.length)).toEqual(before);
+  expect(details(name).getByRole("group", { name: "Versions" })).toBeTruthy();
+  expect(details(name).queryByRole("alert")).toBeNull();
+});
+
 // A vault that does not go by the policy yet refuses again, and says so as before.
 test("what the details read again after a yes and the vault still refuses is refused as before, with its offer", async () => {
   go.KeyDetails.mockRejectedValue(trouble(Reason.NoPolicy));

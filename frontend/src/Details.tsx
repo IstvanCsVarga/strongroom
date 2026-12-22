@@ -63,7 +63,7 @@ export function Details({ vault, item, version: wanted = "", turned, again, look
   const policy = (p: Problem, kind: Kind, level: Level) => (allow && p.reason === Reason.NoPolicy ? { label: "Give yourself an access policy…", run: () => allow(kind, level) } : undefined);
   // So it is with what the vault does not let them read of a thing that it lists: a policy can allow listing without getting.
   const reading = (p: Problem) => policy(p, item.kind, Level.Read);
-  const versions = useLoad("versions", () => service.Versions(vault, item.kind, item.name), { again, looks, wait: pause });
+  const versions = useRead("versions", () => service.Versions(vault, item.kind, item.name), { again, looks, allowed });
   const [chosen, choose] = useState<Item | null>(null); // a version, or null for the current one
   useEffect(() => choose(null), [made]);
   const all = versions.value ?? [];
@@ -240,8 +240,8 @@ export function Details({ vault, item, version: wanted = "", turned, again, look
         </>
       )}
       {/* What was read of the version before is not about a new one, so it does not stay until that is read. */}
-      {item.kind === Kind.Key && <KeyPart key={version || current.created} vault={vault} name={item.name} version={version} again={again} looks={looks} fix={reading} />}
-      {item.kind === Kind.Certificate && <CertificatePart vault={vault} name={item.name} version={version} again={again} looks={looks} fix={reading} />}
+      {item.kind === Kind.Key && <KeyPart key={version || current.created} vault={vault} name={item.name} version={version} again={again} looks={looks} allowed={allowed} fix={reading} />}
+      {item.kind === Kind.Certificate && <CertificatePart vault={vault} name={item.name} version={version} again={again} looks={looks} allowed={allowed} fix={reading} />}
       {(own || ownKey || all.length > 0) && (
         <>
           <div className="titled">
@@ -437,11 +437,27 @@ function Value({ vault, name, version, older, offer, fix, closed, unread, due, a
   );
 }
 
-type PartProps = { vault: string; name: string; version: string; again: string; looks: number; fix: Fix };
+type PartProps = { vault: string; name: string; version: string; again: string; looks: number; allowed: number; fix: Fix };
 
-function KeyPart({ vault, name, version, again, looks, fix }: PartProps) {
+/**
+ * useRead is useLoad for what the details read by themselves, which is never a value. What the vault has refused of
+ * it for lack of a permission is read again once, when Go has said that the user's access policy allows what they
+ * ticked, and the refusal goes meanwhile. What the details had read stays as it is: it says nothing about the policy,
+ * and a vault that does not go by its new policy yet could refuse it, so that the details would lose what they showed.
+ */
+function useRead<T>(key: string, load: Parameters<typeof useLoad<T>>[1], { again, looks, allowed }: Pick<PartProps, "again" | "looks" | "allowed">) {
+  const [since, setSince] = useState(0); // the last yes that something refused was read again for
+  const read = useLoad(key, load, { again: `${again} ${since}`, looks, wait: pause });
+  const refused = read.problem?.reason === Reason.NoPolicy;
+  useEffect(() => {
+    if (refused) setSince(allowed);
+  }, [allowed]);
+  return read;
+}
+
+function KeyPart({ vault, name, version, again, looks, allowed, fix }: PartProps) {
   const { session } = useContext(AppContext);
-  const key = useLoad(version || "current", () => service.KeyDetails(vault, name, version), { again, looks, wait: pause });
+  const key = useRead(version || "current", () => service.KeyDetails(vault, name, version), { again, looks, allowed });
   return (
     <>
       {key.problem && <Trouble problem={key.problem} vault={vault} role={roleFor(Kind.Key)} fix={fix(key.problem)} retry={key.reload} />}
@@ -460,9 +476,9 @@ function KeyPart({ vault, name, version, again, looks, fix }: PartProps) {
   );
 }
 
-function CertificatePart({ vault, name, version, again, looks, fix }: PartProps) {
+function CertificatePart({ vault, name, version, again, looks, allowed, fix }: PartProps) {
   const { session } = useContext(AppContext);
-  const { value, problem, reload } = useLoad(version || "current", () => service.CertificateDetails(vault, name, version), { again, looks, wait: pause });
+  const { value, problem, reload } = useRead(version || "current", () => service.CertificateDetails(vault, name, version), { again, looks, allowed });
   return (
     <>
       {problem && <Trouble problem={problem} vault={vault} role={roleFor(Kind.Certificate)} fix={fix(problem)} retry={reload} />}
