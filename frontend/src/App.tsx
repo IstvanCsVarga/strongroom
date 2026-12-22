@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { problem, service, until, type Problem, type Settings, type State } from "./api";
 import { ClipboardBar, useClipboard } from "./ClipboardBar";
 import { AppContext, type App as AppState } from "./context";
-import { useLoad, useNearbyFocus } from "./hooks";
+import { useLoad, useNearbyFocus, useOnePress } from "./hooks";
 import { SignIn, Welcome } from "./SignIn";
 import { Notice, Trouble, type Closed } from "./Trouble";
 import { UpdateNotice, useUpdate } from "./Updates";
@@ -51,6 +51,7 @@ export default function App() {
   useTheme(settings?.theme);
   useNoGestures();
   useNearbyFocus();
+  useOnePress();
 
   const fail = useCallback((e: unknown) => {
     const shown = { problem: problem(e) };
