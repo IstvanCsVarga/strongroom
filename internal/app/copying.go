@@ -137,7 +137,7 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 		names []string
 	}{
 		{"Already in " + to + ", and left as they are", asked.there},
-		{"Left out, because deleted secrets of " + to + " have these names", asked.kept},
+		{"Left out, because deleted secrets or certificates of " + to + " have these names", asked.kept},
 		{"Left out, because they are disabled or belong to a certificate", asked.left},
 	} {
 		if len(behind.names) > 0 {

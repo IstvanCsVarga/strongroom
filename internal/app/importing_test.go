@@ -151,7 +151,7 @@ func TestImportWithNamesOfDeletedSecrets(t *testing.T) {
 	if err != nil || got.Problem != nil || !slices.Equal(got.Created, []string{"a", "b"}) || !slices.Equal(got.Deleted, []string{"OLD", "web-old"}) || len(got.Skipped) != 0 {
 		t.Errorf("got %+v, %v", got, err)
 	}
-	if q := f.questions[0]; q.Title != "Create 3 secrets?" || !strings.Contains(q.Text, "deleted secrets have these names: OLD.") {
+	if q := f.questions[0]; q.Title != "Create 3 secrets?" || !strings.Contains(q.Text, "deleted secrets or certificates have these names: OLD.") {
 		t.Errorf("asked %+v", q)
 	}
 	// Without the list of deleted ones it works all the same.

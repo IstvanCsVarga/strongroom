@@ -199,7 +199,7 @@ func TestCopyLeavesOthersAlone(t *testing.T) {
 	for _, part := range []string{
 		"Copy 2 secrets to payments-dev?\nFrom payments-prod: api-key-01, api-key-05.\n",
 		"\nAlready in payments-dev, and left as they are: 1 (api-key-02).",
-		"\nLeft out, because deleted secrets of payments-dev have these names: 1 (api-key-03).",
+		"\nLeft out, because deleted secrets or certificates of payments-dev have these names: 1 (api-key-03).",
 		"\nLeft out, because they are disabled or belong to a certificate: 2 (api-key-04, tls).",
 	} {
 		if !strings.Contains(q.Title+"\n"+q.Text, part) {
@@ -691,7 +691,7 @@ func TestCopyAsksInFewWords(t *testing.T) {
 		", " + long("expired", 11) + " and 28 more.\n",
 		"\n40 of them have expired, and their copies keep those dates: " + long("expired", 0) + ", " + long("expired", 1) + ", " + long("expired", 2) + " and 37 more.",
 		"\nAlready in payments-dev, and left as they are: 40 (" + long("there", 0) + ", " + long("there", 1) + ", " + long("there", 2) + " and 37 more).",
-		"\nLeft out, because deleted secrets of payments-dev have these names: 40 (" + long("kept", 0) + ", ",
+		"\nLeft out, because deleted secrets or certificates of payments-dev have these names: 40 (" + long("kept", 0) + ", ",
 		"\nLeft out, because they are disabled or belong to a certificate: 40 (" + long("off", 0) + ", ",
 	} {
 		if !strings.Contains(q.Text, part) {
