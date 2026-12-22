@@ -43,14 +43,23 @@ var removals = []removal{
 		v.Keys = []*fakeazure.Object{key("a", &fakeazure.Version{Created: t0}, &fakeazure.Version{Created: t0.Add(time.Hour)})}
 		return v
 	}, "/keys/a/versions", `{"value":[{"kid":"https://myvault.vault.azure.net/keys/a/11111111111111111111111111111111","attributes":{%s}}]}`},
+	{Certificate, (*Client).DeletableCertificate, (*Client).DeleteCertificate, func() *fakeazure.Vault {
+		v := vault("myvault")
+		v.AddCertificate("a", "a.example", t0, t0.AddDate(1, 0, 0))
+		renewed := &fakeazure.Version{ID: fakeazure.VersionID(), Created: t0.Add(time.Hour), CER: fakeazure.NewCertificate("a.example", t0, t0.AddDate(2, 0, 0))}
+		v.Certificates[0].Versions = append(v.Certificates[0].Versions, renewed)
+		return v
+	}, "/certificates/a/", `{"id":"https://myvault.vault.azure.net/certificates/a/11111111111111111111111111111111","attributes":{%s}}`},
 }
 
-// stocked is a vault with what keyChanges are about.
-func stocked() *fakeazure.Vault {
-	v := vault("myvault")
-	v.Keys = []*fakeazure.Object{key("k")}
+// stock gives a vault what keyChanges are about.
+func stock(v *fakeazure.Vault) *fakeazure.Vault {
+	v.Keys = append(v.Keys, key("k"))
+	v.AddCertificate("cert", "cert.example", t0, t0.AddDate(1, 0, 0))
 	return v
 }
+
+func stocked() *fakeazure.Vault { return stock(vault("myvault")) }
 
 // keyChanges are the changes to keys and certificates, each as if the user had
 // said yes to it, with the right that Azure wants for it.
@@ -59,6 +68,9 @@ var keyChanges = map[string]struct {
 	right string
 }{
 	"DeleteKey": {func(ctx context.Context, c *Client) error { return c.DeleteKey(ctx, "myvault", "k", Deletable{1, 90}) }, "keys/delete"},
+	"DeleteCertificate": {func(ctx context.Context, c *Client) error {
+		return c.DeleteCertificate(ctx, "myvault", "cert", Deletable{1, 90})
+	}, "certificates/delete"},
 }
 
 // A change to a key or a certificate that Azure refuses is told as what the
@@ -111,7 +123,7 @@ func TestKeyChangesSayWhyNot(t *testing.T) {
 }
 
 // A key is deleted as a secret is: with all its versions, and so that it can
-// come back.
+// come back. So is a certificate, and its key and its secret go with it.
 func TestDeleteKeysAndCertificates(t *testing.T) {
 	for _, tt := range removals {
 		v := tt.vault()
@@ -140,6 +152,9 @@ func TestDeleteKeysAndCertificates(t *testing.T) {
 		gone, err := client.DeletedItems(t.Context(), "myvault", tt.kind)
 		if err != nil || len(gone) != 1 || gone[0].Name != "a" || time.Since(gone[0].Deleted) > time.Minute || gone[0].Until == nil || gone[0].Until.Sub(gone[0].Deleted) < 89*24*time.Hour {
 			t.Fatalf("%s: got %+v, %v", tt.kind, gone, err)
+		}
+		if tt.kind == Certificate && (len(v.Secrets) != 0 || len(v.Deleted) != 1 || len(v.DeletedKeys) != 1) {
+			t.Errorf("the vault has %d secrets, and keeps %d deleted secrets and %d deleted keys", len(v.Secrets), len(v.Deleted), len(v.DeletedKeys))
 		}
 		if err := client.Recover(t.Context(), "myvault", tt.kind, "a"); err != nil {
 			t.Fatal(err)

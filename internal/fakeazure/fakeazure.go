@@ -165,6 +165,7 @@ func New(vaults ...*Vault) *Azure {
 	a.data.HandleFunc("PATCH /secrets/{name}/{version}", a.updateSecret)
 	a.data.HandleFunc("DELETE /secrets/{name}", a.deleteSecret)
 	a.data.HandleFunc("DELETE /keys/{name}", a.remove("keys"))
+	a.data.HandleFunc("DELETE /certificates/{name}", a.remove("certificates"))
 	for _, kind := range []string{"secrets", "keys", "certificates"} {
 		a.data.HandleFunc("GET /"+kind, a.list(kind))
 		a.data.HandleFunc("GET /deleted"+kind, a.listDeleted(kind))
@@ -384,15 +385,30 @@ func (a *Azure) list(kind string) http.HandlerFunc {
 			if time.Since(o.back) < a.Settling {
 				continue
 			}
-			items = append(items, describe(v, kind, o, o.Versions[len(o.Versions)-1], false))
+			items = append(items, listed(v, kind, o, o.Versions[len(o.Versions)-1], false))
 		}
 		for _, d := range *v.gone(kind) {
 			if time.Since(d.At) < a.Settling {
-				items = append(items, describe(v, kind, d.Object, d.Versions[len(d.Versions)-1], false))
+				items = append(items, listed(v, kind, d.Object, d.Versions[len(d.Versions)-1], false))
 			}
 		}
 		page(w, r, items)
 	}
+}
+
+// listed is what a list says about a version. In Microsoft's examples the lists
+// of certificates and of a certificate's versions do not say whether Azure
+// would keep what is deleted, as those of secrets and keys do, and as a
+// certificate that is asked for alone does. So the fake leaves it out there.
+// The real one may say it all the same.
+func listed(v *Vault, kind string, o *Object, ver *Version, withVersion bool) map[string]any {
+	item := describe(v, kind, o, ver, withVersion)
+	if kind == "certificates" {
+		attributes := item["attributes"].(map[string]any)
+		delete(attributes, "recoveryLevel")
+		delete(attributes, "recoverableDays")
+	}
+	return item
 }
 
 func (a *Azure) versions(kind string) http.HandlerFunc {
@@ -401,7 +417,7 @@ func (a *Azure) versions(kind string) http.HandlerFunc {
 		var items []map[string]any
 		if o != nil {
 			for _, ver := range o.Versions {
-				items = append(items, describe(v, kind, o, ver, true))
+				items = append(items, listed(v, kind, o, ver, true))
 			}
 		}
 		page(w, r, items)

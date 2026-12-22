@@ -847,8 +847,7 @@ func TestWritesAreRefused(t *testing.T) {
 	v := vault("myvault")
 	v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x"}), twice("two", version)}
 	v.Deleted = []*fakeazure.Deleted{{Object: secret("old"), At: t0}}
-	v.Keys = []*fakeazure.Object{key("k")}
-	v.ReadOnly = true
+	stock(v).ReadOnly = true
 	client, _ := connect(fakeazure.New(v))
 	_, err1 := client.CreateSecret(t.Context(), "myvault", "b", "new", Properties{Enabled: true})
 	_, err2 := client.AddVersion(t.Context(), "myvault", "a", "new", Properties{Enabled: true}, Properties{Enabled: true})
@@ -861,7 +860,8 @@ func TestWritesAreRefused(t *testing.T) {
 	err9 := client.DeleteListed(t.Context(), "myvault", inList("a"))
 	err10 := client.Enable(t.Context(), "myvault", inList("a"), false)
 	err11 := client.DeleteKey(t.Context(), "myvault", "k", Deletable{1, 90})
-	for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8, err9, err10, err11} {
+	err12 := client.DeleteCertificate(t.Context(), "myvault", "cert", Deletable{1, 90})
+	for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8, err9, err10, err11, err12} {
 		if p := Explain(err); p == nil || p.Reason != NoRole {
 			t.Errorf("%d: got %+v", i, p)
 		}
@@ -913,7 +913,9 @@ func TestWritesCheckNames(t *testing.T) {
 		err14 := client.Enable(t.Context(), tt[0], inList(tt[1]), false)
 		_, err15 := client.DeletableKey(t.Context(), tt[0], tt[1])
 		err16 := client.DeleteKey(t.Context(), tt[0], tt[1], Deletable{})
-		if err2 == nil || err3 == nil || err4 == nil || err5 == nil || err6 == nil || err7 == nil || err8 == nil || err9 == nil || err10 == nil || err11 == nil || err12 == nil || err13 == nil || err14 == nil || err15 == nil || err16 == nil {
+		_, err17 := client.DeletableCertificate(t.Context(), tt[0], tt[1])
+		err18 := client.DeleteCertificate(t.Context(), tt[0], tt[1], Deletable{})
+		if err2 == nil || err3 == nil || err4 == nil || err5 == nil || err6 == nil || err7 == nil || err8 == nil || err9 == nil || err10 == nil || err11 == nil || err12 == nil || err13 == nil || err14 == nil || err15 == nil || err16 == nil || err17 == nil || err18 == nil {
 			t.Errorf("wrote %v", tt)
 		}
 	}
@@ -1055,8 +1057,8 @@ func TestAChangeThatWasNotSent(t *testing.T) {
 	}
 	for name, change := range map[string]struct {
 		do      func(*Client, Vault) error
-		manages bool // through Azure's management API, which reads the vault's settings first
-		looks   Kind // what it looks at in the vault first, if anything, which takes a token as well
+		manages bool   // through Azure's management API, which reads the vault's settings first
+		looks   string // the last thing that it reads in the vault first, if any, which takes a token as well
 	}{
 		"UpdateSecret": {func(c *Client, _ Vault) error {
 			_, err := c.UpdateSecret(t.Context(), "myvault", "a", version, Properties{Enabled: true}, Properties{})
@@ -1065,7 +1067,10 @@ func TestAChangeThatWasNotSent(t *testing.T) {
 		"RecoverSecret": {func(c *Client, _ Vault) error { return c.Recover(t.Context(), "myvault", Secret, "old") }, false, ""},
 		"GrantReading":  {func(c *Client, v Vault) error { return c.GrantReading(t.Context(), v, user) }, true, ""},
 		"AllowAddress":  {func(c *Client, v Vault) error { return c.AllowAddress(t.Context(), v, fakeazure.Address) }, true, ""},
-		"DeleteKey":     {func(c *Client, _ Vault) error { return keyChanges["DeleteKey"].do(t.Context(), c) }, false, Key},
+		"DeleteKey":     {func(c *Client, _ Vault) error { return keyChanges["DeleteKey"].do(t.Context(), c) }, false, "/keys/k/versions"},
+		"DeleteCertificate": {func(c *Client, _ Vault) error {
+			return keyChanges["DeleteCertificate"].do(t.Context(), c)
+		}, false, "/certificates/cert/"},
 	} {
 		for how, tt := range map[string]struct {
 			token  error                          // what asking for the change's token ends in
@@ -1092,7 +1097,7 @@ func TestAChangeThatWasNotSent(t *testing.T) {
 				v.RBAC, v.Network = new(true), network()
 				v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x"})}
 				v.Deleted = []*fakeazure.Deleted{{Object: secret("old")}}
-				v.Keys = stocked().Keys
+				stock(v)
 				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }, unsigned: tt.first}
 				cred := &fakeCredential{short: true}
 				client := New(cred, egress.New(az))
@@ -1101,19 +1106,18 @@ func TestAChangeThatWasNotSent(t *testing.T) {
 					t.Fatal(err)
 				}
 				if tt.listed {
-					if _, err := client.Versions(t.Context(), "myvault", Secret, "a"); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if change.looks != "" {
-					// Each kind has a client of its own, which has to hear which token the vault takes.
-					if _, err := client.Versions(t.Context(), "myvault", change.looks, "a"); err != nil {
-						t.Fatal(err)
+					// Each kind has a client of its own, which hears which token the vault takes.
+					for _, kind := range []Kind{Secret, Key, Certificate} {
+						if _, err := client.Versions(t.Context(), "myvault", kind, "a"); err != nil {
+							t.Fatal(err)
+						}
 					}
 				}
 				if change.manages || change.looks != "" {
-					az.Intercept = func(http.ResponseWriter, *http.Request) bool {
-						cred.err = tt.token // the settings are read, and the change is next
+					az.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+						if change.manages || r.URL.Path == change.looks {
+							cred.err = tt.token // the settings are read, and the change is next
+						}
 						return false
 					}
 				} else {
@@ -1236,6 +1240,9 @@ func TestAChangeThatAzureWantsANewSignInFor(t *testing.T) {
 		"GrantReading": {func(c *Client, v Vault) error { return c.GrantReading(t.Context(), v, user) }, true},
 		"Activate":     {func(c *Client, v Vault) error { return activate(t.Context(), c, v) }, false},
 		"DeleteKey":    {func(c *Client, _ Vault) error { return keyChanges["DeleteKey"].do(t.Context(), c) }, false},
+		"DeleteCertificate": {func(c *Client, _ Vault) error {
+			return keyChanges["DeleteCertificate"].do(t.Context(), c)
+		}, false},
 	} {
 		for how, tt := range map[string]struct {
 			tries []func(http.ResponseWriter) // what each try gets, and every later one what the last one got
@@ -1257,7 +1264,7 @@ func TestAChangeThatAzureWantsANewSignInFor(t *testing.T) {
 				v := vault("myvault")
 				v.RBAC = new(true)
 				v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x"})}
-				v.Keys = stocked().Keys
+				stock(v)
 				v.Eligible = []*fakeazure.Eligible{eligible(fakeazure.SecretsUser, inGroup)}
 				az := fakeazure.New(v)
 				client, cred := connect(az)
@@ -1351,9 +1358,12 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 		}, false, false},
 		"purge a certificate": {func(c *Client, _ Vault) error { return purge(t, c, Certificate, "old-cert") }, true, false},
 		"DeleteKey":           {func(c *Client, _ Vault) error { return keyChanges["DeleteKey"].do(t.Context(), c) }, true, false},
-		"GrantReading":        {func(c *Client, v Vault) error { return c.GrantReading(t.Context(), v, user) }, true, true},
-		"AllowAddress":        {func(c *Client, v Vault) error { return c.AllowAddress(t.Context(), v, fakeazure.Address) }, true, false},
-		"Activate":            {func(c *Client, v Vault) error { return activate(t.Context(), c, v) }, false, false},
+		"DeleteCertificate": {func(c *Client, _ Vault) error {
+			return keyChanges["DeleteCertificate"].do(t.Context(), c)
+		}, true, false},
+		"GrantReading": {func(c *Client, v Vault) error { return c.GrantReading(t.Context(), v, user) }, true, true},
+		"AllowAddress": {func(c *Client, v Vault) error { return c.AllowAddress(t.Context(), v, fakeazure.Address) }, true, false},
+		"Activate":     {func(c *Client, v Vault) error { return activate(t.Context(), c, v) }, false, false},
 	} {
 		for how, tt := range map[string]struct {
 			status  int
@@ -1403,7 +1413,7 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 				v.DeletedKeys = []*fakeazure.Deleted{{Object: secret("old-key", &fakeazure.Version{Key: fakeazure.NewKey()}), At: t0}}
 				v.AddCertificate("old-cert", "old.example", t0, t0.Add(time.Hour))
 				v.DeleteCertificate("old-cert", t0)
-				v.Keys = stocked().Keys
+				stock(v)
 				v.Eligible = []*fakeazure.Eligible{eligible(fakeazure.SecretsUser, inGroup)}
 				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
 				var way http.RoundTripper = az
