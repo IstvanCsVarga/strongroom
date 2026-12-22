@@ -2,8 +2,113 @@ package azure
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
+	"time"
+
+	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
 )
+
+// KeySpec is a key as somebody wants it made. Strongroom makes the kinds that
+// a vault keeps in software, and leaves the rest to Azure: what the key can be
+// used for, and that it is switched on.
+type KeySpec struct {
+	Name    string     `json:"name"`
+	Kind    string     `json:"kind"`    // RSA or EC
+	Size    int        `json:"size"`    // of an RSA key, in bits: 2048, 3072 or 4096
+	Curve   string     `json:"curve"`   // of an EC key: P-256, P-384 or P-521
+	Expires *time.Time `json:"expires"` // nil if it does not expire
+}
+
+// CheckKey has an error for a key that Strongroom does not make, which says
+// what to change.
+func CheckKey(spec KeySpec) error {
+	if err := CheckItem(spec.Name, ""); err != nil {
+		return err
+	}
+	switch spec.Kind {
+	case "RSA":
+		if spec.Curve != "" {
+			return errors.New("an RSA key has a size and no curve")
+		}
+		if !slices.Contains([]int{2048, 3072, 4096}, spec.Size) {
+			return errors.New("an RSA key has 2048, 3072 or 4096 bits")
+		}
+	case "EC":
+		if spec.Size != 0 {
+			return errors.New("an EC key has a curve and no size")
+		}
+		if !slices.Contains([]string{"P-256", "P-384", "P-521"}, spec.Curve) {
+			return errors.New("an EC key is on the curve P-256, P-384 or P-521")
+		}
+	default:
+		return errors.New("a key is of the kind RSA or EC. Strongroom makes no other")
+	}
+	if spec.Expires != nil && !spec.Expires.After(time.Now()) {
+		return errors.New("a new key cannot expire in the past. Choose a later date, or none")
+	}
+	return nil
+}
+
+// CreateKey makes a new key. If the name is taken, it changes nothing: Key
+// Vault itself would add a version to the key that is there.
+func (c *Client) CreateKey(ctx context.Context, vault string, spec KeySpec) (Item, error) {
+	if err := CheckKey(spec); err != nil {
+		return Item{}, err
+	}
+	versions, err := c.versions(vault, Key, spec.Name)
+	if err != nil {
+		return Item{}, err
+	}
+	reading, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	for versions.More() {
+		page, err := versions.Next(reading)
+		if p := Explain(err); p != nil && p.Reason == NotFound {
+			break
+		}
+		if err != nil {
+			return Item{}, late(reading, err)
+		}
+		if len(page) > 0 && page[0].Managed {
+			return Item{}, &finding{Exists, fmt.Sprintf("%s already has a key named %s, which belongs to a certificate", vault, spec.Name)}
+		}
+		if len(page) > 0 {
+			return Item{}, &finding{Exists, fmt.Sprintf("%s already has a key named %s. Open that key to give it a new version", vault, spec.Name)}
+		}
+	}
+	p := azkeys.CreateKeyParameters{Kty: new(azkeys.KeyType(spec.Kind))}
+	if spec.Kind == "RSA" {
+		p.KeySize = new(int32(spec.Size))
+	} else {
+		p.Curve = new(azkeys.CurveName(spec.Curve))
+	}
+	if spec.Expires != nil {
+		p.KeyAttributes = &azkeys.KeyAttributes{Expires: spec.Expires}
+	}
+	return c.makeKey(ctx, vault, spec.Name, p)
+}
+
+// makeKey sends the making of a key, once: a new key, or a new version of the
+// one that has the name.
+func (c *Client) makeKey(ctx context.Context, vault, name string, p azkeys.CreateKeyParameters) (Item, error) {
+	v, err := c.open(vault)
+	if err != nil {
+		return Item{}, err
+	}
+	if err := CheckItem(name, ""); err != nil {
+		return Item{}, err
+	}
+	change, cancel := context.WithTimeout(once(ctx), patience)
+	defer cancel()
+	made, err := v.keys.CreateKey(change, name, p, nil)
+	if err != nil {
+		return Item{}, unsure(change, err)
+	}
+	i := keyItem(&azkeys.KeyProperties{KID: value(made.Key).KID, Attributes: made.Attributes, Tags: made.Tags, Managed: made.Managed})
+	return i, named(i.Name)
+}
 
 // DeletableKey has an error if the key is not there, or if Strongroom does not
 // delete it: the key of a certificate, which goes with that and is a

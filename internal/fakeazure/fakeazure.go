@@ -138,9 +138,10 @@ type Version struct {
 	Expires     time.Time
 	NotBefore   time.Time
 	Tags        map[string]string
-	Managed     bool // belongs to a certificate
-	Locked      bool // the certificate's private key cannot leave the vault
-	Key         *ecdsa.PublicKey
+	Managed     bool             // belongs to a certificate
+	Locked      bool             // the certificate's private key cannot leave the vault
+	Key         *ecdsa.PublicKey // of an EC key
+	Modulus     []byte           // of an RSA key, which has no Key
 	CER         []byte
 }
 
@@ -164,6 +165,7 @@ func New(vaults ...*Vault) *Azure {
 	a.data.HandleFunc("PUT /secrets/{name}", a.setSecret)
 	a.data.HandleFunc("PATCH /secrets/{name}/{version}", a.updateSecret)
 	a.data.HandleFunc("DELETE /secrets/{name}", a.deleteSecret)
+	a.data.HandleFunc("POST /keys/{name}/create", a.createKey)
 	a.data.HandleFunc("DELETE /keys/{name}", a.remove("keys"))
 	a.data.HandleFunc("DELETE /certificates/{name}", a.remove("certificates"))
 	for _, kind := range []string{"secrets", "keys", "certificates"} {
@@ -296,8 +298,11 @@ func (a *Azure) authorize(w http.ResponseWriter, r *http.Request, v *Vault) {
 // certificates, and names the one for saving a secret for everything else.
 func action(r *http.Request) string {
 	kind, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
-	if r.Method == http.MethodDelete && (kind == "keys" || kind == "certificates") {
+	switch {
+	case r.Method == http.MethodDelete && (kind == "keys" || kind == "certificates"):
 		return "Microsoft.KeyVault/vaults/" + kind + "/delete"
+	case r.Method == http.MethodPost && kind == "keys" && strings.HasSuffix(r.URL.Path, "/create"):
+		return "Microsoft.KeyVault/vaults/keys/create/action"
 	}
 	return "Microsoft.KeyVault/vaults/secrets/setSecret/action"
 }
@@ -480,11 +485,17 @@ func whole(v *Vault, kind string, o *Object, ver *Version) map[string]any {
 	switch kind {
 	case "keys":
 		delete(answer, "kid")
-		point, _ := ver.Key.Bytes() // a 4, then x and y
-		answer["key"] = map[string]any{
-			"kid": base + "keys/" + o.Name + "/" + ver.ID, "kty": "EC", "crv": "P-256", "key_ops": []string{"sign", "verify"},
-			"x": base64.RawURLEncoding.EncodeToString(point[1:33]), "y": base64.RawURLEncoding.EncodeToString(point[33:]),
+		key, encode := map[string]any{"kid": base + "keys/" + o.Name + "/" + ver.ID}, base64.RawURLEncoding.EncodeToString
+		if ver.Modulus != nil {
+			key["kty"], key["n"], key["e"] = "RSA", encode(ver.Modulus), "AQAB"
+			key["key_ops"] = []string{"encrypt", "decrypt", "sign", "verify", "wrapKey", "unwrapKey"}
+		} else {
+			point, _ := ver.Key.Bytes() // a 4, then x and y
+			half := len(point) / 2
+			key["kty"], key["crv"], key["key_ops"] = "EC", ver.Key.Curve.Params().Name, []string{"sign", "verify"}
+			key["x"], key["y"] = encode(point[1:half+1]), encode(point[half+1:])
 		}
+		answer["key"] = key
 	case "certificates":
 		answer["kid"] = base + "keys/" + o.Name + "/" + ver.ID
 		answer["sid"] = base + "secrets/" + o.Name + "/" + ver.ID

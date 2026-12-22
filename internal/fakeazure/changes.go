@@ -2,6 +2,9 @@ package fakeazure
 
 import (
 	"cmp"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -117,6 +120,75 @@ func (a *Azure) updateSecret(w http.ResponseWriter, r *http.Request) {
 	}
 	ver.Updated = time.Now().Truncate(time.Second)
 	reply(w, http.StatusOK, describe(v, "secrets", o, ver, true))
+}
+
+// createKey makes a key, or a new version of the key that has the name.
+// Microsoft says what a request can hold and what the yes to it holds, and that
+// a name that is taken gets a new version. It does not say how the real one
+// refuses a request. So these are guesses: that a kind, a size or a curve
+// which it does not make is a 400 with the code BadParameter, as is a size for
+// an EC key and a curve for an RSA key, that a request without a size or a
+// curve gets 2048 bits or P-256, and that the key of a certificate gets no
+// version, with a 403 in the words of a secret that belongs to one. The words
+// for a name that a deleted key holds are those for a secret. An RSA key here
+// has random bytes for a modulus: nothing can be encrypted with it.
+func (a *Azure) createKey(w http.ResponseWriter, r *http.Request) {
+	v, o := a.find(r, "keys")
+	name := r.PathValue("name")
+	if v.deleted("keys", name) >= 0 {
+		fail(w, http.StatusConflict, "Conflict", "Key "+name+" is currently in a deleted but recoverable state, and its name cannot be reused; in this state, the key can only be recovered or purged.", "ObjectIsDeletedButRecoverable")
+		return
+	}
+	if o != nil && o.Versions[len(o.Versions)-1].Managed {
+		fail(w, http.StatusForbidden, "Forbidden", "Operation \"create\" is not allowed on a managed key.", "")
+		return
+	}
+	var body struct {
+		Kind       string            `json:"kty"`
+		Size       int               `json:"key_size"`
+		Curve      string            `json:"crv"`
+		Tags       map[string]string `json:"tags"`
+		Attributes struct {
+			Enabled *bool  `json:"enabled"`
+			Expires *int64 `json:"exp"`
+			From    *int64 `json:"nbf"`
+		} `json:"attributes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Kind == "" {
+		fail(w, http.StatusBadRequest, "BadParameter", "Property kty is required.", "")
+		return
+	}
+	now := time.Now().Truncate(time.Second)
+	ver := &Version{ID: VersionID(), Tags: body.Tags, Created: now, Updated: now}
+	curve := map[string]elliptic.Curve{"P-256": elliptic.P256(), "P-384": elliptic.P384(), "P-521": elliptic.P521()}[cmp.Or(body.Curve, "P-256")]
+	switch {
+	case body.Kind == "RSA" && body.Curve == "" && slices.Contains([]int{0, 2048, 3072, 4096}, body.Size):
+		ver.Modulus = make([]byte, cmp.Or(body.Size, 2048)/8)
+		_, _ = rand.Read(ver.Modulus)
+		ver.Modulus[0] |= 0x80 // or it would be a shorter one
+	case body.Kind == "EC" && body.Size == 0 && curve != nil:
+		k, err := ecdsa.GenerateKey(curve, rand.Reader)
+		if err != nil {
+			panic(err)
+		}
+		ver.Key = &k.PublicKey
+	default:
+		fail(w, http.StatusBadRequest, "BadParameter", "The fake only makes RSA keys of 2048, 3072 or 4096 bits and EC keys on P-256, P-384 or P-521.", "")
+		return
+	}
+	ver.Disabled = body.Attributes.Enabled != nil && !*body.Attributes.Enabled
+	if t := body.Attributes.Expires; t != nil {
+		ver.Expires = time.Unix(*t, 0)
+	}
+	if t := body.Attributes.From; t != nil {
+		ver.NotBefore = time.Unix(*t, 0)
+	}
+	if o == nil {
+		o = &Object{Name: name}
+		v.Keys = append(v.Keys, o)
+	}
+	o.Versions = append(o.Versions, ver)
+	reply(w, http.StatusOK, whole(v, "keys", o, ver))
 }
 
 // days is how long a vault keeps what is deleted.

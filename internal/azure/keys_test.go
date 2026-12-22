@@ -1,15 +1,22 @@
 package azure
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
 
 	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
 )
@@ -71,6 +78,10 @@ var keyChanges = map[string]struct {
 	"DeleteCertificate": {func(ctx context.Context, c *Client) error {
 		return c.DeleteCertificate(ctx, "myvault", "cert", Deletable{1, 90})
 	}, "certificates/delete"},
+	"CreateKey": {func(ctx context.Context, c *Client) error {
+		_, err := c.CreateKey(ctx, "myvault", KeySpec{Name: "new", Kind: "RSA", Size: 2048})
+		return err
+	}, "keys/create/action"},
 }
 
 // A change to a key or a certificate that Azure refuses is told as what the
@@ -307,5 +318,225 @@ func TestDeletingKeysAndCertificatesWaitsUntilItIsDone(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// asking keeps what a change has asked of Azure, word for word.
+func asking(az *fakeazure.Azure) *[]byte {
+	body := new([]byte)
+	az.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+		if writes(r) {
+			*body, _ = io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(*body))
+		}
+		return false
+	}
+	return body
+}
+
+// A new key is of the kind that was asked for, and has nothing else that
+// somebody could have chosen: which operations it is for, where it is kept
+// and when it is replaced are left to Azure.
+func TestCreateKey(t *testing.T) {
+	later := time.Now().AddDate(1, 0, 0).Truncate(time.Second)
+	for _, tt := range []struct {
+		spec KeySpec
+		kind string
+		asks map[string]any
+	}{
+		{KeySpec{Name: "a", Kind: "RSA", Size: 2048}, "RSA 2048", map[string]any{"kty": "RSA", "key_size": 2048.0}},
+		{KeySpec{Name: "b", Kind: "RSA", Size: 3072, Expires: &later}, "RSA 3072", map[string]any{"kty": "RSA", "key_size": 3072.0, "attributes": map[string]any{"exp": float64(later.Unix())}}},
+		{KeySpec{Name: "c", Kind: "RSA", Size: 4096}, "RSA 4096", map[string]any{"kty": "RSA", "key_size": 4096.0}},
+		{KeySpec{Name: "d", Kind: "EC", Curve: "P-256"}, "EC P-256", map[string]any{"kty": "EC", "crv": "P-256"}},
+		{KeySpec{Name: "e", Kind: "EC", Curve: "P-384"}, "EC P-384", map[string]any{"kty": "EC", "crv": "P-384"}},
+		{KeySpec{Name: "f", Kind: "EC", Curve: "P-521", Expires: &later}, "EC P-521", map[string]any{"kty": "EC", "crv": "P-521", "attributes": map[string]any{"exp": float64(later.Unix())}}},
+	} {
+		v := vault("myvault")
+		v.Keys = []*fakeazure.Object{key("other")}
+		az := fakeazure.New(v)
+		asked := asking(az)
+		client, _ := connect(az)
+		made, err := client.CreateKey(t.Context(), "myvault", tt.spec)
+		if err != nil {
+			t.Fatalf("%s: %v", tt.kind, err)
+		}
+		expires := made.Expires != nil && tt.spec.Expires != nil && made.Expires.Equal(later) || made.Expires == nil && tt.spec.Expires == nil
+		if made.Kind != Key || made.Name != tt.spec.Name || made.Version == "" || !made.Enabled || made.Created.IsZero() || !expires || len(made.Tags) != 0 || made.Managed {
+			t.Errorf("%s: got %+v", tt.kind, made)
+		}
+		if c := changes(az); !slices.Equal(c, []string{"POST myvault /keys/" + tt.spec.Name + "/create"}) {
+			t.Errorf("%s: sent %v", tt.kind, c)
+		}
+		var asks map[string]any
+		if err := json.Unmarshal(*asked, &asks); err != nil || !reflect.DeepEqual(asks, tt.asks) {
+			t.Errorf("%s: asked for %s, %v", tt.kind, *asked, err)
+		}
+		info, err := client.KeyDetails(t.Context(), "myvault", tt.spec.Name, made.Version)
+		if err != nil || info.Type != tt.kind || info.PublicKey == "" {
+			t.Errorf("%s: the vault has %+v, %v", tt.kind, info, err)
+		}
+		if versions, err := client.Versions(t.Context(), "myvault", Key, tt.spec.Name); err != nil || len(versions) != 1 || versions[0].Version != made.Version {
+			t.Errorf("%s: the key has %+v, %v", tt.kind, versions, err)
+		}
+		if got := names(all(t, client, "myvault", Key)); len(got) != 2 {
+			t.Errorf("%s: the vault has %v", tt.kind, got)
+		}
+	}
+}
+
+// The window is not trusted with what a key is to be like. Nothing is asked of
+// Azure for a key that Strongroom does not make, and the error says what to
+// change.
+func TestCreateKeyChecksWhatIsAskedFor(t *testing.T) {
+	az := fakeazure.New(vault("myvault"))
+	client, cred := connect(az)
+	rsa, ec := KeySpec{Name: "a", Kind: "RSA", Size: 2048}, KeySpec{Name: "a", Kind: "EC", Curve: "P-256"}
+	if err := errors.Join(CheckKey(rsa), CheckKey(ec)); err != nil {
+		t.Fatal(err)
+	}
+	with := func(spec KeySpec, change func(*KeySpec)) KeySpec {
+		change(&spec)
+		return spec
+	}
+	past, long := time.Now().Add(-time.Second), time.Now().AddDate(-1, 0, 0)
+	bad := map[string][]KeySpec{
+		"not a name":              {},
+		"RSA or EC":               {},
+		"2048, 3072 or 4096 bits": {},
+		"no curve":                {with(rsa, func(s *KeySpec) { s.Curve = "P-256" })},
+		"P-256, P-384 or P-521":   {},
+		"no size":                 {with(ec, func(s *KeySpec) { s.Size = 2048 })},
+		"in the past": {
+			with(rsa, func(s *KeySpec) { s.Expires = &past }), with(ec, func(s *KeySpec) { s.Expires = &long }),
+		},
+	}
+	for _, name := range []string{"", ".", "..", "a/b", "a?b", "a#b", "a b", "a_b", "a%2fb", strings.Repeat("a", 128), "a\n", "a/create"} {
+		bad["not a name"] = append(bad["not a name"], with(rsa, func(s *KeySpec) { s.Name = name }))
+	}
+	for _, kind := range []string{"", "rsa", "ec", "RSA-HSM", "EC-HSM", "oct", "oct-HSM", "RSA\n"} {
+		bad["RSA or EC"] = append(bad["RSA or EC"], with(rsa, func(s *KeySpec) { s.Kind = kind }), with(ec, func(s *KeySpec) { s.Kind = kind }))
+	}
+	for _, size := range []int{0, 1024, 2047, 2049, 8192, -2048} {
+		bad["2048, 3072 or 4096 bits"] = append(bad["2048, 3072 or 4096 bits"], with(rsa, func(s *KeySpec) { s.Size = size }))
+	}
+	for _, curve := range []string{"", "P-256K", "p-256", "P-224", "secp256k1", "P-256\n"} {
+		bad["P-256, P-384 or P-521"] = append(bad["P-256, P-384 or P-521"], with(ec, func(s *KeySpec) { s.Curve = curve }))
+	}
+	for words, specs := range bad {
+		for _, spec := range specs {
+			_, err := client.CreateKey(t.Context(), "myvault", spec)
+			if check := CheckKey(spec); err == nil || check == nil || !strings.Contains(err.Error(), words) || !strings.Contains(check.Error(), words) {
+				t.Errorf("%+v: got %v and %v, want something about %q", spec, err, check, words)
+			}
+		}
+	}
+	if _, err := client.CreateKey(t.Context(), "evil.example/", rsa); err == nil {
+		t.Error("made a key in a vault that cannot be")
+	}
+	if n := len(az.Requests()); n != 0 || len(cred.asked) != 0 {
+		t.Errorf("%d requests and %d tokens for keys that Strongroom does not make", n, len(cred.asked))
+	}
+}
+
+// Key Vault would add a version to a key that is there already, and whatever
+// uses the key without a version would get the new one.
+func TestCreateKeyLeavesOthersAlone(t *testing.T) {
+	v := stocked()
+	az := fakeazure.New(v)
+	client, _ := connect(az)
+	for name, words := range map[string]string{"k": "new version", "K": "new version", "cert": "certificate"} {
+		_, err := client.CreateKey(t.Context(), "myvault", KeySpec{Name: name, Kind: "EC", Curve: "P-256"})
+		if p := Explain(err); p == nil || p.Reason != Exists || !strings.Contains(p.Message, "a key named "+name) || !strings.Contains(p.Message, words) {
+			t.Errorf("%s: got %+v", name, p)
+		}
+	}
+	if c := changes(az); len(c) != 0 || len(v.Keys[0].Versions) != 1 {
+		t.Errorf("sent %v", c)
+	}
+}
+
+// Only Azure says that a name is free, on whichever page of its answer, and in
+// the form of its errors if it says that there is no such key.
+func TestCreateKeyOnlyWhereTheNameIsFree(t *testing.T) {
+	spec := KeySpec{Name: "k", Kind: "EC", Curve: "P-256"}
+	az := fakeazure.New(stocked())
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Authorization") == "" || r.URL.Query().Has("$skiptoken") {
+			return false
+		}
+		_, _ = w.Write([]byte(`{"value":[],"nextLink":"https://myvault.vault.azure.net:443/keys/k/versions?api-version=2025-07-01&$skiptoken=0"}`))
+		return true
+	}
+	client, _ := connect(az)
+	_, err := client.CreateKey(t.Context(), "myvault", spec)
+	if p := Explain(err); p == nil || p.Reason != Exists || len(changes(az)) != 0 {
+		t.Errorf("an empty page first: got %+v, sent %v", p, changes(az))
+	}
+
+	for kind, want := range map[string]bool{"application/json": true, "text/plain": false} {
+		v := stocked()
+		az := fakeazure.New(v)
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" || r.Method != http.MethodGet {
+				return false
+			}
+			w.Header().Set("Content-Type", kind)
+			w.WriteHeader(http.StatusNotFound)
+			if want {
+				_, _ = w.Write([]byte(`{"error":{"code":"KeyNotFound","message":"not here"}}`))
+			} else {
+				_, _ = w.Write([]byte("no such page"))
+			}
+			return true
+		}
+		client, _ := connect(az)
+		// Something on the way does not know what the vault has.
+		if _, err := client.CreateKey(t.Context(), "myvault", KeySpec{Name: "new", Kind: "EC", Curve: "P-256"}); (err == nil) != want || (len(changes(az)) == 1) != want {
+			t.Errorf("a 404 as %s: got %v, sent %v", kind, err, changes(az))
+		}
+	}
+}
+
+// Azure keeps the name of a deleted key, and of the key of a deleted
+// certificate, for as long as they can come back.
+func TestCreateKeyWithADeletedName(t *testing.T) {
+	v := bin()
+	client, _ := connect(fakeazure.New(v))
+	for _, name := range []string{"old-key", "old-cert"} {
+		_, err := client.CreateKey(t.Context(), "myvault", KeySpec{Name: name, Kind: "RSA", Size: 2048})
+		if p := Explain(err); p == nil || p.Reason != Deleted || !strings.Contains(p.Message, "deleted but recoverable") {
+			t.Errorf("%s: got %+v", name, p)
+		}
+	}
+	if len(v.Keys) != 0 {
+		t.Errorf("the vault has %d keys", len(v.Keys))
+	}
+}
+
+// Whatever Azure refuses about a key is its clear no, and is told in its words.
+func TestAzureRefusesAKey(t *testing.T) {
+	az := fakeazure.New(stocked())
+	client, _ := connect(az)
+	for name, p := range map[string]azkeys.CreateKeyParameters{
+		"an RSA key of 1024 bits": {Kty: new(azkeys.KeyTypeRSA), KeySize: new(int32(1024))},
+		"a curve that is not one": {Kty: new(azkeys.KeyTypeEC), Curve: new(azkeys.CurveName("P-1"))},
+		"a kind that is not one":  {Kty: new(azkeys.KeyType("DSA"))},
+		"no kind":                 {},
+		"a size and a curve":      {Kty: new(azkeys.KeyTypeEC), Curve: new(azkeys.CurveNameP256), KeySize: new(int32(2048))},
+	} {
+		_, err := client.makeKey(t.Context(), "myvault", "new", p)
+		var refused *azcore.ResponseError
+		if got := Explain(err); !errors.As(err, &refused) || refused.StatusCode != http.StatusBadRequest || refused.ErrorCode != "BadParameter" || got.Reason != Other {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+	// It does not give the key of a certificate a version either.
+	_, err := client.makeKey(t.Context(), "myvault", "cert", azkeys.CreateKeyParameters{Kty: new(azkeys.KeyTypeEC), Curve: new(azkeys.CurveNameP256)})
+	var refused *azcore.ResponseError
+	if !errors.As(err, &refused) || refused.StatusCode != http.StatusForbidden {
+		t.Errorf("the key of a certificate: got %v", err)
+	}
+	if got := names(all(t, client, "myvault", Key)); len(got) != 2 {
+		t.Errorf("the vault has %v", got)
 	}
 }

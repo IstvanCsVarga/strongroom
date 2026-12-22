@@ -861,7 +861,8 @@ func TestWritesAreRefused(t *testing.T) {
 	err10 := client.Enable(t.Context(), "myvault", inList("a"), false)
 	err11 := client.DeleteKey(t.Context(), "myvault", "k", Deletable{1, 90})
 	err12 := client.DeleteCertificate(t.Context(), "myvault", "cert", Deletable{1, 90})
-	for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8, err9, err10, err11, err12} {
+	err13 := keyChanges["CreateKey"].do(t.Context(), client)
+	for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8, err9, err10, err11, err12, err13} {
 		if p := Explain(err); p == nil || p.Reason != NoRole {
 			t.Errorf("%d: got %+v", i, p)
 		}
@@ -915,7 +916,8 @@ func TestWritesCheckNames(t *testing.T) {
 		err16 := client.DeleteKey(t.Context(), tt[0], tt[1], Deletable{})
 		_, err17 := client.DeletableCertificate(t.Context(), tt[0], tt[1])
 		err18 := client.DeleteCertificate(t.Context(), tt[0], tt[1], Deletable{})
-		if err2 == nil || err3 == nil || err4 == nil || err5 == nil || err6 == nil || err7 == nil || err8 == nil || err9 == nil || err10 == nil || err11 == nil || err12 == nil || err13 == nil || err14 == nil || err15 == nil || err16 == nil || err17 == nil || err18 == nil {
+		_, err19 := client.CreateKey(t.Context(), tt[0], KeySpec{Name: tt[1], Kind: "RSA", Size: 2048})
+		if err2 == nil || err3 == nil || err4 == nil || err5 == nil || err6 == nil || err7 == nil || err8 == nil || err9 == nil || err10 == nil || err11 == nil || err12 == nil || err13 == nil || err14 == nil || err15 == nil || err16 == nil || err17 == nil || err18 == nil || err19 == nil {
 			t.Errorf("wrote %v", tt)
 		}
 	}
@@ -1071,6 +1073,7 @@ func TestAChangeThatWasNotSent(t *testing.T) {
 		"DeleteCertificate": {func(c *Client, _ Vault) error {
 			return keyChanges["DeleteCertificate"].do(t.Context(), c)
 		}, false, "/certificates/cert/"},
+		"CreateKey": {func(c *Client, _ Vault) error { return keyChanges["CreateKey"].do(t.Context(), c) }, false, "/keys/new/versions"},
 	} {
 		for how, tt := range map[string]struct {
 			token  error                          // what asking for the change's token ends in
@@ -1243,6 +1246,7 @@ func TestAChangeThatAzureWantsANewSignInFor(t *testing.T) {
 		"DeleteCertificate": {func(c *Client, _ Vault) error {
 			return keyChanges["DeleteCertificate"].do(t.Context(), c)
 		}, false},
+		"CreateKey": {func(c *Client, _ Vault) error { return keyChanges["CreateKey"].do(t.Context(), c) }, false},
 	} {
 		for how, tt := range map[string]struct {
 			tries []func(http.ResponseWriter) // what each try gets, and every later one what the last one got
@@ -1361,6 +1365,7 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 		"DeleteCertificate": {func(c *Client, _ Vault) error {
 			return keyChanges["DeleteCertificate"].do(t.Context(), c)
 		}, true, false},
+		"CreateKey":    {func(c *Client, _ Vault) error { return keyChanges["CreateKey"].do(t.Context(), c) }, true, false},
 		"GrantReading": {func(c *Client, v Vault) error { return c.GrantReading(t.Context(), v, user) }, true, true},
 		"AllowAddress": {func(c *Client, v Vault) error { return c.AllowAddress(t.Context(), v, fakeazure.Address) }, true, false},
 		"Activate":     {func(c *Client, v Vault) error { return activate(t.Context(), c, v) }, false, false},
@@ -1481,6 +1486,7 @@ func TestAChangeWhoseAnswerNeverEnds(t *testing.T) {
 		}, 2},
 		"DeleteListed": {func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", inList("a")) }, 0},
 		"Enable":       {func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", inList("a"), false) }, 1},
+		"CreateKey":    {keyChanges["CreateKey"].do, 1},
 	} {
 		change := tt.change
 		t.Run(name, func(t *testing.T) {
