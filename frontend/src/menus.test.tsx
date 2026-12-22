@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
-import { expect, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { Kind, Reason } from "./api";
 import { contents, days, go, item, trouble } from "./test/go";
 import { later, open, start } from "./test/setup";
@@ -292,7 +292,7 @@ test("a menu opens at the pointer, or at what has the keyboard, and stays inside
   await rightClick(user, tab("web-prod"), { clientX: 120, clientY: 30 });
   expect(place()).toEqual(["120px", "30px"]);
   await rightClick(user, tab("web-prod"), { clientX: innerWidth - 10, clientY: innerHeight - 10 });
-  expect(place()).toEqual([`${innerWidth - 204}px`, `${innerHeight - 104}px`]);
+  expect(place()).toEqual([`${innerWidth - 210}px`, `${innerHeight - 110}px`]);
   await rightClick(user, tab("web-prod"), { clientX: 1, clientY: 2 });
   expect(place()).toEqual(["4px", "4px"]);
   // A menu that is open goes to where the next one is asked for, as when the button did not go down first.
@@ -321,6 +321,38 @@ test("a menu opens at the pointer, or at what has the keyboard, and stays inside
   await user.keyboard("{Shift>}{F10}{/Shift}");
   expect(place()).toEqual(["240px", "180px"]); // below its row
   measured.mockRestore();
+});
+
+// As a menu of the system does. Pushed back into the window, it would lie under the
+// pointer, with an entry there that nobody has aimed at.
+test("a menu without room below the pointer opens above it, and one without room on the right opens on the left", async () => {
+  const user = await three();
+  const measured = measure(); // a menu is 200 by 100 then
+  const size = { width: innerWidth, height: innerHeight };
+  onTestFinished(() => {
+    measured.mockRestore();
+    Object.assign(window, { innerWidth: size.width, innerHeight: size.height });
+  });
+  const at = async (clientX: number, clientY: number) => {
+    await rightClick(user, tab("web-prod"), { clientX, clientY });
+    return place().map(parseFloat);
+  };
+  expect(await at(500, innerHeight - 10)).toEqual([500, innerHeight - 110]); // its lower edge is at the pointer
+  expect(await at(innerWidth - 10, 300)).toEqual([innerWidth - 210, 300]); // and here its right one
+  // With just enough room it opens as ever, and with one pixel less on the other side.
+  expect(await at(innerWidth - 204, innerHeight - 104)).toEqual([innerWidth - 204, innerHeight - 104]);
+  expect(await at(innerWidth - 203, innerHeight - 103)).toEqual([innerWidth - 403, innerHeight - 203]);
+  // A window that has room on neither side has all of the menu inside it, as near to the pointer as that leaves it.
+  Object.assign(window, { innerWidth: 300, innerHeight: 150 });
+  expect(await at(150, 80)).toEqual([96, 46]);
+  expect(await at(150, 20)).toEqual([96, 20]); // each direction by itself
+  expect(await at(250, 120)).toEqual([50, 20]);
+  expect(await at(2, 120)).toEqual([4, 20]);
+  // What the keyboard asks for is about no place of the pointer. It stays below what it is about, as far as that goes.
+  await user.keyboard("{Escape}");
+  tab("sandbox").focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  expect(place().map(parseFloat)).toEqual([96, 46]); // the tab ends at 300 and 108
 });
 
 // The list only draws the rows around those that can be seen. The selected one can be far from there.

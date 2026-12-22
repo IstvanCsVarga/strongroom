@@ -15,11 +15,11 @@ export type Entry = {
   danger?: boolean;
 };
 
-/** At is a place in the window. */
-export type At = { x: number; y: number };
+/** At is a place in the window. beside says that the pointer is there, so a menu goes next to that place and not over it. */
+export type At = { x: number; y: number; beside?: boolean };
 
 /** pointer is where the mouse was when it asked for a menu. */
-export const pointer = (e: { clientX: number; clientY: number }): At => ({ x: e.clientX, y: e.clientY });
+export const pointer = (e: { clientX: number; clientY: number }): At => ({ x: e.clientX, y: e.clientY, beside: true });
 
 /** under is where the menu goes that the keyboard has asked for: below what it is about. */
 export const under = (e: Element): At => {
@@ -64,7 +64,14 @@ export function Menu({ label, at, entries, close }: Props) {
   // It opens where it was asked for, as far as the window has room for it there.
   useLayoutEffect(() => {
     const { width, height } = menu.current!.getBoundingClientRect();
-    const fit = (wanted: number, size: number, room: number) => Math.max(edge, Math.min(wanted, room - size - edge));
+    const fit = (wanted: number, size: number, room: number) => {
+      const most = room - size - edge;
+      // Without room after the pointer it opens before it, as a menu of the system
+      // does. Pushed back, it would have an entry under the pointer that nobody
+      // has aimed at. Only where it fits on neither side is it pushed.
+      if (at.beside && wanted > most && wanted - size >= edge) return wanted - size;
+      return Math.max(edge, Math.min(wanted, most));
+    };
     setPlace({ x: fit(at.x, width, innerWidth), y: fit(at.y, height, innerHeight) });
     lines()[0]?.focus({ preventScroll: true });
     fresh.current = true;
