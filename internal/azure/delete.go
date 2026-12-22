@@ -33,14 +33,15 @@ func recovery(level *string, days *int32) Recovery {
 // no certificate there.
 func (i Item) Recovery() Recovery { return i.recovery }
 
-// Deletable is what would go with a secret, and how long it could come back.
+// Deletable is what would go with a secret, a key or a certificate, and how
+// long it could come back.
 type Deletable struct {
 	Versions int
 	Days     int // 0 if Azure does not say
 }
 
-// NotChanged is the error for a secret that is there and stays as it is.
-// Nothing was sent for it. Managed says that it belongs to a certificate,
+// NotChanged is the error for a secret or a key that is there and stays as it
+// is. Nothing was sent for it. Managed says that it belongs to a certificate,
 // Already that it is as it was to become, Meanwhile that it is not as the list
 // had it that the user was asked about, and Tied that nobody can tell which
 // of its versions is the current one.
