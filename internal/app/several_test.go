@@ -564,6 +564,8 @@ func TestSeveralThatStop(t *testing.T) {
 			"a fault":       {false, http.StatusInternalServerError, azure.Unsure, 2},
 			// Azure's yes names the secret that it has changed, and this one names another.
 			"a yes about another secret": {false, http.StatusOK, azure.Unsure, 2},
+			// Its versions come back without a list, which does not say that it is gone.
+			"a look that nobody can read": {true, http.StatusOK, azure.Intercepted, 1},
 		} {
 			f := signedIn(t)
 			f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
@@ -571,11 +573,14 @@ func TestSeveralThatStop(t *testing.T) {
 					return false
 				}
 				w.WriteHeader(tt.status)
-				if tt.status == http.StatusOK {
+				switch {
+				case tt.status != http.StatusOK:
+					_, _ = w.Write([]byte(refusal))
+				case tt.looks:
+					_, _ = w.Write([]byte(`{}`))
+				default:
 					_, _ = w.Write([]byte(elsewhere))
-					return true
 				}
-				_, _ = w.Write([]byte(refusal))
 				return true
 			}
 			got, err := change.do(f, t.Context(), names)

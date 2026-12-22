@@ -991,11 +991,95 @@ func TestActivateSaysWhatBecameOfIt(t *testing.T) {
 			return false
 		}
 		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{"id":"x","properties":{"status":"Failed\nhunter2"}}`))
+		_, _ = fmt.Fprintf(w, `{"id":%q,"properties":{"status":"Failed\nhunter2"}}`, r.URL.Path)
 		return true
 	}
 	if got, err := client.Activate(t.Context(), role, user, time.Hour, ""); err != nil || got != (Activation{Outcome: Started}) {
 		t.Errorf("got %+v, %v", got, err)
+	}
+}
+
+// Azure's yes to an activation names the request that was sent, and says whose
+// it is, of which role and where. A yes that names another request, or
+// nothing, is not Azure's or not to this request. Whatever it says of the
+// role, the role may be on, and nothing is sent again.
+func TestActivateNeedsAYesAboutTheRequest(t *testing.T) {
+	const other = "the answer was a yes that is not about the request that was sent"
+	type yes struct{ id, who, role, scope string }
+	for name, tt := range map[string]struct {
+		odd  func(*yes)
+		says string // nothing if the yes is clear
+	}{
+		"the request": {func(*yes) {}, ""},
+		"the same in other letters": {func(y *yes) {
+			*y = yes{strings.ToUpper(y.id), strings.ToUpper(y.who), strings.ToUpper(y.role), strings.ToUpper(y.scope)}
+		}, ""},
+		"as Microsoft writes it": {func(y *yes) {
+			y.id = strings.Replace(y.id, "/roleAssignmentScheduleRequests/", "/RoleAssignmentScheduleRequests/", 1)
+		}, ""},
+		// Microsoft's own example of this call writes a subscription so, in the ID and in the place.
+		"a subscription written the long way": {func(y *yes) {
+			if strings.HasPrefix(y.id, "/subscriptions/") {
+				y.id, y.scope = "/providers/Microsoft.Subscription"+y.id, "/PROVIDERS/microsoft.subscription"+y.scope
+			}
+		}, ""},
+		"another subscription written the long way": {func(y *yes) {
+			y.id = "/providers/Microsoft.Subscription/subscriptions/00000000-0000-0000-0000-00000000000b" + y.id[strings.Index(y.id, "/providers/Microsoft.Authorization/"):]
+		}, other},
+		"the long way before something else": {func(y *yes) {
+			y.id = "/providers/Microsoft.Subscription" + y.id[strings.Index(y.id, "/providers/Microsoft.Authorization/"):]
+		}, other},
+		"neither whose, nor of which role, nor where": {func(y *yes) { y.who, y.role, y.scope = "", "", "" }, ""},
+		"another request":             {func(y *yes) { y.id = y.id[:strings.LastIndex(y.id, "/")+1] + uuid.NewV4().String() }, other},
+		"a name that begins the same": {func(y *yes) { y.id += "2" }, other},
+		"something of the request":    {func(y *yes) { y.id += "/x" }, other},
+		"a request for another place": {func(y *yes) {
+			y.id = "/subscriptions/00000000-0000-0000-0000-00000000000b" + y.id[strings.Index(y.id, "/providers/Microsoft.Authorization/"):]
+		}, other},
+		"the place":     {func(y *yes) { y.id = y.scope }, other},
+		"nothing":       {func(y *yes) { y.id = "" }, "the answer was a yes that does not say to what"},
+		"somebody else": {func(y *yes) { y.who = "99999999-0000-0000-0000-000000000009" }, other},
+		"another role":  {func(y *yes) { y.role = y.role[:strings.LastIndex(y.role, "/")+1] + fakeazure.Administrator }, other},
+		"another place": {func(y *yes) { y.scope += "/providers/Microsoft.KeyVault/vaults/other" }, other},
+	} {
+		for _, place := range []Place{InVault, InGroup, InSubscription, InManagement} {
+			v := refused()
+			v.ResourceGroup = "RG (shared) ä.1"
+			scope := map[Place]string{InVault: v.ID(), InGroup: inSubscription + "/resourceGroups/" + v.ResourceGroup, InSubscription: inSubscription, InManagement: inManagement}[place]
+			v.Eligible = []*fakeazure.Eligible{eligible(fakeazure.SecretsUser, scope)}
+			client, az, known := listed(t, v)
+			role := find(t, client, known, place)
+			az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method != http.MethodPut {
+					return false
+				}
+				var body struct {
+					Properties struct{ PrincipalID, RoleDefinitionID string }
+				}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				y := yes{r.URL.Path, body.Properties.PrincipalID, body.Properties.RoleDefinitionID, scope}
+				tt.odd(&y)
+				properties := map[string]string{"status": "Provisioned"}
+				for key, value := range map[string]string{"principalId": y.who, "roleDefinitionId": y.role, "scope": y.scope} {
+					if value != "" {
+						properties[key] = value
+					}
+				}
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": y.id, "properties": properties})
+				return true
+			}
+			got, err := client.Activate(t.Context(), role, user, time.Hour, "x")
+			switch p := Explain(err); {
+			case tt.says == "" && (err != nil || got != (Activation{Outcome: Active})):
+				t.Errorf("%s, %s: got %+v, %v", name, place, got, err)
+			case tt.says != "" && (p == nil || p.Reason != Unsure || p.Intercepted || p.Message != tt.says || got != (Activation{})):
+				t.Errorf("%s, %s: got %+v, %+v", name, place, got, p)
+			}
+			if sent := changes(az); len(sent) != 1 {
+				t.Errorf("%s, %s: sent %v", name, place, sent)
+			}
+		}
 	}
 }
 

@@ -263,6 +263,148 @@ func TestAListForAChangeNeedsToBeAList(t *testing.T) {
 	}
 }
 
+// What changes or deletes a secret, a key or a certificate looks at its
+// versions first, and what brings something back or purges it looks at the
+// deleted things of its kind. Each goes by what the list has and by what it
+// does not have: a version that is missing can be the current one, or the one
+// that says that the thing belongs to a certificate. Azure answers with a
+// list, and every entry of it says what it is about. An answer without a list,
+// or with an entry that nobody can read, is not Azure's or not all of it. So
+// nothing is changed then, and the error says so and does not say that the
+// thing is gone. That goes for each page of the list.
+func TestALookBeforeAChangeNeedsToBeAList(t *testing.T) {
+	const version = "11111111111111111111111111111111"
+	on := Properties{Enabled: true}
+	item := func(_ Item, err error) error { return err }
+	// now is for a look that nothing has to come before.
+	now := func(do func(*Client) error) func(*Client, func()) error {
+		return func(c *Client, odd func()) error {
+			odd()
+			return do(c)
+		}
+	}
+	versions := func(name string) string {
+		return "what came back for the versions of " + name + " is not a list as Azure sends it, so nothing was changed"
+	}
+	deleted := func(kind Kind) string {
+		return "what came back for the deleted " + string(kind) + "s of myvault is not a list as Azure sends it, so nothing was changed"
+	}
+	looks := map[string]struct {
+		list string // the list that it reads
+		says string
+		do   func(c *Client, odd func()) error // from odd on, nobody can read the list
+	}{
+		"Changeable": {"/secrets/a/versions", versions("a"), now(func(c *Client) error { return c.Changeable(t.Context(), "myvault", "a") })},
+		"AddVersion": {"/secrets/a/versions", versions("a"), now(func(c *Client) error {
+			return item(c.AddVersion(t.Context(), "myvault", "a", "hunter2", on, on))
+		})},
+		"Older": {"/secrets/two/versions", versions("two"), now(func(c *Client) error {
+			_, err := c.Older(t.Context(), "myvault", "two", version)
+			return err
+		})},
+		"MakeCurrent": {"/secrets/two/versions", versions("two"), func(c *Client, odd func()) error {
+			seen, err := c.Older(t.Context(), "myvault", "two", version)
+			if err != nil {
+				return err
+			}
+			odd()
+			return item(c.MakeCurrent(t.Context(), "myvault", "two", seen))
+		}},
+		"UpdateSecret with tags": {"/secrets/a/versions", versions("a"), now(func(c *Client) error {
+			return item(c.UpdateSecret(t.Context(), "myvault", "a", version, on, Properties{Enabled: true, Tags: map[string]string{"a": "b"}}))
+		})},
+		"Enable": {"/secrets/a/versions", versions("a"), now(func(c *Client) error { return c.Enable(t.Context(), "myvault", inList("a"), false) })},
+		"Deletable": {"/secrets/a/versions", versions("a"), now(func(c *Client) error {
+			_, err := c.Deletable(t.Context(), "myvault", "a")
+			return err
+		})},
+		"DeleteSecret": {"/secrets/a/versions", versions("a"), now(func(c *Client) error {
+			return c.DeleteSecret(t.Context(), "myvault", "a", Deletable{1, 90})
+		})},
+		"DeleteListed": {"/secrets/a/versions", versions("a"), now(func(c *Client) error { return c.DeleteListed(t.Context(), "myvault", inList("a")) })},
+		"DeletableKey": {"/keys/k/versions", versions("k"), now(func(c *Client) error {
+			_, err := c.DeletableKey(t.Context(), "myvault", "k")
+			return err
+		})},
+		"DeleteKey": {"/keys/k/versions", versions("k"), now(func(c *Client) error { return keyChanges["DeleteKey"].do(t.Context(), c) })},
+		"DeletableCertificate": {"/certificates/cert/versions", versions("cert"), now(func(c *Client) error {
+			_, err := c.DeletableCertificate(t.Context(), "myvault", "cert")
+			return err
+		})},
+		"DeleteCertificate": {"/certificates/cert/versions", versions("cert"), now(func(c *Client) error {
+			return keyChanges["DeleteCertificate"].do(t.Context(), c)
+		})},
+		"Purge": {"/deletedsecrets", deleted(Secret), now(func(c *Client) error {
+			return c.Purge(t.Context(), "myvault", Secret, "old", DeletedItem{Name: "old", Deleted: t0})
+		})},
+	}
+	for kind, name := range map[Kind]string{Secret: "old", Key: "old-key", Certificate: "old-cert"} {
+		looks["Deleted, a "+string(kind)] = struct {
+			list, says string
+			do         func(*Client, func()) error
+		}{"/deleted" + string(kind) + "s", deleted(kind), now(func(c *Client) error {
+			_, err := c.Deleted(t.Context(), "myvault", kind, name)
+			return err
+		})}
+		looks["Purgeable, a "+string(kind)] = struct {
+			list, says string
+			do         func(*Client, func()) error
+		}{"/deleted" + string(kind) + "s", deleted(kind), now(func(c *Client) error { return purge(t, c, kind, name) })}
+	}
+	// refused is what the SDK does not take for an answer at all.
+	refused := []string{`[]`, `{"value":{}}`}
+	bodies := []string{``, `{}`, `null`, `[]`, `{"value":null}`, `{"value":{}}`, `{"value":[null]}`, `{"value":[{}]}`, `{"value":[{"attributes":{"enabled":true}}]}`, `{"value":[{"id":"a"}]}`, `{"nextLink":null}`}
+	// check has the list of a look come back as body from the page that begins
+	// at from, in a vault with these things.
+	check := func(name, body, from string, v *fakeazure.Vault) {
+		look := looks[name]
+		az := fakeazure.New(v)
+		odd := false
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if !odd || r.Header.Get("Authorization") == "" || r.Method != http.MethodGet || r.URL.Path != look.list || r.URL.Query().Get("$skiptoken") != from {
+				return false
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+			return true
+		}
+		client, _ := connect(az)
+		p := Explain(look.do(client, func() { odd = true }))
+		if p == nil || p.Reason == NotFound || !slices.Contains(refused, body) && (p.Reason != Intercepted || p.Message != look.says) {
+			t.Errorf("%s, %s from %q: got %+v", name, body, from, p)
+		}
+		if c := changes(az); len(c) != 0 {
+			t.Errorf("%s, %s from %q: sent %v", name, body, from, c)
+		}
+	}
+	for name := range looks {
+		for _, body := range bodies {
+			v := vault("myvault")
+			v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x"}), twice("two", version)}
+			v.Deleted = []*fakeazure.Deleted{{Object: secret("old"), At: t0}}
+			v.DeletedKeys = []*fakeazure.Deleted{{Object: key("old-key"), At: t0}}
+			v.AddCertificate("old-cert", "old.example", t0, t0.Add(time.Hour))
+			v.DeleteCertificate("old-cert", t0)
+			check(name, body, "", stock(v))
+		}
+	}
+	// A later page: the secret has more versions than a page holds, and more
+	// secrets are deleted than a page holds.
+	for _, name := range []string{"Changeable", "Deleted, a secret"} {
+		for _, body := range bodies {
+			v := vault("myvault")
+			many := []*fakeazure.Version{{ID: version, Value: "x"}}
+			v.Deleted = []*fakeazure.Deleted{{Object: secret("old"), At: t0}}
+			for range 30 {
+				many = append(many, &fakeazure.Version{Value: "x"})
+				v.Deleted = append(v.Deleted, &fakeazure.Deleted{Object: secret("old-" + fakeazure.VersionID()), At: t0})
+			}
+			v.Secrets = []*fakeazure.Object{secret("a", many...)}
+			check(name, body, "25", v)
+		}
+	}
+}
+
 func TestCreateSecretWithADeletedName(t *testing.T) {
 	v := vault("myvault")
 	v.Deleted = []*fakeazure.Deleted{{Object: secret("a")}}
