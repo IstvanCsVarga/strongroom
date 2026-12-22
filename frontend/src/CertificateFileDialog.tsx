@@ -111,6 +111,7 @@ export function CertificateFileDialog(props: Props) {
         const why = tried(e);
         const at = why.reason === Reason.WrongPassword && file.needsPassword ? "password" : [Reason.Exists, Reason.Deleted].includes(why.reason) ? "name" : undefined;
         setTrouble({ problem: why, at });
+        doubtful.answered(why);
         // Go keeps the file after its own no and after Azure's. It has none any more if it says so, and keeps none
         // that Azure may have. The password goes with the file.
         if (why.reason !== Reason.NoFile && why.reason !== Reason.Unsure) return;

@@ -565,7 +565,7 @@ test("what Go refuses about the name or about a host name is said at that field,
     expect(document.activeElement).toBe(button("Create…"));
   }
   expect([field("Name").value, field("Host names").value]).toEqual(["tls", "www.contoso.example\n10.0.0.7"]);
-  expect(reads()).toBe(1); // none of these has changed anything
+  expect(reads()).toBe(2); // none of these has changed anything. The list does not have the name that Go says is taken, so it was read once more
 });
 
 test("text from Go about a certificate is never markup", async () => {
@@ -1051,6 +1051,75 @@ test("the vault says one thing about a certificate at a time", async () => {
   await arrive();
   await waitFor(() => expect(rows()).toContain("tls"));
   expect(says()).toEqual(["Azure has made the certificate tls."]);
+});
+
+// What Go says of a certificate after that is the last word about it. The line has said what was known before.
+test("what Go says clearly of a certificate takes away what the vault has said of it before, and a name that is taken has the vault read again", async () => {
+  const still = "Azure is still making the certificate tls. Look at the certificates of payments-prod again in a while.";
+  const taken = () => trouble(Reason.Exists, { message: "payments-prod already has a certificate named tls, and Strongroom gives a certificate no new version. Choose another name" });
+  const user = await open("payments-prod");
+  for (const [answer, more] of [
+    [() => became(Making.Cancelled, "Somebody has stopped Azure while it made the certificate tls, so it is not there."), 0],
+    [() => became(Making.Failed, "Azure could not make the certificate tls. It says: the policy does not allow it"), 0],
+    [() => go.CreateCertificate.mockRejectedValueOnce(trouble(Reason.Deleted, { message: "a deleted certificate has the name tls. Purge it or bring it back" })), 0],
+    // Go has looked, and the vault has one of that name by now: the list in the window is behind.
+    [
+      () =>
+        go.CreateCertificate.mockImplementationOnce(async (vault) => {
+          contents[vault] = [...contents[vault], item(Kind.Certificate, "tls")];
+          throw taken();
+        }),
+      1,
+    ],
+  ] as const) {
+    await begin(user);
+    became(Making.InProgress, still);
+    await user.click(button("Create…"));
+    await closed();
+    expect(says()).toEqual([still]);
+    await begin(user);
+    const read = reads();
+    answer();
+    await user.click(button("Create…"));
+    await box().findByRole("alert");
+    expect(says()).toEqual([]);
+    await user.click(button("Cancel"));
+    await closed();
+    await later(100);
+    expect([says(), reads() - read]).toEqual([[], more]);
+  }
+  // The list has it now, so the same answer asks for no other reading.
+  expect(rows()).toContain("tls");
+  await begin(user);
+  const read = reads();
+  go.CreateCertificate.mockRejectedValueOnce(taken());
+  await user.click(button("Create…"));
+  await box().findByRole("alert");
+  await later(100);
+  expect(reads()).toBe(read);
+});
+
+// The same holds for an import, of which the vault says that its list has no such certificate.
+test("a name that Go says is taken takes away the line that says that the list has no such certificate, and has the vault read again", async () => {
+  const user = await open("payments-prod");
+  uncertain(false);
+  await bring(user, "tls", secret);
+  await user.click(button("Import…"));
+  await waitFor(() => expect(says()).toEqual([notIn]));
+  await user.click(button("Choose a file…"));
+  await box().findByLabelText("Name");
+  await user.type(field("Password"), secret);
+  const read = reads();
+  go.ImportCertificate.mockImplementationOnce(async (vault) => {
+    contents[vault] = [...contents[vault], item(Kind.Certificate, "tls")];
+    throw trouble(Reason.Exists, { message: "payments-prod already has a certificate named tls, and Strongroom gives a certificate no new version. Choose another name" });
+  });
+  await user.click(button("Import…"));
+  await box().findByRole("alert");
+  expect(says()).toEqual([]);
+  await waitFor(() => expect(rows()).toContain("tls"));
+  expect(reads()).toBe(read + 1);
+  expect(says()).toEqual([]);
 });
 
 test("what goes wrong without a word of Go's is no clear answer to a new certificate", async () => {
@@ -1618,7 +1687,7 @@ test("what is refused about an import is said at the name where it is about the 
   expect([field("Name").value, field("Password").value]).toEqual(["tls", secret]);
   expect(box().getAllByRole("alert")).toHaveLength(1);
   expect(written(secret)).toBe(false);
-  expect(reads()).toBe(1); // none of these has changed anything
+  expect(reads()).toBe(2); // none of these has changed anything. The list does not have the name that Go says is taken, so it was read once more
   expect(go.ChooseCertificateFile).toHaveBeenCalledOnce();
 });
 

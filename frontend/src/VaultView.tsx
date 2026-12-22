@@ -602,6 +602,13 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
     tell([{ kind: Kind.Certificate, name, text: says, wrong: true, absent: true }]);
     refresh();
   };
+  // Go has said clearly since what has become of a thing: that Azure has not made it, or that its name is taken.
+  // That is the last word about it, so what the vault has said of it before is over. A list that does not have
+  // what Go says the vault has is behind, and is read again.
+  const over = (of: Doubt, listed = false) => {
+    setLines((old) => old.filter((t) => thing(t) !== thing(of)));
+    if (listed && !entry(of)) refresh();
+  };
   /** unlisted is why the list of a kind could not be read since something of that kind came into doubt, if it could not. */
   const unlisted = (kind: Kind) => (doubts.some((d) => d.kind === kind) && lists[kind].read === again ? lists[kind].problem : undefined);
   // A key and a certificate say what they are: a secret can have their name.
@@ -1009,9 +1016,9 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
         <DeletedDialog vault={name} shown={active && looking} back={back} gone={out} tell={(text, wrong) => say(text ? { text, wrong } : null)} close={() => look(false)} />
         {active && guarded && <ProtectionDialog vault={name} close={() => guard(false)} />}
         {active && writing && <SecretDialog vault={name} {...writing} saved={save} many={many} close={() => write(null)} />}
-        {active && forging === "key" && <KeyDialog vault={name} doubts={doubts} unread={unlisted(Kind.Key)} came={came} doubt={doubt} has={holds} made={forged} refresh={refresh} close={() => forge("")} />}
-        {active && forging === "file" && <CertificateFileDialog vault={name} doubts={doubts} unread={unlisted(Kind.Certificate)} came={came} doubt={doubt} has={holds} made={forged} refresh={refresh} close={() => forge("")} />}
-        {active && forging === "certificate" && <CertificateDialog vault={name} doubts={doubts} unread={unlisted(Kind.Certificate)} came={came} doubt={doubt} has={holds} made={forged} begun={begun} refresh={refresh} close={() => forge("")} />}
+        {active && forging === "key" && <KeyDialog vault={name} doubts={doubts} unread={unlisted(Kind.Key)} came={came} doubt={doubt} has={holds} over={over} made={forged} refresh={refresh} close={() => forge("")} />}
+        {active && forging === "file" && <CertificateFileDialog vault={name} doubts={doubts} unread={unlisted(Kind.Certificate)} came={came} doubt={doubt} has={holds} over={over} made={forged} refresh={refresh} close={() => forge("")} />}
+        {active && forging === "certificate" && <CertificateDialog vault={name} doubts={doubts} unread={unlisted(Kind.Certificate)} came={came} doubt={doubt} has={holds} over={over} made={forged} begun={begun} refresh={refresh} close={() => forge("")} />}
       </section>
       {/* While Go creates secrets, only these two can stop it and say what it has done. They are not in what is hidden with the tab, so they stay whatever becomes of that. The workspace keeps a vault that opens late from taking over meanwhile. */}
       {importing && <ImportDialog vault={name} changed={refresh} close={() => setImporting(false)} />}

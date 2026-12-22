@@ -391,6 +391,36 @@ test("what goes wrong without a word of Go's does not say that a key was created
   expect(screen.getByRole("row", { selected: true }).textContent).toContain("db-password");
 });
 
+// Go looks whether the name is free before it makes anything, and what it says then is newer than the list in the window.
+test("a name that Go says is taken takes away the line that says that the list has no such key, and has the vault read again", async () => {
+  const none = "The vault was read again, and it lists no key called tls-signing.";
+  const user = await open("payments-prod");
+  await begin(user);
+  unsure(false);
+  await user.click(create());
+  expect(await screen.findByText(none)).toBeTruthy();
+  const read = reads();
+  go.CreateKey.mockImplementationOnce(async (vault, spec) => {
+    contents[vault] = [...contents[vault], item(Kind.Key, spec.name)];
+    throw trouble(Reason.Exists, { message: "payments-prod already has a key named tls-signing. Open that key to give it a new version" });
+  });
+  await user.click(create());
+  expect((await box().findByRole("alert")).textContent).toMatch(/already has a key named tls-signing/);
+  expect(screen.queryByText(none)).toBeNull();
+  await row("tls-signing");
+  expect(reads()).toBe(read + 1);
+  // What Go refuses for another reason says nothing about the key, and the line of another key stays.
+  await user.type(name(), "-2");
+  unsure(false);
+  await user.click(create());
+  const other = "The vault was read again, and it lists no key called tls-signing-2.";
+  await waitFor(() => expect(box().getByRole("alert").textContent).toMatch(/^The list has no such key/));
+  go.CreateKey.mockRejectedValueOnce(trouble(Reason.NoRole));
+  await user.click(create());
+  await waitFor(() => expect(box().getByRole("alert").textContent).not.toMatch(/^The list has no such key/));
+  expect(screen.getByText(other)).toBeTruthy();
+});
+
 test("a key that was not made says why, in Go's words", async () => {
   const user = await open("payments-prod");
   await begin(user);
@@ -408,7 +438,7 @@ test("a key that was not made says why, in Go's words", async () => {
     expect((await box().findByRole("alert")).textContent).toMatch(what);
   }
   expect(name().value).toBe("tls-signing");
-  expect(reads()).toBe(1); // none of these has changed anything
+  expect(reads()).toBe(2); // none of these has changed anything. The list does not have the name that Go says is taken, so it was read once more
   go.CreateKey.mockImplementation(never);
   await user.click(create());
   expect(box().queryByRole("alert")).toBeNull(); // that was about the last try

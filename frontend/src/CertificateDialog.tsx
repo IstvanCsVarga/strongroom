@@ -75,7 +75,10 @@ export function CertificateDialog(props: Props) {
         if (!became) return; // the user has said no
         // Nothing is there after a failure or a stop, so the dialog stays: what was chosen can be changed and asked
         // for again. What Go says of it is all that anybody knows.
-        if (became.outcome === Making.Failed || became.outcome === Making.Cancelled) return setTrouble({ problem: problem(became.message) });
+        if (became.outcome === Making.Failed || became.outcome === Making.Cancelled) {
+          doubtful.answered(); // Azure is not making it, whatever the vault has said of it before
+          return setTrouble({ problem: problem(became.message) });
+        }
         if (became.item) made(became.item, became.message);
         else begun(name, became.message); // Azure is still at it, nobody has seen how it went, or Azure has made it and not shown it
         close();
@@ -87,6 +90,7 @@ export function CertificateDialog(props: Props) {
         // A name that is taken is about the name. What Go says about a host name begins with that name, in quotes.
         const at = [Reason.Exists, Reason.Deleted].includes(why.reason) ? "name" : why.reason === Reason.Other && hosts.some((host) => why.message.startsWith(`${JSON.stringify(host)} `)) ? "names" : undefined;
         setTrouble({ problem: why, at });
+        doubtful.answered(why);
         if (why.reason === Reason.Unsure) doubtful.unanswered(e);
       },
     );

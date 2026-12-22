@@ -62,6 +62,12 @@ export type Doubts = {
   doubt: (of: Doubt) => void;
   /** has tells whether the vault's list has a thing of that kind and name. Without a whole list it can only tell that it has. */
   has: (of: Doubt) => boolean | undefined;
+  /**
+   * over says that Go has said clearly since what has become of a thing: that Azure has not made it, or that its
+   * name is taken. What the vault has said of it before is over then. listed is for a name that the vault has, by
+   * Go's look: a list without it is behind.
+   */
+  over: (of: Doubt, listed?: boolean) => void;
   /** made gets what Azure has made, and what the vault says of it if that is not that it was created. */
   made: (item: Item, says?: string) => void;
   /** refresh has the vault read again. */
@@ -80,7 +86,7 @@ export type Doubts = {
  *
  * trouble says whether the dialog shows what went wrong with its last try, and settle takes that away.
  */
-export function useDoubt(of: Doubt, { doubts, unread, came, doubt, has, made, close }: Doubts, trouble: boolean, settle: () => void) {
+export function useDoubt(of: Doubt, { doubts, unread, came, doubt, has, over, made, close }: Doubts, trouble: boolean, settle: () => void) {
   const same = (c: Doubt, name = of.name) => c.kind === of.kind && c.name.toLowerCase() === name.toLowerCase();
   const held = doubts.some((d) => same(d));
   const [asked, setAsked] = useState<{ name: string; absent?: Came } | null>(null); // what got no clear answer here, and what the vault has said if its list has none of that name
@@ -121,6 +127,12 @@ export function useDoubt(of: Doubt, { doubts, unread, came, doubt, has, made, cl
       setAsked({ name: of.name });
       doubt({ ...of, had: before.current, sent: problem(e).reason === Reason.Unsure });
     },
+    /**
+     * answered is for a clear answer that the thing was not made: Azure could not make it, or Go says why it has
+     * sent nothing. Go's words that the name is taken, by a thing of the vault or by a deleted one, are about the
+     * thing, and so is that Azure could not make it. Any other no says nothing of what the vault has.
+     */
+    answered: (why?: Problem) => (!why || [Reason.Exists, Reason.Deleted].includes(why.reason)) && over(of, why?.reason === Reason.Exists),
     /** left is for a try that somebody gives up on while Go is asked. It may be too late, and Azure may be at it. The window does not hear which. */
     left: () => doubt({ ...of, had: before.current }),
   };
@@ -176,6 +188,7 @@ export function KeyDialog(props: Props) {
         setBusy(false);
         const why = tried(e);
         setTrouble(why);
+        doubtful.answered(why);
         if (why.reason === Reason.Unsure) doubtful.unanswered(e);
       },
     );
