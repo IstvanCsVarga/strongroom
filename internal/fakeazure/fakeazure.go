@@ -255,7 +255,8 @@ func (v *Vault) ID() string {
 
 func (a *Azure) authorize(w http.ResponseWriter, r *http.Request, v *Vault) {
 	tenant := cmp.Or(v.Tenant, Tenant)
-	if from := tenantOf(r); from != tenant {
+	from, who := tokenOf(r)
+	if from != tenant {
 		w.Header().Set("WWW-Authenticate", `Bearer authorization="https://login.microsoftonline.com/`+tenant+`", resource="https://vault.azure.net"`)
 		message := "AKV10000: Request is missing a Bearer or PoP token."
 		if from != "" {
@@ -270,7 +271,7 @@ func (a *Azure) authorize(w http.ResponseWriter, r *http.Request, v *Vault) {
 	refuse := v.Refuse
 	what, permission := needs(r)
 	roles := v.RBAC != nil && *v.RBAC // or the vault's access policies decide
-	if time.Since(v.changed) >= a.Propagation && (refuse == NoRole && (v.hasReadRoles() || a.reads(v)) || refuse == Firewall && v.lets(Address) || refuse == NoPolicy && !roles && v.allows(what, permission)) {
+	if time.Since(v.changed) >= a.Propagation && (refuse == NoRole && (v.hasReadRoles() || a.reads(v)) || refuse == Firewall && v.lets(Address) || refuse == NoPolicy && !roles && v.allows(who, what, permission)) {
 		refuse = ""
 	}
 	if refuse == "" && v.ReadOnly && r.Method != http.MethodGet {

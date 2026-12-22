@@ -36,6 +36,12 @@ func entry(object string, secrets ...string) *Policy {
 // back.
 func ask(t *testing.T, a *Azure, method, url string, body any) (int, map[string]any) {
 	t.Helper()
+	return askAs(t, a, Credential{}, "", method, url, body)
+}
+
+// askAs is ask for somebody with these tokens, who comes from this tenant.
+func askAs(t *testing.T, a *Azure, who Credential, tenant, method, url string, body any) (int, map[string]any) {
+	t.Helper()
 	raw, err := json.Marshal(body)
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +50,7 @@ func ask(t *testing.T, a *Azure, method, url string, body any) (int, map[string]
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := Credential{}.GetToken(context.Background(), policy.TokenRequestOptions{})
+	token, err := who.GetToken(context.Background(), policy.TokenRequestOptions{TenantID: tenant})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,5 +262,31 @@ func TestAccessPoliciesDecide(t *testing.T) {
 	v.RBAC = new(true)
 	if status, _ := ask(t, a, http.MethodGet, vault+"/secrets?api-version=7.5", nil); status != http.StatusForbidden {
 		t.Errorf("a vault with roles: got %d", status)
+	}
+
+	// Azure knows a person by another object ID in each tenant, and a vault goes
+	// by the one of its own tenant. An entry with the ID that the user has
+	// somewhere else lets nobody in.
+	const fabrikam, there = "22222222-2222-2222-2222-222222222222", "ffffffff-0000-0000-0000-000000000006"
+	for _, tt := range []struct {
+		tenant, entry string
+		want          int
+	}{
+		{Tenant, ObjectID, http.StatusOK},
+		{Tenant, there, http.StatusForbidden},
+		{fabrikam, ObjectID, http.StatusForbidden},
+		{fabrikam, there, http.StatusOK},
+	} {
+		v := old(entry(tt.entry, "list"))
+		v.Tenant = tt.tenant
+		if status, got := askAs(t, New(v), Credential{Elsewhere: there}, tt.tenant, http.MethodGet, vault+"/secrets?api-version=7.5", nil); status != tt.want {
+			t.Errorf("an entry for %s in a vault of %s: got %d %v", tt.entry, tt.tenant, status, got)
+		}
+	}
+	// Without that, the user is the same one everywhere.
+	v = old(entry(ObjectID, "list"))
+	v.Tenant = fabrikam
+	if status, got := askAs(t, New(v), Credential{}, fabrikam, http.MethodGet, vault+"/secrets?api-version=7.5", nil); status != http.StatusOK {
+		t.Errorf("got %d %v", status, got)
 	}
 }

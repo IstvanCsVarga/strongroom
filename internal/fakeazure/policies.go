@@ -44,14 +44,15 @@ func (v *Vault) policies() []*Policy {
 	return all
 }
 
-// allows tells whether the user's own entry has a permission for a kind.
+// allows tells whether the own entry of who asks has a permission for a kind.
+// They are who their token says that they are in the vault's tenant.
 //
 // Two guesses, from memory. Azure's word for everything, "all", is not for
 // purging. And an entry with an application is for somebody who comes through
 // that application, which the fake's user never does.
-func (v *Vault) allows(kind, permission string) bool {
+func (v *Vault) allows(who, kind, permission string) bool {
 	return slices.ContainsFunc(v.Policies, func(p *Policy) bool {
-		return strings.EqualFold(p.ObjectID, ObjectID) && p.Application == "" && slices.ContainsFunc(p.Permissions[kind], func(has string) bool {
+		return strings.EqualFold(p.ObjectID, who) && p.Application == "" && slices.ContainsFunc(p.Permissions[kind], func(has string) bool {
 			return strings.EqualFold(has, permission) || strings.EqualFold(has, "all") && permission != "purge"
 		})
 	})
