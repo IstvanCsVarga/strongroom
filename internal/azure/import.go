@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -75,7 +76,9 @@ var (
 // and what it holds is checked: one private key, of a kind that Key Vault
 // takes, one certificate that belongs to it, and no more certificates than a
 // chain has. The errors say what is wrong with the file in Strongroom's
-// words, and nothing that the file or the password says.
+// words, and nothing of the password. Of what the file says they have one
+// thing: what a part of PEM is called that Strongroom does not take, if that
+// can be shown.
 func OpenCertificate(ctx context.Context, file []byte, password string) (Importable, error) {
 	if len(file) > CertificateFileSize {
 		return Importable{}, &finding{Other, "the file is larger than 1 MiB, which is more than a certificate with its key takes"}
@@ -190,18 +193,35 @@ func read(file []byte, password string) (Importable, error) {
 }
 
 // readPEM reads the private key and the certificates of a PEM file, and
-// leaves out what else it holds. A key can be in any of the forms that
-// OpenSSL writes. One that is encrypted is not opened: such a file has its
-// own old ways of keeping a password, and a PKCS #12 file does that better.
+// leaves out the words that it has around them. A key can be in any of the
+// forms that OpenSSL writes. One that is encrypted is not opened: such a file
+// has its own old ways of keeping a password, and a PKCS #12 file does that
+// better.
+//
+// Nothing that looks like a part of the file is left out in silence. What
+// reads PEM skips a part that is damaged, and one that does not begin at the
+// start of a line, so the file is refused if it has more beginnings than
+// parts that were read. A part that is neither a certificate nor a private
+// key is refused as well, by what it is called.
 func readPEM(file []byte) (crypto.PrivateKey, []*x509.Certificate, error) {
+	// Some editors put a byte order mark in front of a text, and then the
+	// first part does not begin at the start of a line.
+	file = bytes.TrimPrefix(file, []byte("\xef\xbb\xbf"))
+	var blocks []*pem.Block
+	for block, rest := pem.Decode(file); block != nil; block, rest = pem.Decode(rest) {
+		blocks = append(blocks, block)
+	}
+	if bytes.Count(file, []byte("-----BEGIN ")) > len(blocks) {
+		return nil, nil, &finding{Other, "the file has a part that Strongroom cannot read. It begins as a certificate or a key does, and is damaged or is not PEM"}
+	}
 	var key crypto.PrivateKey
 	var certs []*x509.Certificate
-	for block, rest := pem.Decode(file); block != nil; block, rest = pem.Decode(rest) {
+	for _, block := range blocks {
 		_, locked := block.Headers["DEK-Info"]
 		var err error
 		var found crypto.PrivateKey
 		switch {
-		case block.Type == "CERTIFICATE":
+		case block.Type == "CERTIFICATE", block.Type == "X509 CERTIFICATE":
 			c, bad := x509.ParseCertificate(block.Bytes)
 			if bad != nil {
 				return nil, nil, &finding{Other, "a certificate in the file cannot be read"}
@@ -216,8 +236,16 @@ func readPEM(file []byte) (crypto.PrivateKey, []*x509.Certificate, error) {
 			found, err = x509.ParsePKCS1PrivateKey(block.Bytes)
 		case block.Type == "EC PRIVATE KEY":
 			found, err = x509.ParseECPrivateKey(block.Bytes)
-		default:
+		case block.Type == "EC PARAMETERS":
+			// OpenSSL writes the curve of an EC key in front of it. The key
+			// says it once more.
 			continue
+		default:
+			const only = ". Strongroom imports a file with certificates and one private key, and with nothing else"
+			if !Shown(block.Type, 40) {
+				return nil, nil, &finding{Other, "the file has a part with a name that cannot be shown here" + only}
+			}
+			return nil, nil, &finding{Other, "the file has a part that is called " + strconv.Quote(block.Type) + only}
 		}
 		switch {
 		case err != nil:

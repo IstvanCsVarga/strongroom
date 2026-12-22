@@ -98,6 +98,10 @@ func TestOpenCertificate(t *testing.T) {
 			[]byte("Bag Attributes\n    localKeyID: 01 00 00 00\nsubject=CN = shop.contoso.com\n" + asPEM(nil, leaf.cert) + "Bag Attributes\nKey Attributes: <No Attributes>\n" + asPEM(leaf.key) + "\nthat was all\n"), "", says(leaf.cert, true, 0),
 		},
 		"PEM as Windows writes lines": {[]byte(strings.ReplaceAll(asPEM(leaf.key, leaf.cert, intermediate.cert), "\n", "\r\n")), "", says(leaf.cert, true, 1)},
+		// Notepad of Windows puts a mark in front of a text, and some programs
+		// call a certificate an X509 certificate. Both are read all the same.
+		"PEM with a byte order mark":             {[]byte("\xef\xbb\xbf" + asPEM(nil, leaf.cert, intermediate.cert) + asPEM(leaf.key)), "", says(leaf.cert, true, 1)},
+		"PEM with a certificate by another name": {[]byte(asPEM(leaf.key, leaf.cert) + block("X509 CERTIFICATE", root.cert.Raw)), "", says(leaf.cert, true, 1)},
 	} {
 		got, err := OpenCertificate(t.Context(), tt.file, tt.password)
 		if err != nil {
@@ -153,7 +157,9 @@ func TestOpenCertificateWithTheWrongPassword(t *testing.T) {
 // that has one private key of a kind that Key Vault takes, one certificate
 // that belongs to that key, and no more than ten certificates in all, and that
 // is no larger than a megabyte. Whatever else it is, the error says what is
-// wrong with the file, in Strongroom's words, and nothing that the file says.
+// wrong with the file, in Strongroom's words. Of what the file says it has
+// what a part of PEM is called that Strongroom does not take, in quotes and
+// only if that can be shown, and nothing else.
 func TestOpenCertificateRefuses(t *testing.T) {
 	key, other := ecKey(elliptic.P256()), ecKey(elliptic.P256())
 	cert := signed(key, func(c *x509.Certificate) { c.Subject.CommonName = "hunter2.example" })
@@ -195,6 +201,18 @@ func TestOpenCertificateRefuses(t *testing.T) {
 		"PEM with two for the key":       {[]byte(asPEM(key, cert, again)), "more than one certificate in the file belongs"},
 		"PEM with eleven certificates":   {[]byte(asPEM(key, append([]*x509.Certificate{cert}, many...)...)), "more than 10 certificates"},
 		"PEM with a key of another kind": {[]byte(asPEM(edKey, edCert)), "neither an RSA nor an EC key"},
+		// What looks like a part and cannot be read is not left out in silence,
+		// and neither is a part that is no certificate and no private key.
+		"PEM with a damaged certificate":    {[]byte(asPEM(key, cert) + strings.Replace(asPEM(nil, many[0]), "\nM", "\n!", 1)), "a part that Strongroom cannot read"},
+		"PEM with a part that is cut off":   {[]byte(asPEM(key, cert) + strings.Split(asPEM(nil, many[0]), "-----END")[0]), "a part that Strongroom cannot read"},
+		"PEM with a part that is pushed in": {[]byte(asPEM(key, cert) + "  " + asPEM(nil, many[0])), "a part that Strongroom cannot read"},
+		"PEM with a trusted certificate":    {[]byte(asPEM(key, cert) + block("TRUSTED CERTIFICATE", many[0].Raw, nil)), `called "TRUSTED CERTIFICATE"`},
+		"PEM with something else":           {[]byte(block("DH PARAMETERS", []byte{1, 2, 3}, nil) + asPEM(key, cert)), `called "DH PARAMETERS"`},
+		"PEM with a key that is not one":    {[]byte(asPEM(key, cert) + block("PUBLIC KEY", pkcs8, nil)), `called "PUBLIC KEY"`},
+		"PEM with a part that has quotes":   {[]byte(asPEM(key, cert) + block(`A". Strongroom imports "B`, []byte{1}, nil)), `called "A\". Strongroom imports \"B"`},
+		"PEM with a part that turns around": {[]byte(asPEM(key, cert) + block("A\u202eB", []byte{1}, nil)), "a name that cannot be shown here"},
+		"PEM with a part of a long name":    {[]byte(asPEM(key, cert) + block(strings.Repeat("A", 41), []byte{1}, nil)), "a name that cannot be shown here"},
+		"PEM with half an X509 certificate": {[]byte(asPEM(key, cert) + block("X509 CERTIFICATE", many[0].Raw[:len(many[0].Raw)/2], nil)), "certificate in the file cannot be read"},
 
 		"a PFX with another one's key":     {must(pkcs12.Modern.Encode(other, cert, nil, "")), "no certificate in the file belongs"},
 		"a PFX with two for the key":       {must(pkcs12.Modern.Encode(key, cert, []*x509.Certificate{again}, "")), "more than one certificate in the file belongs"},
