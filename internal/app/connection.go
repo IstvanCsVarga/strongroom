@@ -58,6 +58,11 @@ type openList struct {
 	next string // stands for the page to get next; empty while getting one
 }
 
+// errOver is what a call hears that has waited for the list of a session
+// that is over: the user has signed out, signed in again or gone to another
+// tenant since.
+var errOver = errors.New("you have signed in again or signed out since")
+
 // listing is one read of Azure's list of vaults. When it has ended, done is
 // closed, and it has the list or the reason why there is none.
 type listing struct {
@@ -118,7 +123,7 @@ func (c *connection) listVaults(ctx context.Context) ([]azure.Vault, error) {
 
 // wait returns what the read has brought when it has ended, or before that
 // if the call is given up. A call with a context from azure.ForChange hears
-// as well that its change was not sent, if Azure has sent no list.
+// as well that its change was not sent, if no list has come.
 func (l *listing) wait(ctx context.Context) ([]azure.Vault, error) {
 	select {
 	case <-l.done:
@@ -144,7 +149,7 @@ func (c *connection) readVaults(l *listing) {
 		l.vaults, l.err = c.azure.Vaults(c.ctx)
 		c.mu.Lock()
 		if c.ctx.Err() != nil {
-			l.vaults, l.err = nil, errMeanwhile
+			l.vaults, l.err = nil, errOver
 		}
 		if l.err == nil {
 			c.vaults = l.vaults

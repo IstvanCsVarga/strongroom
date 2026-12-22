@@ -1233,6 +1233,47 @@ func TestTheListsErrorIsForManyReaders(t *testing.T) {
 	}
 }
 
+// Whatever keeps the list of vaults from coming, a change that has waited for
+// it was not sent, and hears that with the reason. The reason stays what it
+// was, because the window goes by it. An error that tells who has to sign in,
+// or what has become of the Azure CLI, goes back as it is: the window goes by
+// what it is. Without a change nothing is added.
+func TestAChangeHearsThatItWasNotSent(t *testing.T) {
+	const notSent = "Azure's list of your vaults did not come, so the change was not sent: "
+	for name, tt := range map[string]struct {
+		err  error
+		want Problem
+	}{
+		"Azure's no":            {&retold{Problem{Reason: NotAllowed, Message: "not you"}}, Problem{Reason: NotAllowed, Message: notSent + "not you"}},
+		"no way to Azure":       {&net.OpError{Op: "dial", Err: errors.New("no route to host")}, Problem{Reason: Unreachable, Message: notSent + "dial: no route to host"}},
+		"something on the way":  {&egress.InterceptedError{Host: "management.azure.com", Err: errors.New("a page that asks who you are")}, Problem{Reason: Intercepted}},
+		"something else":        {errors.New("the session is over"), Problem{Reason: Other, Message: notSent + "the session is over"}},
+		"no answer in time":     {errNoAnswer, Problem{Reason: Unreachable, Message: "Azure did not answer in time, so the change was not sent"}},
+		"a list that is a part": {errPart, Problem{Reason: Other, Message: errPart.message + ", so the change was not sent"}},
+	} {
+		got := Explain(Unsent(ForChange(t.Context()), tt.err))
+		if tt.want.Message == "" {
+			tt.want.Message = notSent + tt.err.Error()
+		}
+		if got == nil || *got != tt.want {
+			t.Errorf("%s: got %+v, want %+v", name, got, tt.want)
+		}
+		if got := Unsent(t.Context(), tt.err); got != tt.err {
+			t.Errorf("%s, without a change: got %v", name, got)
+		}
+	}
+	for name, err := range map[string]error{
+		"who has to sign in":      fmt.Errorf("no token: %w", &auth.SignInRequiredError{Err: errors.New("your sign-in has expired")}),
+		"another user of the CLI": fmt.Errorf("no token: %w", &auth.OtherUserError{Name: "bob@contoso.com"}),
+		"the Azure CLI is gone":   fmt.Errorf("no token: %w", auth.ErrNoCLI),
+		"nothing has gone wrong":  nil,
+	} {
+		if got := Unsent(ForChange(t.Context()), err); got != err {
+			t.Errorf("%s: got %v", name, got)
+		}
+	}
+}
+
 func TestExplainALostConnection(t *testing.T) {
 	if got := Explain(fmt.Errorf("reading the answer: %w", io.ErrUnexpectedEOF)); got.Reason != Unreachable {
 		t.Errorf("got %+v", got)

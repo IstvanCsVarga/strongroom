@@ -808,7 +808,7 @@ func TestALookSaysSoIfItsSessionIsGone(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if now, err := f.LookInside(t.Context(), 14); reason(err) != azure.Other || !strings.Contains(err.Error(), "signed in again") {
+	if now, err := f.LookInside(t.Context(), 14); reason(err) != azure.Other || err.Error() != "you have signed in again or signed out since, so this look has ended" {
 		t.Errorf("got %d, %v", now, err)
 	}
 	for _, r := range f.azure.Requests()[asked:] {

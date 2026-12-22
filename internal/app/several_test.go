@@ -1594,9 +1594,10 @@ func TestAListOfVaultsIsAskedForAfterItsCall(t *testing.T) {
 // The read of Azure's list of vaults ends with its session. Whoever signs
 // out, goes to another tenant or signs in again has left it behind. The answer
 // that is on its way counts for nothing then. Azure is asked for no more of
-// the list, and for no list for those who waited. They end, nobody is asked
-// anything, and neither the session that is over nor the next one keeps
-// anything of it. No read is left behind either: this test would not end.
+// the list, and for no list for those who waited. They end and hear why, a
+// change also that it was not sent. Nobody is asked anything, and neither the
+// session that is over nor the next one keeps anything of it. No read is left
+// behind either: this test would not end.
 func TestTheListOfVaultsEndsWithItsSession(t *testing.T) {
 	for what, leave := range map[string]func(*fixture){
 		"signed out":      func(f *fixture) { f.SignOut(t.Context()) },
@@ -1644,9 +1645,13 @@ func TestTheListOfVaultsEndsWithItsSession(t *testing.T) {
 				close(let)
 				synctest.Wait()
 				for who, end := range ended {
+					want := errOver.Error()
+					if who == "a change" {
+						want = "Azure's list of your vaults did not come, so the change was not sent: " + want
+					}
 					select {
 					case err := <-end:
-						if err == nil || err.Error() != errMeanwhile.Error() {
+						if err == nil || err.Error() != want {
 							t.Errorf("%s: got %v", who, err)
 						}
 					default:
@@ -1662,7 +1667,7 @@ func TestTheListOfVaultsEndsWithItsSession(t *testing.T) {
 					t.Error("whether the window may open a vault has not ended")
 				}
 				// A call that still has the session finds nothing to ask either.
-				if vaults, err := old.listVaults(t.Context()); vaults != nil || err != errMeanwhile {
+				if vaults, err := old.listVaults(t.Context()); vaults != nil || err != errOver {
 					t.Errorf("a call that comes later: got %v, %v", vaults, err)
 				}
 				if n := lists.Load(); n != 1 {

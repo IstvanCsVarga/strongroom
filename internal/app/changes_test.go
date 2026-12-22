@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -540,6 +541,98 @@ func TestOneAnswerForAllWhoWait(t *testing.T) {
 	if err == nil || errors.As(err, new(*azcore.ResponseError)) {
 		t.Errorf("all who wait get the SDK's error: %T", err)
 	}
+}
+
+// unplugged is an Azure that cannot be reached for its list of vaults.
+type unplugged struct{ http.RoundTripper }
+
+func (u unplugged) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.Contains(r.URL.Path, "ResourceGraph") {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("no route to host")}
+	}
+	return u.RoundTripper.RoundTrip(r)
+}
+
+// A call that has waited for Azure's list of vaults hears why the list did
+// not come, in words that are true. A change hears as well that it was not
+// sent, whatever kept the list: Azure's no, Azure in trouble, an answer that
+// is no list, no way to Azure, or the end of the session. Nobody was asked
+// anything by then. The reason stays, because the window goes by it.
+//
+// Whoever has to sign in hears just that, as with every other change: the
+// window goes by what that error is, and offers the sign-in.
+func TestWhatACallHearsThatHasWaitedForTheList(t *testing.T) {
+	const notSent = "Azure's list of your vaults did not come, so the change was not sent: "
+	const over = "you have signed in again or signed out since"
+	answers := func(status int, body string) func(*fixture) {
+		return func(f *fixture) {
+			f.lists(func(_ int, w http.ResponseWriter) {
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(body))
+			})
+		}
+	}
+	for what, tt := range map[string]struct {
+		azure  func(*fixture) // what is wrong with Azure, if anything
+		leave  func(*fixture) // what the user does while the calls wait, if anything
+		reason azure.Reason
+		says   string // how what the window's own list hears ends
+	}{
+		"Azure's no":             {answers(http.StatusForbidden, `{"error":{"code":"AuthorizationFailed","message":"no list for you"}}`), nil, azure.NotAllowed, "no list for you"},
+		"Azure is busy":          {answers(http.StatusTooManyRequests, `{"error":{"code":"RateLimiting","message":"later"}}`), nil, azure.Throttled, "later"},
+		"Azure is in trouble":    {answers(http.StatusServiceUnavailable, `{"error":{"code":"ServiceUnavailable","message":"not now"}}`), nil, azure.Other, "not now"},
+		"a list that is no list": {answers(http.StatusOK, `{"totalRecords":1,"data":{"a":1}}`), nil, azure.Other, "could not read the list of vaults: json: cannot unmarshal object into Go value of type []azure.Vault"},
+		"no way to Azure":        {func(f *fixture) { f.o.HTTP = egress.New(unplugged{f.azure}) }, nil, azure.Unreachable, "dial tcp: no route to host"},
+		"signed out":             {nil, func(f *fixture) { f.SignOut(t.Context()) }, azure.Other, over},
+		"the same tenant again":  {nil, func(f *fixture) { _, _ = f.SwitchTenant(t.Context(), string(home)) }, azure.Other, over},
+		"another tenant":         {nil, func(f *fixture) { _, _ = f.SwitchTenant(t.Context(), string(other)) }, azure.Other, over},
+		"signed in again":        {nil, func(f *fixture) { _, _ = f.SignIn(t.Context(), "") }, azure.Other, over},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := start(t, "")
+				f.azure.Delay = 200 * time.Millisecond
+				if tt.azure != nil {
+					tt.azure(f)
+				}
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				var list, change error
+				var calls sync.WaitGroup
+				calls.Go(func() { _, list = f.Vaults(t.Context()) })
+				synctest.Wait()
+				calls.Go(func() { _, change = f.DeleteSecret(t.Context(), "payments-prod", "api-key-00") })
+				time.Sleep(50 * time.Millisecond)
+				if tt.leave != nil {
+					tt.leave(f)
+				}
+				calls.Wait()
+				plain, sent := failure{}, failure{}
+				if !errors.As(list, &plain) || plain.Reason != tt.reason || !strings.HasSuffix(plain.Message, tt.says) || strings.Contains(plain.Message, "not sent") {
+					t.Errorf("the window's list: got %v", list)
+				}
+				if !errors.As(change, &sent) || sent.Reason != tt.reason || sent.Message != notSent+plain.Message {
+					t.Errorf("the change: got %v", change)
+				}
+				if len(f.questions) != 0 || len(f.changes()) != 0 {
+					t.Errorf("asked %+v and sent %q", f.questions, f.changes())
+				}
+			})
+		})
+	}
+
+	t.Run("who has to sign in", func(t *testing.T) {
+		f := signedIn(t)
+		f.login.needs[string(home)] = true
+		_, err := f.DeleteSecret(t.Context(), "payments-prod", "api-key-00")
+		if p := problem(t, err); p.Reason != azure.SignIn || p.SignIn == "" || p.Message != "Azure wants to check that it is still you" {
+			t.Errorf("got %+v", p)
+		}
+		if len(f.questions) != 0 || len(f.changes()) != 0 {
+			t.Errorf("asked %+v and sent %q", f.questions, f.changes())
+		}
+	})
 }
 
 // An answer that is not all of Azure's list of vaults is no list: Strongroom
