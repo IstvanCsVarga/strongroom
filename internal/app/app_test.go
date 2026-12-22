@@ -16,6 +16,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
@@ -1497,6 +1498,44 @@ func TestSettings(t *testing.T) {
 	f = start(t, `{"pins":["not a vault"]}`)
 	if err := f.SetPinned("not a vault", false); err != nil || len(f.Settings().Pins) != 0 {
 		t.Errorf("cannot unpin: %v, %v", err, f.Settings().Pins)
+	}
+}
+
+// The window can send megabytes where a word is wanted, and Azure, or something
+// in its place, can answer with as much. What Strongroom says of either goes to
+// the window and into the log, so it has an end.
+func TestWhatStrongroomSaysOfAnErrorHasAnEnd(t *testing.T) {
+	f := signedIn(t)
+	long := strings.Repeat("é", 1<<20)
+	second := func(_ any, err error) error { return err }
+	for what, err := range map[string]error{
+		"a theme":        f.SetTheme(long),
+		"a column":       f.SetColumns([]string{long}),
+		"a setting":      f.SetUpdates(long),
+		"a topic":        f.OpenAdvice(long),
+		"a subscription": f.SetFolded(long, true),
+		"a vault":        second(f.Versions(t.Context(), long, azure.Secret, "a")),
+		"a version":      second(f.Reveal(t.Context(), "payments-prod", "a", long)),
+		"an answer":      f.fail(nil, errors.New("Azure said: "+long)),
+	} {
+		if err == nil {
+			t.Errorf("%s of two megabytes was taken", what)
+			continue
+		}
+		said := err.Error()
+		if len(said) > mostSaid+len(leftOut) || !utf8.ValidString(said) {
+			t.Errorf("what is said of %s has %d bytes, want %d at most and whole characters", what, len(said), mostSaid+len(leftOut))
+		}
+		if len(said) > mostSaid && !strings.HasSuffix(said, leftOut) {
+			t.Errorf("what is said of %s does not say that it leaves something out: …%q", what, said[len(said)-60:])
+		}
+		if sent, _ := json.Marshal(err); len(sent) > 2*mostSaid {
+			t.Errorf("the window gets %d bytes for %s", len(sent), what)
+		}
+	}
+	// What is short stays as it is.
+	if err := f.SetTheme("purple"); err == nil || err.Error() != `there is no theme "purple"` {
+		t.Errorf("a short error was changed: %v", err)
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -287,6 +288,95 @@ func TestAListOfSecretsThatDoesNotEnd(t *testing.T) {
 	got, err := client.Secrets(ctx, "myvault")
 	if p := Explain(err); got != nil || p == nil || p.Reason != Other || p.Message != "the list of the secrets of myvault did not end, so nothing was changed" || pages != maxSecretPages {
 		t.Errorf("got %d secrets and %+v after %d pages", len(got), p, pages)
+	}
+}
+
+// The list of what is deleted in a vault has pages as well, and an end in the
+// same way: after more pages than any vault keeps deleted things for, it is
+// an error for whoever reads it, which says that the list did not end and, to
+// what is about to change something, that nothing was changed.
+func TestAListOfDeletedThingsThatDoesNotEnd(t *testing.T) {
+	for name, tt := range map[string]struct {
+		kind Kind
+		read func(context.Context) context.Context
+		says string
+	}{
+		"secrets, for the window":  {Secret, func(ctx context.Context) context.Context { return ctx }, "the list of the deleted secrets of myvault did not end"},
+		"secrets, for a change":    {Secret, ForChange, "the list of the deleted secrets of myvault did not end, so nothing was changed"},
+		"keys, for a change":       {Key, ForChange, "the list of the deleted keys of myvault did not end, so nothing was changed"},
+		"certificates, for a look": {Certificate, func(ctx context.Context) context.Context { return ctx }, "the list of the deleted certificates of myvault did not end"},
+	} {
+		az := fakeazure.New(vault("myvault"))
+		ctx, giveUp := context.WithCancel(t.Context())
+		pages, path := 0, "/deleted"+string(tt.kind)+"s"
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" || r.URL.Path != path {
+				return false
+			}
+			if pages++; pages > maxDeletedPages+10 {
+				giveUp() // or the test would not end either
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"value":[],"nextLink":"https://myvault.vault.azure.net` + path + `?api-version=7.5&$skiptoken=1"}`))
+			return true
+		}
+		client, _ := connect(az)
+		got, err := client.DeletedItems(tt.read(ctx), "myvault", tt.kind)
+		if p := Explain(err); got != nil || p == nil || p.Reason != Other || p.Message != tt.says || !Endless(err) || pages != maxDeletedPages {
+			t.Errorf("%s: got %d things and %+v after %d pages", name, len(got), p, pages)
+		}
+		giveUp()
+	}
+	// No other error is that of a list without an end.
+	if Endless(errLate) || Endless(nil) || Endless(context.Canceled) {
+		t.Error("another error passes for it")
+	}
+}
+
+// The end of those lists is for one that goes on and on. A list that has as
+// many pages as it may have, and says with the last one that none follows, is
+// read as a whole: the limit takes no page away from it.
+func TestAListThatEndsOnItsLastPageIsRead(t *testing.T) {
+	az := fakeazure.New(vault("myvault"))
+	vaults, secrets, deleted := 0, 0, 0
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Header.Get("Authorization") != "" && r.URL.Path == "/deletedsecrets":
+			more := `,"nextLink":"https://myvault.vault.azure.net/deletedsecrets?api-version=7.5&$skiptoken=1"`
+			if deleted++; deleted == maxDeletedPages {
+				more = ""
+			}
+			_, _ = w.Write([]byte(`{"value":[{"id":"https://myvault.vault.azure.net/secrets/d` + strconv.Itoa(deleted) + `","recoveryId":"https://myvault.vault.azure.net/deletedsecrets/d` + strconv.Itoa(deleted) + `"}]` + more + `}`))
+		case strings.Contains(r.URL.Path, "ResourceGraph"):
+			more := `,"$skipToken":"more"`
+			if vaults++; vaults == maxVaultPages {
+				more = ""
+			}
+			_, _ = w.Write([]byte(`{"totalRecords":1,"count":1,"data":[{"name":"vault` + strconv.Itoa(vaults) + `"}]` + more + `}`))
+		case r.Header.Get("Authorization") != "" && r.URL.Path == "/secrets":
+			more := `,"nextLink":"https://myvault.vault.azure.net/secrets?api-version=7.5&$skiptoken=1"`
+			if secrets++; secrets == maxSecretPages {
+				more = ""
+			}
+			_, _ = w.Write([]byte(`{"value":[{"id":"https://myvault.vault.azure.net/secrets/s` + strconv.Itoa(secrets) + `","attributes":{"enabled":true}}]` + more + `}`))
+		default:
+			return false
+		}
+		return true
+	}
+	client, _ := connect(az)
+	for what, ctx := range map[string]context.Context{"for the window": t.Context(), "for a change": ForChange(t.Context())} {
+		vaults = 0
+		if got, err := client.Vaults(ctx); err != nil || len(got) != maxVaultPages || vaults != maxVaultPages {
+			t.Errorf("%s: got %d vaults and %v after %d pages", what, len(got), err, vaults)
+		}
+	}
+	if got, err := client.Secrets(t.Context(), "myvault"); err != nil || len(got) != maxSecretPages || secrets != maxSecretPages {
+		t.Errorf("got %d secrets and %v after %d pages", len(got), err, secrets)
+	}
+	if got, err := client.DeletedItems(ForChange(t.Context()), "myvault", Secret); err != nil || len(got) != maxDeletedPages || deleted != maxDeletedPages {
+		t.Errorf("got %d deleted secrets and %v after %d pages", len(got), err, deleted)
 	}
 }
 
@@ -687,6 +777,57 @@ func TestOlder(t *testing.T) {
 	}
 	if r := az.Requests(); slices.ContainsFunc(r, func(r string) bool { return !strings.HasPrefix(r, "GET ") || !strings.HasSuffix(r, "/versions") }) {
 		t.Errorf("asked for %v", r)
+	}
+}
+
+// Nobody knows when a version without a date was made, so it can be the
+// newest one. If it belongs to a certificate, the secret is taken for a
+// certificate's, as before a deletion and a new version, and no older version
+// of it becomes the current one: neither at the look before the question nor
+// at the one after the yes.
+func TestNoOlderVersionBesideACertificatesVersionWithoutADate(t *testing.T) {
+	const one, two, three = "11111111111111111111111111111111", "22222222222222222222222222222222", "33333333333333333333333333333333"
+	dated := func(seconds int64) map[string]any {
+		return map[string]any{"enabled": true, "created": t0.Unix() + seconds, "updated": t0.Unix() + seconds}
+	}
+	for _, first := range []bool{true, false} { // whether Azure lists the one without a date first
+		v := vault("myvault")
+		v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: one, Value: "old", Created: t0, Updated: t0}, &fakeazure.Version{ID: two, Value: "new", Created: t0.Add(5 * time.Second), Updated: t0.Add(5 * time.Second)})}
+		az := fakeazure.New(v)
+		certificates := false // whether the version without a date says that it belongs to a certificate
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" || r.URL.Path != "/secrets/a/versions" {
+				return false
+			}
+			const at = "https://myvault.vault.azure.net/secrets/a/"
+			undated := map[string]any{"id": at + three}
+			if certificates {
+				undated["managed"] = true
+			}
+			versions := []any{map[string]any{"id": at + one, "attributes": dated(0)}, map[string]any{"id": at + two, "attributes": dated(5)}, undated}
+			if first {
+				slices.Reverse(versions)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"value": versions})
+			return true
+		}
+		client, _ := connect(az)
+		// As long as it is an ordinary one, the older version can become the current one.
+		seen, err := client.Older(t.Context(), "myvault", "a", one)
+		if err != nil || seen.Old.Version != one || seen.Current.Version != two {
+			t.Fatalf("the one without a date first %t: got %+v, %v", first, seen, err)
+		}
+		az.Change(func() { certificates = true })
+		_, look := client.Older(t.Context(), "myvault", "a", one)
+		_, save := client.MakeCurrent(t.Context(), "myvault", "a", seen)
+		for what, err := range map[string]error{"the look before the question": look, "the look after the yes": save} {
+			if err == nil || !strings.Contains(err.Error(), "belongs to a certificate") {
+				t.Errorf("the one without a date first %t, %s: got %v", first, what, err)
+			}
+		}
+		if c := changes(az); len(c) != 0 {
+			t.Errorf("the one without a date first %t: sent %v", first, c)
+		}
 	}
 }
 
@@ -1866,8 +2007,14 @@ func TestAChangeWhoseAnswerNeverEnds(t *testing.T) {
 		"CopySecret": {func(ctx context.Context, c *Client) error {
 			return item(c.CopySecret(ctx, "myvault", "a", "myvault", "b"))
 		}, 3},
-		"DeleteListed":      {func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", inList("a")) }, 1},
-		"Enable":            {func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", inList("a"), false) }, 2},
+		"DeleteListed": {func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", inList("a")) }, 1},
+		"DeleteSecret": {func(ctx context.Context, c *Client) error {
+			return c.DeleteSecret(ctx, "myvault", "a", Deletable{1, 90})
+		}, 1},
+		"Enable": {func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", inList("a"), false) }, 2},
+		"UpdateSecret": {func(ctx context.Context, c *Client) error {
+			return item(c.UpdateSecret(ctx, "myvault", "a", only, Properties{Enabled: true}, Properties{}))
+		}, 2},
 		"CreateKey":         {keyChanges["CreateKey"].do, 2},
 		"NewKeyVersion":     {keyChanges["NewKeyVersion"].do, 2},
 		"DeleteKey":         {keyChanges["DeleteKey"].do, 2},
@@ -1879,7 +2026,7 @@ func TestAChangeWhoseAnswerNeverEnds(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				v := stocked() // a certificate, which has a secret
-				v.Secrets = append(v.Secrets, secret("a"))
+				v.Secrets = append(v.Secrets, secret("a", &fakeazure.Version{ID: only, Value: "value of a"}))
 				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }, stalls: true}
 				client := New(&fakeCredential{}, egress.New(az))
 				ctx, giveUp := context.WithCancel(t.Context())
@@ -1961,7 +2108,10 @@ func TestASlowLookLeavesTheChangeItsTime(t *testing.T) {
 // its next secret. So each of these reads has the same end. Nothing was changed
 // when it comes, so nobody has to wonder what Azure has done: it did not
 // answer. The look at a key or a certificate after the user's yes is such a
-// read as well: whoever has said yes does not wait for good either.
+// read as well: whoever has said yes does not wait for good either. Nor does
+// whoever is about to be asked: what is read of a secret, a key or a
+// certificate before the question has the same end, and so has what is read
+// of a secret after the yes.
 func TestAReadForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 	item := func(_ Item, err error) error { return err }
 	copied := func(ctx context.Context, c *Client) error {
@@ -1996,11 +2146,48 @@ func TestAReadForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 		"ImportCertificate, the name": {keyChanges["ImportCertificate"].do, func(r *http.Request) bool {
 			return r.URL.Path == "/certificates/new/versions"
 		}, true},
+		"Deletable, the versions": {func(ctx context.Context, c *Client) error {
+			_, err := c.Deletable(ctx, "myvault", "a")
+			return err
+		}, looks, true},
+		"DeleteSecret, the versions": {func(ctx context.Context, c *Client) error {
+			return c.DeleteSecret(ctx, "myvault", "a", Deletable{1, 90})
+		}, looks, true},
+		"Changeable, the versions": {func(ctx context.Context, c *Client) error { return c.Changeable(ctx, "myvault", "a") }, looks, true},
+		"AddVersion, the versions": {func(ctx context.Context, c *Client) error {
+			return item(c.AddVersion(ctx, "myvault", "a", "hunter2", Properties{}, Properties{Enabled: true}))
+		}, looks, true},
+		"Older, the versions": {func(ctx context.Context, c *Client) error {
+			_, err := c.Older(ctx, "myvault", "a", only)
+			return err
+		}, looks, true},
+		"MakeCurrent, the versions": {func(ctx context.Context, c *Client) error {
+			return item(c.MakeCurrent(ctx, "myvault", "a", Restorable{Old: Item{Version: only}}))
+		}, looks, true},
+		"UpdateSecret, the tags": {func(ctx context.Context, c *Client) error {
+			return item(c.UpdateSecret(ctx, "myvault", "a", only, Properties{Enabled: true}, Properties{Enabled: true, Tags: map[string]string{"owner": "ada"}}))
+		}, looks, true},
+		"Renewable, the key": {func(ctx context.Context, c *Client) error {
+			_, err := c.Renewable(ctx, "myvault", "k")
+			return err
+		}, func(r *http.Request) bool { return r.URL.Path == "/keys/k/" }, true},
+		"DeletableKey, the versions": {func(ctx context.Context, c *Client) error {
+			_, err := c.DeletableKey(ctx, "myvault", "k")
+			return err
+		}, func(r *http.Request) bool { return r.URL.Path == "/keys/k/versions" }, true},
+		"DeletableCertificate, the versions": {func(ctx context.Context, c *Client) error {
+			_, err := c.DeletableCertificate(ctx, "myvault", "cert")
+			return err
+		}, func(r *http.Request) bool { return r.URL.Path == "/certificates/cert/versions" }, true},
+		"DeletableCertificate, the certificate": {func(ctx context.Context, c *Client) error {
+			_, err := c.DeletableCertificate(ctx, "myvault", "cert")
+			return err
+		}, func(r *http.Request) bool { return r.URL.Path == "/certificates/cert/" }, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				v := vault("myvault")
-				v.Secrets = []*fakeazure.Object{secret("a")}
+				v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: only, Value: "value of a"})}
 				before := len(stock(v).Secrets)
 				asked := 0
 				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}

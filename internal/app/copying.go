@@ -72,6 +72,11 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 	if err := s.may(azure.ForChange(ctx), c, from); err != nil {
 		return nil, err
 	}
+	// Whoever has stopped it meanwhile waits for no other list: a stop is
+	// looked at between two of them, here and in copies.
+	if c.ends(0, 0) {
+		return nil, nil
+	}
 	for _, name := range names {
 		if err := azure.CheckItem(name, ""); err != nil {
 			return nil, s.fail(c, err)
@@ -110,8 +115,14 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 	if at := named(from); at >= 0 {
 		from = vaults[at].Name
 	}
+	if c.ends(0, 0) {
+		return nil, nil
+	}
 
 	asked, vault, err := c.copies(ctx, from, names, to, as)
+	if errors.Is(err, errStopped) {
+		return nil, nil
+	}
 	if err != nil {
 		return &Copied{Vault: vault, Problem: s.explain(c, err, "")}, nil
 	}
@@ -159,6 +170,9 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 	// The yes was for these secrets. A dialog can stay open for long, so the
 	// vaults are looked at once more.
 	found, vault, err := c.copies(ctx, from, names, to, as)
+	if errors.Is(err, errStopped) { // as before the first secret: none was tried
+		return &Copied{Skipped: asked.there, Deleted: asked.kept, Left: asked.left, Missing: asked.missing, Rest: asked.fresh}, nil
+	}
 	if err != nil {
 		return &Copied{Vault: vault, Problem: s.explain(c, err, "")}, nil
 	}
@@ -274,10 +288,15 @@ func few(names []string) string {
 	return strings.Join(names, ", ")
 }
 
+// errStopped is the error of copies if the user has asked for an end between
+// two of its lists. Nobody gets to read it.
+var errStopped = errors.New("stopped")
+
 // copies reads the lists of both vaults, and no value. The names are as the
 // vault from spells them. Only those in there and kept are the ones that the
 // secrets would have in the vault to. With an error it tells which of the two
-// vaults has not answered.
+// vaults has not answered. Between two lists it looks whether the user has
+// asked for an end, and reads no other one then: its error is errStopped.
 func (c *connection) copies(ctx context.Context, from string, names []string, to, as string) (copies, string, error) {
 	var found copies
 	wanted := map[string]bool{}
@@ -287,6 +306,9 @@ func (c *connection) copies(ctx context.Context, from string, names []string, to
 	ours, err := c.azure.Secrets(ctx, from)
 	if err != nil {
 		return found, from, err
+	}
+	if c.ends(0, 0) {
+		return found, "", errStopped
 	}
 	var can []azure.Item
 	for _, i := range ours {
@@ -312,14 +334,18 @@ func (c *connection) copies(ctx context.Context, from string, names []string, to
 	if err != nil {
 		return found, to, err
 	}
+	if c.ends(0, 0) {
+		return found, "", errStopped
+	}
 	taken, deleted := map[string]bool{}, map[string]bool{}
 	for _, i := range theirs {
 		taken[strings.ToLower(i.Name)] = true
 	}
 	// Not every vault has these, and Azure would refuse the names anyway. A
-	// vault that does not answer is another matter.
+	// vault that does not answer is another matter, and so is a list that
+	// goes on and on.
 	gone, err := c.azure.DeletedItems(azure.ForChange(ctx), to, azure.Secret)
-	if azure.Late(err) {
+	if azure.Late(err) || azure.Endless(err) {
 		return found, to, err
 	}
 	for _, d := range gone {

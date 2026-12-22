@@ -136,6 +136,61 @@ func TestVaults(t *testing.T) {
 	}
 }
 
+// Azure's list of vaults is a list, an empty one for somebody who has none,
+// and a page that is cut short says how to read the rest. An answer without a
+// list does not tell which vaults there are, and neither does a part without
+// a way on: a vault that is missing from it may well be the user's. So each is
+// an error, and no short list.
+func TestAnAnswerThatIsNotAllOfTheListOfVaults(t *testing.T) {
+	const noList, noRest = "what came back for the list of your vaults is not a list as Azure sends it", "Azure sent only a part of the list of your vaults, and no way to read the rest"
+	for name, tt := range map[string]struct {
+		pages  []string
+		reason Reason
+		says   string // "" for a list that is read
+		vaults int
+	}{
+		"an empty object":            {[]string{`{}`}, Intercepted, noList, 0},
+		"numbers and no list":        {[]string{`{"totalRecords":250,"count":100}`}, Intercepted, noList, 0},
+		"nothing in place of a list": {[]string{`{"totalRecords":0,"count":0,"data":null}`}, Intercepted, noList, 0},
+		"a later page without a list": {[]string{
+			`{"totalRecords":2,"count":1,"data":[{"name":"myvault"}],"$skipToken":"more"}`, `{}`,
+		}, Intercepted, noList, 0},
+		"cut short, and no way on": {[]string{`{"totalRecords":250,"count":1,"resultTruncated":"true","data":[{"name":"myvault"}]}`}, Other, noRest, 0},
+		// What is fine as it is.
+		"an empty list": {[]string{`{"totalRecords":0,"count":0,"resultTruncated":"false","data":[]}`}, "", "", 0},
+		"cut short, with a way on": {[]string{
+			`{"totalRecords":2,"count":1,"resultTruncated":"true","data":[{"name":"myvault"}],"$skipToken":"more"}`,
+			`{"totalRecords":2,"count":1,"resultTruncated":"false","data":[{"name":"other-vault"}]}`,
+		}, "", "", 2},
+	} {
+		for who, tell := range map[string]struct {
+			read func(context.Context) context.Context
+			more string
+		}{"for the window": {func(ctx context.Context) context.Context { return ctx }, ""}, "for a change": {ForChange, ", so the change was not sent"}} {
+			az := fakeazure.New(vault("myvault"))
+			page := 0
+			az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if !strings.Contains(r.URL.Path, "ResourceGraph") {
+					return false
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tt.pages[min(page, len(tt.pages)-1)]))
+				page++
+				return true
+			}
+			client, _ := connect(az)
+			vaults, err := client.Vaults(tell.read(t.Context()))
+			p := Explain(err)
+			switch {
+			case tt.says == "" && (p != nil || vaults == nil || len(vaults) != tt.vaults):
+				t.Errorf("%s, %s: got %d vaults and %+v", name, who, len(vaults), p)
+			case tt.says != "" && (vaults != nil || p == nil || p.Reason != tt.reason || p.Message != tt.says+tell.more):
+				t.Errorf("%s, %s: got %d vaults and %+v", name, who, len(vaults), p)
+			}
+		}
+	}
+}
+
 // Azure says with each page of its list of vaults whether more follow. A list
 // that goes on and on would keep whoever reads it, and a change that waits for
 // it, for as long as pages come. So the list has an end: after more pages than

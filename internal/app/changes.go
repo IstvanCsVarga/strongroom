@@ -64,10 +64,10 @@ func (s *Service) openPath(title string, ext ...string) (path string, err error)
 }
 
 // confirmed asks the user. A yes only counts if the page still waits for it and
-// nobody has signed out meanwhile. A call that is over already asks nothing:
-// no yes to it would count.
+// nobody has signed out meanwhile. A call that is over already asks nothing,
+// and neither does one of a session that is over: no yes to it would count.
 func (s *Service) confirmed(ctx context.Context, c *connection, q Question) (yes bool, err error) {
-	if s.o.Confirm == nil || ctx.Err() != nil {
+	if now, _ := s.current(); s.o.Confirm == nil || ctx.Err() != nil || now != c {
 		return false, nil
 	}
 	err = s.alone(func() error { yes = s.o.Confirm(q); return nil })
@@ -85,7 +85,10 @@ func (s *Service) AllowVault(ctx context.Context, vault string) (bool, error) {
 	if err := azure.CheckVault(vault); err != nil {
 		return false, s.fail(c, err)
 	}
-	listed, err := s.allowed(ctx, c, vault)
+	// The window does not give up on this, and whoever reads Azure's list of
+	// vaults keeps every other call of the session from it. So each page of
+	// that list has two minutes here, as before a change.
+	listed, err := s.allowed(azure.ForChange(ctx), c, vault)
 	if listed {
 		return true, nil
 	}
@@ -560,9 +563,11 @@ func (s *Service) AllowAddress(ctx context.Context, vault string) (bool, error) 
 		return false, err
 	}
 	// The vault itself says which address it sees. The page could name any.
+	// The window does not give up on this, so that answer has two minutes, as
+	// everything has that is read before a change.
 	secrets, err := c.azure.List(v.Name, azure.Secret)
 	if err == nil {
-		_, err = secrets.Next(ctx)
+		_, err = secrets.Next(azure.ForChange(ctx))
 	}
 	p := azure.Explain(err)
 	if p == nil {

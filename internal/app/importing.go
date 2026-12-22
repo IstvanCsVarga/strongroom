@@ -81,10 +81,15 @@ func (s *Service) ImportSecrets(ctx context.Context, vault string) (*Imported, e
 	for _, i := range all {
 		taken[strings.ToLower(i.Name)] = true
 	}
+	// A stop is looked at between two lists, so that nobody waits for both.
+	if c.ends(0, 0) {
+		return nil, nil
+	}
 	// Not every vault has these, and Azure would refuse the names anyway. A
-	// vault that does not answer is another matter.
+	// vault that does not answer is another matter, and so is a list that
+	// goes on and on.
 	gone, err := c.azure.DeletedItems(azure.ForChange(ctx), vault, azure.Secret)
-	if azure.Late(err) {
+	if azure.Late(err) || azure.Endless(err) {
 		return nil, s.fail(c, err)
 	}
 	for _, d := range gone {

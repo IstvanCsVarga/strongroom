@@ -146,10 +146,14 @@ type Renewable struct {
 // So it has if a new version would not be like the current one. What
 // Strongroom makes is switched on and valid at once, and cannot be exported.
 // It names its operations, because nobody knows which ones Azure gives a key
-// that names none.
+// that names none. It is the look before the question about a new version,
+// which the window does not give up on, so it has two minutes, as the look
+// after the yes has.
 func (c *Client) Renewable(ctx context.Context, vault, name string) (Renewable, error) {
-	like, _, err := c.current(ctx, vault, name)
-	return like, err
+	looking, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	like, _, err := c.current(looking, vault, name)
+	return like, late(looking, err)
 }
 
 // current reads what a new version of a key takes over from the current one,
@@ -295,12 +299,14 @@ func (c *Client) DeletableKey(ctx context.Context, vault, name string) (Removabl
 // could not come back. The list of its versions says how many there are. In
 // Microsoft's example of that list no version says whether Azure would keep
 // it, as those of a secret and of a key do, so that is read of the certificate
-// itself.
+// itself. The two have two minutes together, as deletable has.
 func (c *Client) DeletableCertificate(ctx context.Context, vault, name string) (Removable, error) {
-	versions, err := c.allVersions(ctx, vault, Certificate, name)
+	looking, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	versions, err := c.allVersions(looking, vault, Certificate, name)
 	switch {
 	case err != nil:
-		return Removable{}, err
+		return Removable{}, late(looking, err)
 	case len(versions) == 0:
 		return Removable{}, gone(vault, name)
 	}
@@ -308,9 +314,9 @@ func (c *Client) DeletableCertificate(ctx context.Context, vault, name string) (
 	if err != nil {
 		return Removable{}, err
 	}
-	got, err := v.certificates.GetCertificate(ctx, name, "", nil)
+	got, err := v.certificates.GetCertificate(looking, name, "", nil)
 	if err != nil {
-		return Removable{}, err
+		return Removable{}, late(looking, err)
 	}
 	a := value(got.Attributes)
 	kept := recovery(a.RecoveryLevel, a.RecoverableDays)
@@ -343,10 +349,8 @@ func (c *Client) delete(ctx context.Context, vault string, kind Kind, name strin
 	if kind == Certificate {
 		look = c.DeletableCertificate
 	}
-	looking, end := context.WithTimeout(ctx, patience)
-	defer end()
-	if now, err := look(looking, vault, name); err != nil {
-		return late(looking, err)
+	if now, err := look(ctx, vault, name); err != nil {
+		return err
 	} else if now != seen {
 		return fmt.Errorf("%s has changed meanwhile, so it was not deleted. Look at it once more", name)
 	}

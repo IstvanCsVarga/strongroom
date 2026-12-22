@@ -57,10 +57,17 @@ func (c *Client) settings(ctx context.Context, v Vault) (is settings, err error)
 // by them: a role is only given where roles count, and a firewall goes back as
 // a whole with the rules that it had. Azure's answer names the vault, as its
 // yes to the change does. One that names another vault, or none, is not
-// Azure's or not about this vault, and nothing is sent after it.
+// Azure's or not about this vault, and nothing is sent after it. The window
+// does not give up on these changes, so the look has two minutes, as the one
+// before an access policy has: after them nothing is sent either.
 func (c *Client) settingsFor(ctx context.Context, v Vault) (settings, error) {
-	is, err := c.settings(ctx, v)
-	if err == nil && !answers(is.ID, v.Path()) {
+	looking, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	is, err := c.settings(looking, v)
+	if err != nil {
+		return is, late(looking, err)
+	}
+	if !answers(is.ID, v.Path()) {
 		err = fmt.Errorf("what came back for the settings of %s is not about that vault, so nothing was changed", v.Name)
 	}
 	return is, err
@@ -301,8 +308,12 @@ func (c *Client) armOptions() *arm.ClientOptions {
 }
 
 // change has Azure's management API change something, with a context from once
-// or watched. Its yes comes with what is there now, which is read into now.
+// or watched. Its yes comes with what is there now, which is read into now. It
+// has two minutes, as a secret that is saved has: its answer can begin and
+// never end, and then nobody knows whether Azure has made it.
 func (c *Client) change(ctx context.Context, method, path, version string, body, now any) error {
+	ctx, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
 	return unsure(ctx, c.manage(ctx, method, path, version, body, now))
 }
 

@@ -58,11 +58,12 @@ type List struct {
 func (l *List) More() bool { return l.more() }
 
 // Next gets the next page. An error ends the list: to try again, start over.
+// With a context from ForChange the page has two minutes.
 func (l *List) Next(ctx context.Context) ([]Item, error) { return l.next(ctx) }
 
 func list[P any](path string, pager *runtime.Pager[P], items func(P) []Item) *List {
 	return &List{more: pager.More, next: func(ctx context.Context) ([]Item, error) {
-		page, err := pager.NextPage(context.WithValue(ctx, pathKey{}, path))
+		page, err := inTime(context.WithValue(ctx, pathKey{}, path), pager.NextPage)
 		if err != nil {
 			return nil, err
 		}
