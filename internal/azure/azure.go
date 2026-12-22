@@ -137,6 +137,15 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 	return vaults, nil
 }
 
+// Wait is for a call that needs a list while another call reads it, and waits
+// for that one first. With a context from ForChange the wait has two minutes,
+// as a page of the list has, and its error says so if they are over: the list
+// has not come in time then either.
+func Wait(ctx context.Context, wait func(context.Context) error) error {
+	_, err := inTime(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, wait(ctx) })
+	return err
+}
+
 var (
 	vaultName = regexp.MustCompile(`^[A-Za-z](-?[A-Za-z0-9])+$`)
 	itemName  = regexp.MustCompile(`^[0-9A-Za-z-]{1,127}$`)

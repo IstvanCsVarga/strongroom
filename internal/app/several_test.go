@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1059,6 +1060,159 @@ func TestAListForAChangeThatNeverEnds(t *testing.T) {
 					t.Errorf("asked %+v and sent %q", f.questions, f.changes())
 				}
 				// The next one can begin, and the list is read as ever.
+				if got, err := f.EnableSecrets(t.Context(), "payments-prod", names, false); err != nil || !reflect.DeepEqual(got, &Changed{Done: names}) {
+					t.Errorf("the next one: got %+v, %v", got, err)
+				}
+			})
+		})
+	}
+}
+
+// Azure is asked for its list of vaults by one call at a time, and a call
+// that needs the list meanwhile waits for that one. A call that the window
+// gives up on while it waits ends then, and not when Azure answers the other
+// one. The other one goes on reading, and whoever comes after it finds what it
+// has read.
+func TestACallThatIsGivenUpWaitsForNoOtherCallsVaults(t *testing.T) {
+	f := start(t, "")
+	asked, let := make(chan struct{}), make(chan struct{})
+	f.o.HTTP = egress.New(slow{f.azure, "ResourceGraph", sync.OnceFunc(func() { close(asked) }), let})
+	if s := f.Start(t.Context()); !s.SignedIn {
+		t.Fatalf("not signed in: %+v", s)
+	}
+	type list struct {
+		vaults []azure.Vault
+		err    error
+	}
+	first := make(chan list, 1)
+	go func() {
+		vaults, err := f.Vaults(t.Context())
+		first <- list{vaults, err}
+	}()
+	<-asked
+
+	ctx, giveUp := context.WithCancel(t.Context())
+	second := make(chan error, 1)
+	go func() {
+		_, err := f.Items(ctx, "payments-prod", azure.Secret, "")
+		second <- err
+	}()
+	giveUp()
+	select {
+	case err := <-second:
+		if err == nil {
+			t.Error("a call that was given up has read a vault")
+		}
+		second = nil
+	case <-time.After(5 * time.Second):
+		t.Error("a call that was given up still waits for the list of vaults that another call reads")
+	}
+
+	close(let)
+	if second != nil {
+		<-second
+	}
+	if got := <-first; got.err != nil || len(got.vaults) != 2 {
+		t.Errorf("the call that read the list: got %v, %v", got.vaults, got.err)
+	}
+	if page, err := f.Items(t.Context(), "payments-prod", azure.Secret, ""); err != nil || len(page.Items) == 0 {
+		t.Errorf("the next call: got %+v, %v", page, err)
+	}
+	// Only the first call has asked Azure for the list.
+	if asked := slices.DeleteFunc(f.azure.Requests(), func(r string) bool { return !strings.Contains(r, "ResourceGraph") }); len(asked) != 1 {
+		t.Errorf("Azure was asked for its list of vaults %d times: %v", len(asked), asked)
+	}
+}
+
+// A copy, an import and a change of several secrets can wait for another
+// call's list of vaults as well. Nobody can give up on them, and the other
+// call's answer can stall for as long as the window waits for it. So that wait
+// has two minutes, as the list itself has. Then the window hears that Azure
+// did not answer and that nothing was sent, and the session is free for the
+// next one. The other call goes on reading.
+func TestAChangeWaitsTwoMinutesForAnotherCallsVaults(t *testing.T) {
+	names := []string{"api-key-00", "api-key-01"}
+	// nothing is the error of a call that has nothing else to tell.
+	nothing := func(got any, err error) error {
+		if !reflect.ValueOf(got).IsNil() {
+			return fmt.Errorf("got %+v, %v", got, err)
+		}
+		return err
+	}
+	// Whoever has opened a vault before needs no list to reach it.
+	const opened = `{"signIn":"cli","opened":["payments-prod"]}`
+	for what, tt := range map[string]struct {
+		saved string
+		run   func(*fixture, context.Context) error
+	}{
+		"a deletion": {"", func(f *fixture, ctx context.Context) error {
+			return nothing(f.DeleteSecrets(ctx, "payments-prod", names))
+		}},
+		"switching off": {"", func(f *fixture, ctx context.Context) error {
+			return nothing(f.EnableSecrets(ctx, "payments-prod", names, false))
+		}},
+		"an import": {"", func(f *fixture, ctx context.Context) error {
+			return nothing(f.ImportSecrets(ctx, "payments-prod"))
+		}},
+		"a copy, whether the window may reach the vault": {"", func(f *fixture, ctx context.Context) error {
+			return nothing(f.CopySecrets(ctx, "payments-prod", names, "payments-dev", ""))
+		}},
+		"a copy, the vaults that Azure lists": {opened, func(f *fixture, ctx context.Context) error {
+			return nothing(f.CopySecrets(ctx, "payments-prod", names, "payments-dev", ""))
+		}},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := start(t, tt.saved)
+				asked, let := make(chan struct{}), make(chan struct{})
+				answer := sync.OnceFunc(func() { close(let) })
+				f.o.HTTP = egress.New(slow{f.azure, "ResourceGraph", sync.OnceFunc(func() { close(asked) }), let})
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				var vaults []azure.Vault
+				var other error
+				first := make(chan struct{})
+				go func() {
+					vaults, other = f.Vaults(t.Context())
+					close(first)
+				}()
+				<-asked
+
+				from, ended := time.Now(), make(chan struct{})
+				var err error
+				go func() {
+					err = tt.run(f, t.Context())
+					close(ended)
+				}()
+				select {
+				case <-ended:
+					if told := (failure{}); !errors.As(err, &told) || told.Reason != azure.Unreachable || !strings.Contains(told.Message, "did not answer in time") {
+						t.Errorf("got %v, want that Azure did not answer", err)
+					}
+					if took := time.Since(from).Truncate(time.Second); took != 2*time.Minute {
+						t.Errorf("it ended after %v, want 2 minutes", took)
+					}
+				case <-time.After(24 * time.Hour):
+					t.Error("it has not ended after a day")
+					answer()
+					<-ended
+					<-first
+					return
+				}
+				if len(f.questions) != 0 || len(f.changes()) != 0 {
+					t.Errorf("asked %+v and sent %q", f.questions, f.changes())
+				}
+				select {
+				case <-first:
+					t.Errorf("the other call has ended with %v, %v before Azure has answered it", vaults, other)
+				default:
+				}
+				answer()
+				if <-first; other != nil || len(vaults) != 2 {
+					t.Errorf("the other call: got %v, %v", vaults, other)
+				}
+				// The next one can begin, and finds the list.
 				if got, err := f.EnableSecrets(t.Context(), "payments-prod", names, false); err != nil || !reflect.DeepEqual(got, &Changed{Done: names}) {
 					t.Errorf("the next one: got %+v, %v", got, err)
 				}
