@@ -60,8 +60,8 @@ type Azure struct {
 	Delay time.Duration
 	// Propagation is how long a change of who can use a vault takes to work.
 	Propagation time.Duration
-	// Settling is how long a vault takes to finish deleting a secret, and to
-	// bring one back, after it has said yes.
+	// Settling is how long a vault takes to finish deleting a secret, a key or
+	// a certificate, and to bring one back, after it has said yes.
 	Settling time.Duration
 	// KeepDates leaves dates alone that a request wants to remove. Microsoft
 	// does not say which way the real one does it.
@@ -392,6 +392,9 @@ func (a *Azure) list(kind string) http.HandlerFunc {
 			}
 			items = append(items, listed(v, kind, o, o.Versions[len(o.Versions)-1], false))
 		}
+		// What is being deleted is still in the list for a moment. Microsoft
+		// says that a deletion takes a while, and not what a list has meanwhile:
+		// that is a guess, for keys and certificates as for secrets.
 		for _, d := range *v.gone(kind) {
 			if time.Since(d.At) < a.Settling {
 				items = append(items, listed(v, kind, d.Object, d.Versions[len(d.Versions)-1], false))

@@ -280,7 +280,9 @@ func (a *Azure) deleteSecret(w http.ResponseWriter, r *http.Request) {
 // remove deletes a key with all its versions, as deleteSecret deletes a secret,
 // or a certificate, whose key and whose secret go with it. Microsoft says what
 // the yes to that holds. It does not say in which words the real one refuses to
-// delete the key of a certificate alone.
+// delete the key of a certificate alone, nor one that the vault does not have,
+// so both are guesses. So is what a vault that keeps nothing leaves out of its
+// yes, which is what deleteSecret leaves out.
 func (a *Azure) remove(kind string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		v, o := a.find(r, kind)
