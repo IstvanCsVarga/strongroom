@@ -1932,6 +1932,29 @@ test("the keyboard goes there as well when the role was offered where the bar sa
   expect(go.Reveal).not.toHaveBeenCalled();
 });
 
+// A new sign-in draws the value anew. Its refusal goes, and with it the button that the keyboard would come back
+// to. The first button of the details is the nearest one that is left, and it opens the browser.
+test("a key that is still down after a sign-in from the dialog for the values does not open the portal", async () => {
+  handsBack();
+  const user = await closed([narrow]);
+  const offered = await offer();
+  act(() => offered.focus());
+  key(false);
+  go.ActivateRole.mockRejectedValueOnce(trouble(Reason.SignIn, { message: "Azure asks for more proof that it is you", signIn: "what-go-made-up" }));
+  await user.click(send());
+  await user.click(await box().findByRole("button", { name: "Sign in" }));
+  await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(1));
+  await later(100);
+  const portal = details().getByRole("button", { name: "Open in the Azure portal" });
+  expect(document.activeElement).toBe(portal);
+  key(true);
+  key(true);
+  expect(go.OpenPortal).not.toHaveBeenCalled();
+  // Once the key has come up, it is a new press.
+  key(false);
+  expect(go.OpenPortal).toHaveBeenCalledExactlyOnceWith("payments-prod", Kind.Secret, "db-password");
+});
+
 // The vault says its own words while it waits for such a role. Once its list is open, a value is another matter.
 test("a role that reads values and was activated for the vault is on its way for the values as well", async () => {
   const user = await asked([names, narrow]);

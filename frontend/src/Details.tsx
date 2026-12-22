@@ -123,7 +123,8 @@ export function Details({ vault, item, version: wanted = "", turned, again, look
       <header>
         <Icon.KindIcon kind={item.kind} />
         <h2>{item.name}</h2>
-        <button className="quiet" aria-label="Open in the Azure portal" title="Open in the Azure portal" onClick={openPortal}>
+        {/* The first button of the details, so the keyboard comes here when what had it in them goes away. A key that is still down then is not for the browser. */}
+        <button className="quiet" aria-label="Open in the Azure portal" title="Open in the Azure portal" onKeyDown={unheld} onClick={openPortal}>
           <Icon.Outside />
         </button>
         <button className="quiet" aria-label="Close details" title="Close (Esc)" onClick={close}>
