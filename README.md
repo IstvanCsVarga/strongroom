@@ -12,6 +12,7 @@
 </picture>
 
 - **Find a vault by typing a part of its name.** All vaults that Azure shows you are listed at once, across subscriptions. Paste the address of a secret, and you are there.
+- **Filter the vaults by subscription, resource group and region.** The list then shows those that fit, also among the pinned ones, and together with what you type.
 - **Find a secret without knowing its vault.** When you ask for it, Strongroom reads the lists of all your vaults, which have names, dates and tags, and keeps the names to search in, with when each thing expires and whether it is enabled. It reads no value for that, and tells you which vaults did not let it look.
 - **See what expires, in all vaults at once.** The same look lists what has expired and what expires in the next 30 days, each with the nearest to today first, and what has no expiry date at all. What is disabled says so.
 - **Copy a secret without showing it.** The clipboard is cleared after 30 seconds, or after a time that you choose.
