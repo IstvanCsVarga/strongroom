@@ -503,12 +503,18 @@ button.quiet:hover {
   flex: none; /* the number of vaults is never cut */
   margin-left: auto;
 }
-/* What the filter is set to. A long name is cut inside its label, and a label goes to the next line as a whole. */
+/* What the filter is set to. A long name is cut inside its label, and a label goes to the next line as a whole.
+   Many of them would leave no room for the list of vaults, and push what is below it out of the window. So they
+   scroll: three rows show and half of the next, so that it is seen to go on. The space around them is for the
+   ring of the button that the keyboard is on, which would be cut at the edge. */
 .chosen {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  margin-top: 8px;
+  max-height: 85px;
+  overflow: auto;
+  margin: 5px -3px -3px;
+  padding: 3px;
 }
 .chosen > span {
   display: flex;
