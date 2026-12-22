@@ -159,9 +159,9 @@ func TestEligibleForARoleThatIsOn(t *testing.T) {
 }
 
 // Azure can give a role with a condition, which holds the role to a part of
-// what it names. The question could not say what such a role opens, and an
-// activation without the condition would ask for more than the user may have.
-// So Strongroom leaves the role out, and says that there is one.
+// what it names. The question could not say what such a role opens, and the
+// request would name no condition. So Strongroom leaves the role out, and
+// says that there is one.
 func TestEligibleWithACondition(t *testing.T) {
 	const condition = "@Resource[Microsoft.Storage/storageAccounts/blobServices/containers:ContainerName] StringEqualsIgnoreCase 'foo_storage_container'"
 	told := &Problem{Reason: Other, Message: "Strongroom leaves out a role that Azure gives you with a condition. The Azure portal can activate it"}

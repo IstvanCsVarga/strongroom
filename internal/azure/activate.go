@@ -355,8 +355,8 @@ func (c *Client) eligible(ctx context.Context, v Vault) (roles []Eligible, why, 
 			continue
 		}
 		// The role would open the vault. With a condition it is for a part of what
-		// it names only: the question could not say which part, and a request
-		// without the condition would ask for more than the user may have.
+		// it names only: the question could not say which part, and the request
+		// would name no condition.
 		if p.Condition != "" {
 			why = cmp.Or[error](why, &finding{Other, "Strongroom leaves out a role that Azure gives you with a condition. The Azure portal can activate it"})
 			continue
