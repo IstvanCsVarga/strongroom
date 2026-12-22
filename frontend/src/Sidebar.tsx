@@ -2,7 +2,7 @@ import { useContext, useEffect, useId, useRef, useState, type KeyboardEvent, typ
 import { address, possible, type Target } from "./address";
 import { Kind, service, type Vault } from "./api";
 import { AppContext, type App } from "./context";
-import { Filter, fits, key, offer } from "./Filter";
+import { Chosen, Filter, fits, key, offer } from "./Filter";
 import { tenantName } from "./format";
 import { mac, shortcut, useSearch, useWhen, type Loaded } from "./hooks";
 import * as Icon from "./icons";
@@ -117,6 +117,7 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare
           </label>
           {all.length > 0 && <Filter {...filter} choose={choose} />}
         </div>
+        {filter.on.length > 0 && <Chosen on={filter.on} choose={choose} />}
       </header>
       <div className="vaults">
         {groups.map(({ id, name: group, vaults }, i) => {

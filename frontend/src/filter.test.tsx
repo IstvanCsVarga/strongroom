@@ -299,3 +299,60 @@ test("the filter closes when the keyboard goes elsewhere, and leaves it there", 
   expect(document.activeElement).toBe(search());
   await waitFor(() => expect(listed()).toEqual([["Development", ["sandbox"]]]));
 });
+
+const chosen = () => nav().queryByRole("group", { name: "Filter" });
+/** labels are the buttons under the field, as a screen reader says them. */
+const labels = () => within(chosen()!).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent);
+
+test("what the filter is set to shows under the field, and each can be taken off there", async () => {
+  const user = await begin();
+  expect(chosen()).toBeNull();
+  await choose(user, "Production", "rg-web", "westeurope");
+  expect(within(chosen()!).getAllByText(/./).map((e) => e.textContent)).toEqual(["Production", "rg-web", "westeurope", "Clear"]);
+  expect(labels()).toEqual(["Remove the filter Production", "Remove the filter rg-web", "Remove the filter westeurope", "Clear"]);
+  expect(listed()).toEqual([["Production", ["web-prod"]]]);
+  await user.click(within(chosen()!).getByRole("button", { name: "Remove the filter rg-web" }));
+  expect(listed()).toEqual([["Production", ["payments-prod", "web-prod"]]]);
+  // One alone needs no other button to take it off.
+  await user.click(within(chosen()!).getByRole("button", { name: "Remove the filter westeurope" }));
+  expect(labels()).toEqual(["Remove the filter Production"]);
+  await user.click(within(chosen()!).getByRole("button", { name: "Remove the filter Production" }));
+  expect(chosen()).toBeNull();
+  expect(listed()).toEqual(everything);
+  // The panel has it the same way.
+  await user.click(button());
+  expect(within(panel()!).queryAllByRole("checkbox", { checked: true })).toEqual([]);
+});
+
+test("Clear takes off all that the filter is set to", async () => {
+  const user = await begin();
+  await choose(user, "Development", "eastus");
+  expect(listed()).toEqual([]);
+  await user.click(within(chosen()!).getByRole("button", { name: "Clear" }));
+  expect(chosen()).toBeNull();
+  expect(listed()).toEqual(everything);
+});
+
+// All resource groups are on offer again then, and this one would still be chosen.
+test("a subscription that is taken off under the field takes its resource groups along", async () => {
+  const user = await begin();
+  await choose(user, "Development", "rg-sandbox");
+  expect(listed()).toEqual([["Development", ["sandbox"]]]);
+  await user.click(within(chosen()!).getByRole("button", { name: "Remove the filter Development" }));
+  expect(chosen()).toBeNull();
+  expect(listed()).toEqual(everything);
+});
+
+// The two would read the same there.
+test("a resource group whose name two subscriptions have says under the field which one it is in", async () => {
+  const user = await begin();
+  await user.click(button());
+  await user.click(line("rg-people Development"));
+  expect(chosen()!.textContent).toBe("rg-people Development");
+  expect(labels()).toEqual(["Remove the filter rg-people in Development"]);
+  await user.click(line("rg-people Production"));
+  expect(labels()).toEqual(["Remove the filter rg-people in Development", "Remove the filter rg-people in Production", "Clear"]);
+  // With one of the subscriptions chosen there is one such group, and nothing to tell apart.
+  await user.click(line("Production"));
+  expect(labels()).toEqual(["Remove the filter Production", "Remove the filter rg-people", "Clear"]);
+});

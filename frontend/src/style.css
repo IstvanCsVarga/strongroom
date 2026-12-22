@@ -491,7 +491,9 @@ button.quiet:hover {
   margin: 0;
 }
 .filters bdi,
-.filters label small {
+.filters label small,
+.chosen bdi,
+.chosen small {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -500,6 +502,51 @@ button.quiet:hover {
 .filters label small:last-child {
   flex: none; /* the number of vaults is never cut */
   margin-left: auto;
+}
+/* What the filter is set to. A long name is cut inside its label, and a label goes to the next line as a whole. */
+.chosen {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 8px;
+}
+.chosen > span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  height: 20px;
+  padding-left: 8px;
+  border-radius: 4px;
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: 12px;
+  --wails-draggable: no-drag;
+}
+.chosen .quiet {
+  width: 20px;
+  height: 20px;
+}
+.chosen .quiet:hover {
+  background: none; /* it would cover the line around the label */
+}
+.chosen .quiet .icon {
+  width: 12px;
+  height: 12px;
+  stroke-width: 1.7;
+}
+.chosen > button {
+  height: 20px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  font-size: 12px;
+  color: var(--muted);
+}
+.chosen > button:hover {
+  background: var(--hover);
+  color: var(--text);
 }
 .vaults {
   flex: 1;

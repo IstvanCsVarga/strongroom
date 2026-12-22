@@ -167,3 +167,28 @@ function Panel({ all, on, choose, button, close }: Props & { button: RefObject<H
     </div>
   );
 }
+
+/** Chosen are the labels under the field for what the filter is set to. Each has a button that takes it off. */
+export function Chosen({ on, choose }: Pick<Props, "on" | "choose">) {
+  return (
+    <div className="chosen" role="group" aria-label="Filter">
+      {on.map((c) => (
+        <span key={key(c)} title={called(c)}>
+          <bdi>{c.name}</bdi>
+          {c.twin && (
+            <>
+              {" "}
+              <small>
+                <bdi>{c.of.subscription}</bdi>
+              </small>
+            </>
+          )}
+          <button className="quiet" aria-label={`Remove the filter ${called(c)}`} title={`Remove the filter ${called(c)}`} onClick={() => choose(without(on, c))}>
+            <Icon.Close />
+          </button>
+        </span>
+      ))}
+      {on.length > 1 && <button onClick={() => choose([])}>Clear</button>}
+    </div>
+  );
+}
