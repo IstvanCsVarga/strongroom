@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { Kind, Outcome, Place, Reason, Refusal, type Activation, type Eligibility, type EligibleRole, type Problem } from "./api";
 import { date } from "./format";
 import { ada, cancelled, contents, days, go, next, role, trouble } from "./test/go";
@@ -1025,6 +1025,40 @@ test("if Go cannot look for the roles then, the dialog says why and tries again"
   expect(box().queryByRole("alert")).toBeNull();
   expect([chosen(), time().value, reason().value]).toEqual([["Key Vault Administrator"], "120", "on call"]);
   expect(send().getAttribute("aria-disabled")).toBe("false");
+});
+
+// The dialog can be longer than the window, and its buttons stay over what is below the fields.
+test("what comes of a request is brought into view, and so is what went wrong", async () => {
+  const seen: Element[] = [];
+  const scroll = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
+    seen.push(this);
+  });
+  const shown = () => seen.splice(0).map((e) => e.textContent);
+  const user = await asked();
+  shown(); // the vault's tab and what else came into view until here
+  go.ActivateRole.mockRejectedValueOnce(trouble(Reason.NotAllowed));
+  await user.click(send());
+  expect(shown()).toEqual([(await box().findByRole("alert")).textContent]);
+  expect(scroll).toHaveBeenLastCalledWith({ block: "nearest" });
+  const denied = "Azure says that the request was denied. Ask whoever approves this role.";
+  go.ActivateRole.mockResolvedValueOnce(became(Outcome.Refused, denied, Refusal.Denied));
+  await user.click(send());
+  await waitFor(() => expect(said()).toBe(denied));
+  expect(shown()).toEqual([denied]);
+  go.ActivateRole.mockResolvedValueOnce(became(Outcome.Waiting, waits));
+  await user.click(send());
+  await waitFor(() => expect(said()).toBe(waits));
+  expect(shown()).toEqual([waits]);
+  // Go does not know the role any more, and cannot look for the roles.
+  await user.type(reason(), "x");
+  go.ActivateRole.mockRejectedValueOnce(trouble(Reason.UnknownRole));
+  go.EligibleRoles.mockRejectedValueOnce(trouble(Reason.Unreachable));
+  await user.click(send());
+  const alert = await box().findByRole("alert");
+  expect(shown().slice(-2)).toEqual(["Looking for the roles again…", alert.textContent]);
+  await user.click(within(alert).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(said()).toBe(lookedAgain));
+  expect(shown().slice(-2)).toEqual(["Looking for the roles again…", lookedAgain]);
 });
 
 test("where Azure wants a new sign-in for the request, the dialog offers it, and nothing is sent by itself afterwards", async () => {

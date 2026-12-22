@@ -6,7 +6,7 @@ import { date } from "./format";
 import type { Loaded } from "./hooks";
 import * as Icon from "./icons";
 import { kinds, named } from "./items";
-import { Field } from "./SecretDialog";
+import { Field, reveal } from "./SecretDialog";
 import { typed } from "./Sidebar";
 import { capital, Trouble } from "./Trouble";
 
@@ -195,22 +195,33 @@ export function ActivateDialog({ vault, found, hold, active, close }: Props) {
           </Field>
         </fieldset>
         {found.value?.problem && <p className="hint">{capital(found.value.problem.message)}</p>}
-        {trouble && <Trouble problem={trouble} says={says(trouble)} />}
-        {found.problem && <Trouble problem={found.problem} retry={found.reload} />}
+        {/* The dialog can be longer than the window, and its buttons stay in view over what comes here. */}
+        {trouble && (
+          <div ref={reveal}>
+            <Trouble problem={trouble} says={says(trouble)} />
+          </div>
+        )}
+        {found.problem && (
+          <div ref={reveal}>
+            <Trouble problem={found.problem} retry={found.reload} />
+          </div>
+        )}
         <div role="status" className="outcome">
           {again &&
             (found.busy ? (
-              <p>Looking for the roles again…</p>
+              <p key="looking" ref={reveal}>
+                Looking for the roles again…
+              </p>
             ) : (
               found.value && (
-                <p>
+                <p key="looked" ref={reveal}>
                   {role
                     ? "Strongroom has looked for the roles again, because it did not know this one any more. Check which one is chosen, then activate it."
                     : `Strongroom has looked for the roles again, and there is none left that you can activate for ${vault}.`}
                 </p>
               )
             ))}
-          {said && !tooLong && !noReason && <p>{said.message}</p>}
+          {said && !tooLong && !noReason && <p ref={reveal}>{said.message}</p>}
         </div>
         <div className="buttons">
           {!sent && (
