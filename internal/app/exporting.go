@@ -27,6 +27,9 @@ type Saved struct {
 // there is none. Only one that belongs to a certificate by the time it is read
 // is left out then.
 func (s *Service) ExportSecrets(ctx context.Context, vault string, names []string) (*Saved, error) {
+	if err := s.secretFile(); err != nil {
+		return nil, err
+	}
 	c, err := s.with(ctx, vault)
 	if err != nil {
 		return nil, err

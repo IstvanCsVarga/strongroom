@@ -68,9 +68,10 @@ func (s *Service) LookForUpdate(ctx context.Context) Update {
 	return s.look(ctx)
 }
 
-// look needs s.looking.
+// look needs s.looking. Where the organization's rules switch updates off,
+// nothing asks GitHub, also not a user who wants to know.
 func (s *Service) look(ctx context.Context) Update {
-	if s.o.Updates == nil || s.o.FromStore {
+	if s.o.Updates == nil || s.o.FromStore || !s.o.Store.Allows(store.TellUpdates) {
 		return Update{}
 	}
 	ctx, done := s.untilNotWanted(ctx)
@@ -129,8 +130,10 @@ func (s *Service) explainUpdate(err error) *Problem {
 	return s.explain(nil, err, "")
 }
 
+// canInstall tells whether this copy can replace itself, and may. Where an
+// organization has a rule about newer versions, it brings them itself.
 func (s *Service) canInstall() bool {
-	return s.o.Updates != nil && !s.o.FromStore && s.o.Updates.CanInstall()
+	return s.o.Updates != nil && !s.o.FromStore && s.o.Updates.CanInstall() && s.o.Store.Allows(store.InstallUpdates)
 }
 
 // InstallUpdate gets the newest version ready. It takes the place of this one
@@ -179,6 +182,9 @@ func (s *Service) ShowUpdate() error {
 func (s *Service) SetUpdates(what string) error {
 	if !slices.Contains(store.Updates, what) {
 		return s.fail(nil, fmt.Errorf("there is no setting %q for newer versions", what))
+	}
+	if !s.o.Store.Allows(what) {
+		return s.fail(nil, errors.New("your organization does not allow that setting for newer versions"))
 	}
 	if err := s.o.Store.Update(func(v *store.Settings) { v.Updates = what }); err != nil {
 		return s.fail(nil, err)

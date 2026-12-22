@@ -1,7 +1,7 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { CancellablePromise } from "@wailsio/runtime";
 import { Kind, problem, service, until, type Exported, type Item, type Problem } from "./api";
-import { AppContext } from "./context";
+import { AppContext, noFiles } from "./context";
 import { away, ends, moment, validity } from "./format";
 import { shortcut, useKeys, useLoad, visible } from "./hooks";
 import * as Icon from "./icons";
@@ -461,11 +461,13 @@ function Files({ vault, files }: { vault: string; files: { label: string; save: 
       },
     );
   };
+  // A private key is a secret, so its file is one with a secret.
+  const why = (f: (typeof files)[number]) => (f.password ? noFiles(app) : "");
   return (
     <>
       <div className="buttons">
         {files.map((f) => (
-          <button key={f.label} aria-disabled={busy} onClick={() => start(f)}>
+          <button key={f.label} aria-disabled={busy || !!why(f)} title={why(f) || undefined} onClick={() => why(f) || start(f)}>
             {f.label}
           </button>
         ))}

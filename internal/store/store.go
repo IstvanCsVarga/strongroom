@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/IstvanCsVarga/strongroom/internal/policy"
 )
 
 type Settings struct {
@@ -67,16 +69,22 @@ const (
 var Updates = []string{InstallUpdates, TellUpdates, NoUpdates}
 
 type Store struct {
-	path string
-	mu   sync.Mutex
-	s    Settings
+	path  string
+	rules policy.Rules // of the organization
+	mu    sync.Mutex
+	s     Settings // as the user has chosen them
 }
 
 // Open reads settings from path, or starts from defaults if there are none. An
 // unreadable file is moved aside rather than overwritten. The store can be used
 // even if there is an error.
-func Open(path string) (*Store, error) {
-	st := &Store{path: path, s: defaults()}
+func Open(path string) (*Store, error) { return OpenUnder(path, policy.Rules{}) }
+
+// OpenUnder does that on a computer whose organization has set rules. Get
+// keeps to them, whatever the file says, so that nothing which asks for the
+// settings can forget a rule.
+func OpenUnder(path string, rules policy.Rules) (*Store, error) {
+	st := &Store{path: path, rules: rules, s: defaults()}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return st, nil
@@ -138,13 +146,48 @@ func defaults() Settings {
 	return Settings{Theme: "system", ClipboardSeconds: 30, Updates: TellUpdates, Pins: []string{}, Columns: []string{"expires", "updated"}, Opened: []string{}}
 }
 
+// Get returns the settings that count: what the user has chosen, as far as
+// the organization's rules allow it.
 func (st *Store) Get() Settings {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	return clone(st.s)
+	return within(st.rules, clone(st.s))
 }
 
-// Update applies change and writes the result to disk.
+// Rules are what the organization has set on this computer. They are read at
+// the start, and never change.
+func (st *Store) Rules() policy.Rules { return st.rules }
+
+// Allows tells whether the rules leave a choice about newer versions as it is.
+func (st *Store) Allows(updates string) bool {
+	return within(st.rules, Settings{Updates: updates}).Updates == updates
+}
+
+// within returns what is left of the user's settings under rules. A rule only
+// takes away: it never switches on what the user has switched off, and never
+// makes a time longer.
+func within(rules policy.Rules, s Settings) Settings {
+	if rules.App {
+		s.AppID, s.AppTenant = rules.AppID, rules.AppTenant
+	}
+	switch rules.Updates {
+	case "":
+	case policy.Tell:
+		if s.Updates == InstallUpdates {
+			s.Updates = TellUpdates
+		}
+	default:
+		s.Updates = NoUpdates
+	}
+	// Never is longer than every time.
+	if most := rules.ClipboardSeconds; most > 0 && (s.ClipboardSeconds == 0 || s.ClipboardSeconds > most) {
+		s.ClipboardSeconds = most
+	}
+	return s
+}
+
+// Update applies change to what the user has chosen, and writes the result to
+// disk.
 func (st *Store) Update(change func(*Settings)) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()

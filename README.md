@@ -24,6 +24,7 @@
 - **See everything that is deleted in a vault.** One list has its deleted secrets, keys and certificates, with the day on which Azure removes each for good. Bring one back, or purge it if it holds a name that you need: Strongroom cannot undo that, and a vault with purge protection does not allow it.
 - **Learn why a vault refuses you.** If you manage it, you can give yourself access, or let your address through its firewall, right there.
 - **Activate a role that you only get for a time.** Where a vault from your list refuses you, and your company has a role for you in Microsoft Entra Privileged Identity Management that opens it or a part of it, choose the role right there, with how long you need it and why. Strongroom shows where the role will be active, and what it opens if that is not all of the vault, before it asks Azure for it.
+- **Keep to the rules of your company.** An administrator can set for a whole computer which app Strongroom signs in as, that it does not look for new versions or does not install them, how long a copied secret stays at most, and that no secret goes into a file. The settings show what is set by your organization. [How to set such rules](docs/ADMINISTRATORS.md).
 
 Your company does not have to register an app for it, though [it can](docs/TROUBLESHOOTING.md#signing-in), and you do not need the Azure CLI.
 
@@ -34,7 +35,7 @@ Get the file for your computer from the [releases page](https://github.com/Istva
 | Computer | File |
 |---|---|
 | macOS 13 or newer, Apple silicon or Intel | `Strongroom-*.dmg` |
-| Windows 10 or 11, x64 or ARM | `Strongroom-*-setup.exe` |
+| Windows 10 or 11, x64 or ARM | `Strongroom-*-setup.exe`, or from the [Microsoft Store](https://apps.microsoft.com/detail/9MWN6S0T16NX) |
 | Ubuntu 24.04, Debian 13, or newer | `strongroom_*_amd64.deb`, on ARM `strongroom_*_arm64.deb` |
 | Fedora | `strongroom_*_amd64.rpm`, on ARM `strongroom_*_arm64.rpm` |
 
@@ -60,7 +61,9 @@ If you download a new version yourself, macOS wants this again. After every upda
 
 ### Windows
 
-Run the installer. It needs no administrator, and installs Strongroom only for you. If your PC does not have WebView2 yet, it gets that from Microsoft. It is not signed yet, so Windows may say that it protected your PC. Then choose **More info** and **Run anyway**.
+The easiest way is the [Microsoft Store](https://apps.microsoft.com/detail/9MWN6S0T16NX), where Strongroom is called "Strongroom for Azure Key Vault". Microsoft has tried and signed that copy, so Windows does not warn about it, and the Store installs its new versions.
+
+Or run the installer from the releases page. It needs no administrator, and installs Strongroom only for you. If your PC does not have WebView2 yet, it gets that from Microsoft. It is not signed yet, so Windows may say that it protected your PC. Then choose **More info** and **Run anyway**.
 
 ### Linux
 

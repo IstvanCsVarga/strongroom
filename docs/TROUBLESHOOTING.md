@@ -22,7 +22,7 @@ If your problem is not here, [ask](https://github.com/IstvanCsVarga/strongroom/d
 
 ## New versions
 
-**There is no button to install a new version.** On Linux, the package manager does that. On macOS, Strongroom has to be in a folder that you can change, such as Applications, and not still in the disk image. On Windows, it has to come from the installer. Otherwise, download the new version from the releases page.
+**There is no button to install a new version.** On Linux, the package manager does that. On macOS, Strongroom has to be in a folder that you can change, such as Applications, and not still in the disk image. On Windows, it has to come from the installer. Otherwise, download the new version from the releases page. A rule of your organization can also be the reason: the settings then say so, and [the page for administrators](ADMINISTRATORS.md) says what such rules are.
 
 **"Installing it did not work the last time."** The new version may need a later macOS than yours. If not, on macOS, look whether System Settings has Strongroom under **Privacy & Security**, **App Management**, and allow it there. On Windows, a virus scanner, or Strongroom in another session of yours, may have kept the old program open. Then choose **Install** again. Strongroom does not do that by itself, so that it does not fail every day. You can always install the new version from the releases page over the old one.
 
@@ -40,7 +40,7 @@ If your problem is not here, [ask](https://github.com/IstvanCsVarga/strongroom/d
 4. To let only some people use it, find the app under **Enterprise apps**, set **Assignment required?** to **Yes** in its **Properties**, and add them under **Users and groups**.
 5. Give everybody the **Application (client) ID** and the **Directory (tenant) ID** from the **Overview** of the registration.
 
-In Strongroom, sign out, choose **Use an app of your company**, and enter both. Only do that with IDs that come from your company: whoever runs an app can use what you allow it. If Microsoft's page then says that it does not know the app, compare the two IDs. The app only signs in to the tenant that it is registered in. It is only for signing in with the browser, not for the session of `az`.
+In Strongroom, sign out, choose **Use an app of your company**, and enter both. Only do that with IDs that come from your company: whoever runs an app can use what you allow it. If Microsoft's page then says that it does not know the app, compare the two IDs. The app only signs in to the tenant that it is registered in. It is only for signing in with the browser, not for the session of `az`. Your company can also set the app for a whole computer with a rule: the two fields then say "Set by your organization" and take nothing, and [the page for administrators](ADMINISTRATORS.md) says how that is done.
 
 **"The sign-in was not finished in the browser."** The page was closed, or something in the browser got in the way. Try again, and keep the page open until it says that you are done.
 

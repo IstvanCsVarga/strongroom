@@ -83,6 +83,7 @@ export function UpdateSettings({ save }: { save: (call: PromiseLike<void>) => vo
   const [looked, setLooked] = useState<Update>();
   const [busy, setBusy] = useState(false);
   const known = looked ?? app.update.value;
+  const rule = app.settings.rules.updates; // of the organization, if it has one
   const look = () => {
     if (busy) return;
     setBusy(true);
@@ -108,7 +109,7 @@ export function UpdateSettings({ save }: { save: (call: PromiseLike<void>) => vo
       </dt>
       <dd>
         <span className="select">
-          <select id="updates" value={app.settings.updates} onChange={(e) => save(service.SetUpdates(e.target.value))}>
+          <select id="updates" aria-describedby={rule ? "updates-rule" : undefined} value={app.settings.updates} disabled={rule === "off"} onChange={(e) => save(service.SetUpdates(e.target.value))}>
             {Object.keys(choices)
               .filter((choice) => choice !== "install" || app.settings.canInstall)
               .map((choice) => (
@@ -120,19 +121,26 @@ export function UpdateSettings({ save }: { save: (call: PromiseLike<void>) => vo
           <Icon.Chevron />
         </span>
       </dd>
-      <dd className="news">
-        {known?.problem && <p role="alert">The last try did not work. {capital(known.problem.message)}.</p>}
-        {known?.version ? (
-          <News key={app.settings.updates} {...known} />
-        ) : (
-          <>
-            {!known?.problem && <p role="status">{looked ? "This is the newest version." : `To find them, Strongroom asks GitHub ${app.settings.updates === "off" ? "when you look" : "when it starts, and once a day"}.`}</p>}
-            <button aria-disabled={busy} onClick={look}>
-              {busy ? "Looking…" : "Look now"}
-            </button>
-          </>
-        )}
-      </dd>
+      {rule && (
+        <dd id="updates-rule" className="hint">
+          {rule === "off" ? "Set by your organization" : "Your organization does not let Strongroom install them."}
+        </dd>
+      )}
+      {rule !== "off" && (
+        <dd className="news">
+          {known?.problem && <p role="alert">The last try did not work. {capital(known.problem.message)}.</p>}
+          {known?.version ? (
+            <News key={app.settings.updates} {...known} />
+          ) : (
+            <>
+              {!known?.problem && <p role="status">{looked ? "This is the newest version." : `To find them, Strongroom asks GitHub ${app.settings.updates === "off" ? "when you look" : "when it starts, and once a day"}.`}</p>}
+              <button aria-disabled={busy} onClick={look}>
+                {busy ? "Looking…" : "Look now"}
+              </button>
+            </>
+          )}
+        </dd>
+      )}
     </>
   );
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/IstvanCsVarga/strongroom/internal/app"
 	"github.com/IstvanCsVarga/strongroom/internal/demo"
 	"github.com/IstvanCsVarga/strongroom/internal/egress"
+	"github.com/IstvanCsVarga/strongroom/internal/policy"
 	"github.com/IstvanCsVarga/strongroom/internal/store"
 )
 
@@ -20,6 +21,7 @@ func backend() (app.Options, error) {
 	}
 	path := filepath.Join(dir, "Strongroom demo", "settings.json")
 	_ = os.Remove(path) // every demo starts the same
-	settings, err := store.Open(path)
+	// Nor the rules of the user's organization: a demo makes up its own.
+	settings, err := store.OpenUnder(path, policy.Demo())
 	return app.Options{Auth: &demo.Auth{}, HTTP: egress.New(demo.Azure()), Store: settings, Demo: true}, err
 }
