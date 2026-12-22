@@ -964,10 +964,12 @@ test("deleting a key leaves the secret that has its name where it is, with its d
     await user.click(await row("tls"));
     const answer = held(go.DeleteKey);
     await user.click(await details("tls").findByRole("button", { name: "Delete key" }));
-    // Meanwhile the user looks at the secret. Nothing about that one waits for Azure.
+    // Meanwhile the user looks at the secret. That one is not on its way out. Its deletion waits for the one of the
+    // key, as that of any other item does, and says so.
     await only(user, "Secrets");
     await user.click(await row("tls"));
-    expect((await details("tls").findByRole("button", { name: "Delete secret" })).getAttribute("aria-disabled")).not.toBe("true");
+    const secret = await details("tls").findByRole("button", { name: "Delete secret" });
+    expect([secret.getAttribute("aria-disabled"), secret.title]).toEqual(["true", "Strongroom is deleting the key tls. This has to wait until that is done."]);
     expect(details("tls").queryByRole("button", { name: "Asking Azure…" })).toBeNull();
     await only(user, "All");
     expect(named("tls")).toBe(2);
@@ -1105,6 +1107,60 @@ test("what goes wrong with a new version or a deletion while something else is o
     await user.click(await row(called));
     expect(details(called).queryByRole("alert")).toBeNull();
   }
+});
+
+// The answer can take minutes. A button that does nothing until then does not look as if it worked.
+test("while a deletion or a new version is on its way, the buttons and the entries of other items say what they wait for", async () => {
+  contents["payments-prod"].push(item(Kind.Key, "wrapping"));
+  const user = await open("payments-prod", "signing");
+  const state = (of: HTMLElement) => [of.getAttribute("aria-disabled") === "true", of.title];
+  const both = async (called: string, label: string) => {
+    await user.click(await row(called));
+    const button = await details(called).findByRole("button", { name: label });
+    await rightClick(user, await row(called));
+    const answer = [state(button), state(entry(label))];
+    await user.click(entry(label));
+    await user.keyboard("{Escape}");
+    await user.click(button);
+    return answer;
+  };
+  const gone = held(go.DeleteKey);
+  await user.click(await details("signing").findByRole("button", { name: "Delete key" }));
+  const deleting = [true, "Strongroom is deleting the key signing. This has to wait until that is done."];
+  for (const [called, label] of [
+    ["wrapping", "Delete key"],
+    ["pay", "Delete certificate"],
+    ["db-password", "Delete secret"],
+  ]) {
+    expect(await both(called, label), called).toEqual([deleting, deleting]);
+  }
+  expect([go.DeleteKey.mock.calls.length, go.DeleteCertificate.mock.calls.length, go.DeleteSecret.mock.calls.length]).toEqual([1, 0, 0]);
+  // The key that is on its way out says so itself, and a deletion keeps no other key from a new version.
+  await user.click(await row("signing"));
+  expect(state(details("signing").getByRole("button", { name: "Asking Azure…" }))).toEqual([true, ""]);
+  go.NewKeyVersion.mockResolvedValueOnce(null);
+  expect(await both("wrapping", "New version")).toEqual([[false, ""], [false, ""]]);
+  expect(go.NewKeyVersion).toHaveBeenCalledOnce();
+  await gone(false);
+  go.DeleteKey.mockResolvedValueOnce(false);
+  expect(await both("wrapping", "Delete key")).toEqual([[false, ""], [false, ""]]);
+  // The other way round. A secret gets its versions from a dialog of the page, which waits for nothing.
+  go.NewKeyVersion.mockClear();
+  go.DeleteKey.mockClear();
+  let made!: (key: null) => void;
+  go.NewKeyVersion.mockImplementationOnce(() => new Promise((resolve) => (made = resolve)) as never);
+  await user.click(await row("signing"));
+  await user.click(details("signing").getByRole("button", { name: "New version" }));
+  expect(state(details("signing").getByRole("button", { name: "Asking Azure…" }))).toEqual([true, ""]);
+  const making = [true, "Strongroom is making a new version of the key signing. This has to wait until that is done."];
+  expect(await both("wrapping", "New version")).toEqual([making, making]);
+  expect(go.NewKeyVersion).toHaveBeenCalledOnce();
+  go.DeleteKey.mockResolvedValueOnce(false);
+  expect(await both("wrapping", "Delete key")).toEqual([[false, ""], [false, ""]]);
+  expect(go.DeleteKey).toHaveBeenCalledOnce();
+  await act(async () => made(null));
+  go.NewKeyVersion.mockResolvedValueOnce(null);
+  expect(await both("wrapping", "New version")).toEqual([[false, ""], [false, ""]]);
 });
 
 // Return says no to the question of the system, so a key that is held would bring that question back again and

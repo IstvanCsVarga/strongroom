@@ -32,12 +32,14 @@ type Props = {
   renewing?: Renewing; // if it is about this item
   /** seen is there for a key that may have a version which nobody has seen, and is called once its versions have been read again. */
   seen?: () => void;
+  /** held says why a deletion or a new version has to wait for something that Strongroom is doing for another item, if it has. */
+  held?: { remove?: string; renew?: string };
   menu?: { at: At; close: () => void }; // if the menu of this item was asked for, and where
   close: () => void;
 };
 
-/** Removal is a deletion that the user has asked for, or what went wrong with one. of is what items.id says of the item. */
-export type Removal = { of: string; problem?: Problem };
+/** Removal is a deletion that the user has asked for, or what went wrong with one. */
+export type Removal = { item: Item; problem?: Problem };
 
 /** Restoring is an older version that is to become the current one, or what went wrong with that. */
 export type Restoring = { name: string; version: string; problem?: Problem };
@@ -46,7 +48,7 @@ export type Restoring = { name: string; version: string; problem?: Problem };
 export type Renewing = { name: string; problem?: Problem };
 
 /** Details is the panel about one item. Its value is hidden, and gone with it. */
-export function Details({ vault, item, version: wanted = "", turned, again, made, write, copy, remove, removal, restore, restoring, renew, renewing, seen, menu, close }: Props) {
+export function Details({ vault, item, version: wanted = "", turned, again, made, write, copy, remove, removal, restore, restoring, renew, renewing, seen, held, menu, close }: Props) {
   const app = useContext(AppContext);
   const versions = useLoad("versions", () => service.Versions(vault, item.kind, item.name), { again, wait: pause });
   const [chosen, choose] = useState<Item | null>(null); // a version, or null for the current one
@@ -91,9 +93,10 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
   useEffect(() => {
     if (seen && !unread) seen();
   }, [!!seen, unread]);
-  const before = unread ? "Its versions have to be read again first: it may have a new one already." : undefined;
+  // What keeps the key from a new version, where no button here says it: that, or a new version of another key.
+  const noVersion = unread ? "Its versions have to be read again first: it may have a new one already." : held?.renew;
   // An older version that is open makes way for the new one, unless the user has turned to another one meanwhile.
-  const renewKey = () => waiting || unread || void renew().then((done) => done && choose((now) => (now?.version === version ? null : now)));
+  const renewKey = () => waiting || noVersion || void renew().then((done) => done && choose((now) => (now?.version === version ? null : now)));
   const deleting = removal && !removal.problem;
   // One change of an item is on its way at a time: a key that is on its way out gets no version.
   const waiting = making || deleting;
@@ -121,10 +124,10 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
               { label: "Copy to a vault…", run: copy },
             ]
           : [],
-        ownKey ? [{ label: making ? "Asking Azure…" : "New version", off: waiting || unread, why: before, run: renewKey }] : [],
+        ownKey ? [{ label: making ? "Asking Azure…" : "New version", off: waiting || !!noVersion, why: noVersion, run: renewKey }] : [],
         [{ label: "Open in the Azure portal", run: openPortal }],
         // Azure looks after the key and the secret of a certificate, and deletes them with it.
-        item.managed ? [] : [{ label: deleting ? "Asking Azure…" : `Delete ${item.kind}`, danger: true, off: waiting, run: remove }],
+        item.managed ? [] : [{ label: deleting ? "Asking Azure…" : `Delete ${item.kind}`, danger: true, off: waiting || !!held?.remove, why: held?.remove, run: remove }],
       ]}
       close={menu.close}
     />
@@ -229,7 +232,7 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
           <div className="titled">
             <h3 id="versions">Versions</h3>
             {ownKey && (
-              <button aria-disabled={waiting || unread} title={before} onClick={renewKey}>
+              <button aria-disabled={waiting || !!noVersion} title={noVersion} onClick={renewKey}>
                 {making ? "Asking Azure…" : "New version"}
               </button>
             )}
@@ -274,7 +277,7 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
       ) : (
         <div className="buttons whole">
           {own && <button onClick={copy}>Copy to a vault…</button>}
-          <button className="delete" aria-disabled={waiting} onClick={() => waiting || remove()}>
+          <button className="delete" aria-disabled={waiting || !!held?.remove} title={held?.remove} onClick={() => waiting || remove()}>
             {deleting ? "Asking Azure…" : `Delete ${item.kind}`}
           </button>
         </div>

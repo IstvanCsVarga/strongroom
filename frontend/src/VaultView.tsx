@@ -129,7 +129,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     // What went wrong with a change is about now: whoever has seen it in the details of its item and turns to
     // something has done with it. A deletion or a new version whose item was not open then has not been seen there yet.
     const seen = open.current;
-    setRemoval((old) => (old?.problem && old.of === seen ? null : old));
+    setRemoval((old) => (old?.problem && shows(old.item, seen) ? null : old));
     setRestoring((old) => (old?.problem ? null : old));
     setRenewing((old) => (old?.problem && shows({ kind: Kind.Key, name: old.name }, seen) ? null : old));
     setNews(null);
@@ -298,7 +298,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const remove = (gone: Item) => {
     if (removal && !removal.problem) return;
     const { kind, name: thing } = gone;
-    setRemoval({ of: id(gone) });
+    setRemoval({ item: gone });
     setNews(null);
     const call = kind === Kind.Key ? service.DeleteKey : kind === Kind.Certificate ? service.DeleteCertificate : service.DeleteSecret;
     call(name, thing).then(
@@ -312,7 +312,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
       },
       (e) => {
         const problem = explain(e);
-        setRemoval({ of: id(gone), problem });
+        setRemoval({ item: gone, problem });
         if (problem.reason === Reason.Unsure) refresh();
         apart(gone, problem, "was deleted: it may be gone.", "was not deleted");
       },
@@ -396,6 +396,12 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     if (!of || !thing || !looking) return;
     if (active) present(thing, of);
     setNews({ text: of === Kind.Certificate ? `${thing} is back, with its key and its secret.` : `${thing} is back.` });
+  };
+  // One deletion is on its way in a vault at a time, and one new version of a key. Until its answer is there, which can
+  // take minutes, the buttons of the other items do nothing for the same, and say what they wait for.
+  const held = item && {
+    remove: removal && !removal.problem && id(removal.item) !== id(item) ? `Strongroom is deleting ${called(removal.item)}. This has to wait until that is done.` : undefined,
+    renew: renewing && !renewing.problem && !shows({ kind: Kind.Key, name: renewing.name }, id(item)) ? `Strongroom is making a new version of the key ${renewing.name}. This has to wait until that is done.` : undefined,
   };
   // What the list shows can be saved or copied, once it is certain that it shows all.
   const own = shown.filter((i) => i.kind === Kind.Secret && !i.managed).map((i) => i.name);
@@ -615,7 +621,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
                   )
                 )}
               </Table>
-              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} turned={turned} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item)} removal={removal?.of === id(item) ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} renew={() => renew(item.name)} renewing={item.kind === Kind.Key && renewing?.name === item.name ? renewing : undefined} seen={item.kind === Kind.Key && unseen.includes(item.name) ? () => setUnseen((old) => old.filter((k) => k !== item.name)) : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
+              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} turned={turned} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item)} removal={removal && id(removal.item) === id(item) ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} renew={() => renew(item.name)} renewing={item.kind === Kind.Key && renewing?.name === item.name ? renewing : undefined} seen={item.kind === Kind.Key && unseen.includes(item.name) ? () => setUnseen((old) => old.filter((k) => k !== item.name)) : undefined} held={held} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
             </div>
             {/* Below the list and across it, so that the rows stay where they are. What is selected is certain, also in a list that is not
                 complete. It is in one element with the list, so the keyboard goes on in the list when the bar goes away with it. */}
