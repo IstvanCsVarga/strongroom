@@ -350,14 +350,17 @@ func (c *Client) deletedItems(ctx context.Context, vault string, kind Kind) (all
 // Deleted returns something that can be brought back, or an error if
 // DeletedItems does not have it. It is the look before a bring-back or a
 // purge. Nobody can give up on those, so each page of the list has two
-// minutes, as everything has that is read before a change. An answer that is
-// not all a list as Azure sends it does not tell what is deleted, so it is an
-// error as well, and not a thing that is not there.
+// minutes, as everything has that is read before a change, and all its pages
+// have ten together, as look says. An answer that is not all a list as Azure
+// sends it does not tell what is deleted, so it is an error as well, and not
+// a thing that is not there.
 func (c *Client) Deleted(ctx context.Context, vault string, kind Kind, name string) (DeletedItem, error) {
 	if err := CheckItem(name, ""); err != nil {
 		return DeletedItem{}, err
 	}
-	deleted, unread, err := c.deletedItems(ForChange(ctx), vault, kind)
+	looking, cancel := look(ctx)
+	defer cancel()
+	deleted, unread, err := c.deletedItems(looking, vault, kind)
 	switch {
 	case err != nil:
 		return DeletedItem{}, err

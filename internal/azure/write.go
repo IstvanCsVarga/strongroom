@@ -292,10 +292,57 @@ func ForChange(ctx context.Context) context.Context {
 	return context.WithValue(ctx, forChangeKey{}, true)
 }
 
+// lookTime is how long all the pages of a list have together that is read
+// before one thing changes: the versions of a thing, what is deleted in a
+// vault, and whether a name is free. Nobody can stop such a change. Each page
+// has two minutes, and a list has a last page that it may have, but a list
+// whose pages keep coming in time would still keep the change for hours. At a
+// page a second, ten minutes are 15000 versions.
+const lookTime = 10 * time.Minute
+
+// look returns the context for such a list: ForChange, and lookTime for all
+// of it. After that the error of its next page is that Azure did not answer
+// in time, and nothing is sent.
+func look(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ForChange(ctx), lookTime)
+}
+
+// stopKey marks the context of what the user can stop.
+type stopKey struct{}
+
+// Stoppable returns the context for a copy, an import or a change of several
+// secrets, which the user can stop: stop is closed when they ask for an end.
+// A list that is read with it looks at that before each page, and reads no
+// other one then. Its error is ErrStopped. A page that is on its way is read,
+// and so is a change finished that is on its way: nothing but a list looks at
+// the stop.
+func Stoppable(ctx context.Context, stop <-chan struct{}) context.Context {
+	return context.WithValue(ctx, stopKey{}, stop)
+}
+
+// Stopped returns what tells that the user has asked for an end, and nil for
+// a context that is not from Stoppable.
+func Stopped(ctx context.Context) <-chan struct{} {
+	stop, _ := ctx.Value(stopKey{}).(<-chan struct{})
+	return stop
+}
+
+// ErrStopped is the error of a list that was not read to its end because the
+// user has asked for an end, see Stoppable. Nothing was sent that changes
+// anything. Nobody gets to read it.
+var ErrStopped = errors.New("stopped")
+
 // inTime reads one page of a list, or waits for a list as Wait says. With a
 // context from ForChange that has patience, and its error says so if that is
-// over.
+// over. With one from Stoppable it reads nothing once the user has asked for
+// an end.
 func inTime[P any](ctx context.Context, read func(context.Context) (P, error)) (P, error) {
+	select {
+	case <-Stopped(ctx):
+		var none P
+		return none, ErrStopped
+	default:
+	}
 	if ctx.Value(forChangeKey{}) == nil {
 		return read(ctx)
 	}

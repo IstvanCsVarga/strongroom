@@ -47,7 +47,7 @@ type connection struct {
 	far      Progress                       // of a copy, an import or a change to several secrets: how far that has come
 	doing    string                         // what happens to those secrets, in a word: copied, imported, deleted or switched off
 	each     string                         // and what one of them is then: created, deleted or switched off
-	stop     bool                           // the user wants that to end
+	stop     chan struct{}                  // closed when the user wants that to end
 	read     Progress                       // of a comparison of values: how far that has come
 	roles    map[string]offered             // by handle: the roles that the window may ask to activate
 }
@@ -127,7 +127,9 @@ func (c *connection) listVaults(ctx context.Context) (vaults []azure.Vault, err 
 }
 
 // ended waits until the read has ended. It has an error if the call is given
-// up before that, or the session ends.
+// up before that, or the session ends. So it has if the user stops the copy,
+// the import or the change of several secrets that waits: that one waits no
+// longer, and the read goes on.
 //
 // The read has an end of its own, but nothing here relies on it: a request
 // can stay away for longer than its two minutes, because what gets its token
@@ -140,6 +142,8 @@ func (c *connection) ended(ctx context.Context, l *listing) error {
 		return nil
 	case <-c.ctx.Done():
 		return azure.Unsent(ctx, errOver)
+	case <-azure.Stopped(ctx):
+		return azure.ErrStopped
 	case <-ctx.Done():
 		return ctx.Err()
 	}

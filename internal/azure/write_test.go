@@ -2251,9 +2251,10 @@ func (u *unhurried) RoundTrip(r *http.Request) (*http.Response, error) {
 // What is looked at before a change is the list of all versions of the thing,
 // and that can have more pages than a few, with an Azure that is slow or busy
 // over each of them. So the two minutes of such a look are for each page. A
-// list whose pages all come is read to its end, however long that takes, and
-// the change goes on: trying again would take as long. A page that does not
-// come still ends the look two minutes later, and nothing is sent.
+// list whose pages all come is read to its end, which can take more than two
+// minutes, and the change goes on: trying again would take as long. A page
+// that does not come still ends the look two minutes later, and nothing is
+// sent.
 func TestALookAtManyVersionsHasTwoMinutesForEachPage(t *testing.T) {
 	const many = 700 // 28 pages
 	id := func(n int) string { return fmt.Sprintf("%032x", n) }
@@ -2334,6 +2335,72 @@ func TestALookAtManyVersionsHasTwoMinutesForEachPage(t *testing.T) {
 				})
 			})
 		}
+	}
+}
+
+// endlessly is an Azure whose lists of versions and of what is deleted have
+// a page a second, and always a next one.
+type endlessly struct {
+	*fakeazure.Azure
+	pages int
+	wrote []string
+}
+
+func (e *endlessly) RoundTrip(r *http.Request) (*http.Response, error) {
+	if writes(r) {
+		e.wrote = append(e.wrote, r.Method+" "+r.URL.Path)
+	}
+	if r.Header.Get("Authorization") == "" || !strings.HasSuffix(r.URL.Path, "/versions") && !strings.HasPrefix(r.URL.Path, "/deleted") {
+		return e.Azure.RoundTrip(r)
+	}
+	select {
+	case <-time.After(time.Second):
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	}
+	e.pages++
+	return answer(http.StatusOK, "application/json", `{"value":[],"nextLink":"https://myvault.vault.azure.net`+r.URL.Path+`?api-version=7.5&$skiptoken=`+strconv.Itoa(e.pages)+`"}`)(), nil
+}
+
+// Nobody can stop the change of one thing. Each page of what is looked at
+// before it has two minutes, and the list has a last page that it may have,
+// but that is forty thousand pages: a list whose pages keep coming in time
+// would keep the change for half a day. So all the pages of such a look have
+// ten minutes together. Then it ends as it does after a page that did not
+// come, and nothing is sent.
+func TestALookWhosePagesKeepComingHasAnEnd(t *testing.T) {
+	for name, look := range map[string]func(context.Context, *Client) error{
+		"Changeable": func(ctx context.Context, c *Client) error { return c.Changeable(ctx, "myvault", "a") },
+		"Deletable": func(ctx context.Context, c *Client) error {
+			_, err := c.Deletable(ctx, "myvault", "a")
+			return err
+		},
+		"Enable":       func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", inList("a"), false) },
+		"DeleteListed": func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", inList("a")) },
+		"DeletableKey": func(ctx context.Context, c *Client) error {
+			_, err := c.DeletableKey(ctx, "myvault", "k")
+			return err
+		},
+		"DeletableCertificate": func(ctx context.Context, c *Client) error {
+			_, err := c.DeletableCertificate(ctx, "myvault", "cert")
+			return err
+		},
+		"Purge": func(ctx context.Context, c *Client) error { return c.Purge(ctx, "myvault", Secret, "a", DeletedItem{}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				az := &endlessly{Azure: fakeazure.New(vault("myvault"))}
+				from := time.Now()
+				err := look(t.Context(), New(&fakeCredential{}, egress.New(az)))
+				took := time.Since(from).Truncate(time.Second)
+				if p := Explain(err); p == nil || p.Reason != Unreachable || p.Message != "Azure did not answer in time, so the change was not sent" || len(az.wrote) != 0 {
+					t.Errorf("got %+v, and sent %v", p, az.wrote)
+				}
+				if took != 10*time.Minute {
+					t.Errorf("it ended after %v and %d pages, want 10 minutes", took, az.pages)
+				}
+			})
+		})
 	}
 }
 

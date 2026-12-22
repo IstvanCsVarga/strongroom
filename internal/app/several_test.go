@@ -1145,6 +1145,12 @@ func TestAStopWhileTheFirstListOfVaultsIsRead(t *testing.T) {
 			}()
 			<-asked
 			f.StopCreating()
+			// The stop ends the wait. The read is the session's and goes on.
+			select {
+			case <-ended:
+			case <-time.After(10 * time.Second):
+				t.Error("the stop has not ended the wait for Azure's list of vaults")
+			}
 			close(let)
 			<-ended
 			if !nothing || err != nil || len(f.questions) != 0 || files != 0 || len(f.changes()) != 0 {
@@ -1230,8 +1236,8 @@ func TestAChangeAfterAListOfDeletedSecretsThatDoesNotEnd(t *testing.T) {
 
 // A copy and an import read several lists before they ask, one after the
 // other, and a copy reads them once more after the yes. A stop is looked at
-// between two of them: whoever has asked for an end waits for the list that
-// is on its way, and for no other. Before the question that ends it without
+// between two of them: whoever has asked for an end waits for the page that
+// is on its way, and for no other list. Before the question that ends it without
 // one, and after the yes no secret was tried: the window hears then which
 // ones were to be copied, and of the others why they stay behind, as the
 // question has said it.
@@ -1297,13 +1303,15 @@ func TestAStopBetweenTwoLists(t *testing.T) {
 					list := strings.SplitN(r.Host, ".", 2)[0] + " " + r.URL.Path
 					first := r.URL.Query().Get("$skiptoken") == "" && r.URL.Query().Get("$skipToken") == ""
 					switch {
-					case list == tt.at && !first: // the rest of the list that was on its way is read
+					case list == tt.at && !first && !stopped: // the next page of a list that is read
+					case list == tt.at && !first:
+						after = append(after, list+", its next page")
 					case list != tt.at && stopped:
 						after = append(after, list)
 					case list != tt.at:
 					case times+1 == tt.nth:
-						f.StopCreating()
 						times, stopped = times+1, true
+						f.StopCreating() // which ends a wait for the list of vaults at once
 					case stopped:
 						after = append(after, list+", once more")
 					default:
@@ -1317,6 +1325,119 @@ func TestAStopBetweenTwoLists(t *testing.T) {
 			}
 			if !stopped || len(after) != 0 {
 				t.Errorf("the stop came %t, and Azure was still asked for %q", stopped, after)
+			}
+			if len(f.questions) != tt.asked || len(f.changes()) != 0 {
+				t.Errorf("asked %+v, sent %v", f.questions, f.changes())
+			}
+		})
+	}
+}
+
+// A list can have many pages, and one that goes on and on has forty thousand
+// of them. So a stop is looked at between two pages as well, wherever a copy,
+// an import or a change of several secrets reads a list: the page that is on
+// its way is read, and no other one. Before the question that ends it without
+// one. After the yes nothing is sent for the secret whose look was stopped:
+// the window hears that it was not tried, nor the ones after it.
+func TestAStopBetweenTwoPages(t *testing.T) {
+	names := []string{"api-key-00", "api-key-01"}
+	nothing := func(got any, err error) error {
+		if !reflect.ValueOf(got).IsNil() || err != nil {
+			return fmt.Errorf("got %+v, %v", got, err)
+		}
+		return nil
+	}
+	untried := func(got, want any, err error) error {
+		if err != nil || !reflect.DeepEqual(got, want) {
+			return fmt.Errorf("got %+v, %v", got, err)
+		}
+		return nil
+	}
+	deleted := func(f *fixture, ctx context.Context) (*Changed, error) {
+		return f.DeleteSecrets(ctx, "payments-prod", names)
+	}
+	switched := func(f *fixture, ctx context.Context) (*Changed, error) {
+		return f.EnableSecrets(ctx, "payments-prod", names, false)
+	}
+	// A deleted secret of the other vault has the last name, so that one
+	// stays behind, as the question says.
+	copied := func(f *fixture, ctx context.Context) (*Copied, error) {
+		return f.CopySecrets(ctx, "payments-prod", append(slices.Clone(names), "api-key-03"), "payments-dev", "")
+	}
+	behind := &Copied{Deleted: []string{"api-key-03"}, Rest: names}
+	imported := func(f *fixture, ctx context.Context) (*Imported, error) {
+		return f.ImportSecrets(ctx, "payments-prod")
+	}
+	const prod, dev = "payments-prod /secrets", "payments-dev /secrets"
+	for what, tt := range map[string]struct {
+		run   func(*fixture, context.Context) error
+		at    string // the list whose pages keep coming
+		asked int    // questions before it is read so
+	}{
+		"a deletion, the secrets of the vault":    {func(f *fixture, ctx context.Context) error { return nothing(deleted(f, ctx)) }, prod, 0},
+		"switching off, the secrets of the vault": {func(f *fixture, ctx context.Context) error { return nothing(switched(f, ctx)) }, prod, 0},
+		"a copy, where they are":                  {func(f *fixture, ctx context.Context) error { return nothing(copied(f, ctx)) }, prod, 0},
+		"a copy, where they go":                   {func(f *fixture, ctx context.Context) error { return nothing(copied(f, ctx)) }, dev, 0},
+		"a copy, what is deleted where they go":   {func(f *fixture, ctx context.Context) error { return nothing(copied(f, ctx)) }, "payments-dev /deletedsecrets", 0},
+		"an import, the secrets of the vault":     {func(f *fixture, ctx context.Context) error { return nothing(imported(f, ctx)) }, prod, 0},
+		"an import, what is deleted in the vault": {func(f *fixture, ctx context.Context) error { return nothing(imported(f, ctx)) }, "payments-prod /deletedsecrets", 0},
+		"a deletion after the yes, the secrets of the vault": {func(f *fixture, ctx context.Context) error {
+			got, err := deleted(f, ctx)
+			return untried(got, &Changed{Rest: names}, err)
+		}, prod, 1},
+		"a deletion after the yes, the versions of a secret": {func(f *fixture, ctx context.Context) error {
+			got, err := deleted(f, ctx)
+			return untried(got, &Changed{Rest: names}, err)
+		}, prod + "/api-key-00/versions", 1},
+		"switching off after the yes, the versions of a secret": {func(f *fixture, ctx context.Context) error {
+			got, err := switched(f, ctx)
+			return untried(got, &Changed{Rest: names}, err)
+		}, prod + "/api-key-00/versions", 1},
+		"a copy after the yes, where they are": {func(f *fixture, ctx context.Context) error {
+			got, err := copied(f, ctx)
+			return untried(got, behind, err)
+		}, prod, 1},
+		"a copy after the yes, what is deleted where they go": {func(f *fixture, ctx context.Context) error {
+			got, err := copied(f, ctx)
+			return untried(got, behind, err)
+		}, "payments-dev /deletedsecrets", 1},
+		"a copy after the yes, whether the name is free": {func(f *fixture, ctx context.Context) error {
+			got, err := copied(f, ctx)
+			return untried(got, behind, err)
+		}, dev + "/api-key-00/versions", 1},
+		"an import after the yes, whether the name is free": {func(f *fixture, ctx context.Context) error {
+			got, err := imported(f, ctx)
+			return untried(got, &Imported{Rest: []string{"new-one"}}, err)
+		}, prod + "/new-one/versions", 1},
+	} {
+		t.Run(what, func(t *testing.T) {
+			f := signedIn(t)
+			f.opens(t, "name,value\nnew-one,hunter2\n")
+			const stopAt, enough = 3, 50
+			pages := 0
+			f.azure.Change(func() {
+				f.vaults[1].Deleted = []*fakeazure.Deleted{{Object: theirs("api-key-03")}}
+				f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+					if r.Header.Get("Authorization") == "" || strings.SplitN(r.Host, ".", 2)[0]+" "+r.URL.Path != tt.at || len(f.questions) < tt.asked {
+						return false
+					}
+					if pages++; pages == stopAt {
+						f.StopCreating()
+					}
+					w.Header().Set("Content-Type", "application/json")
+					next := fmt.Sprintf(`"https://%s%s?api-version=7.5&$skiptoken=%d"`, r.Host, r.URL.Path, pages)
+					if pages == stopAt+enough { // a list that nobody stops ends here, or the test would not end either
+						next = "null"
+					}
+					_, _ = w.Write([]byte(`{"value":[],"nextLink":` + next + `}`))
+					return true
+				}
+			})
+			if err := tt.run(f, t.Context()); err != nil {
+				t.Error(err)
+			}
+			if pages != stopAt {
+				t.Errorf("the stop came with page %d, and Azure was asked for %d pages of that list", stopAt, pages)
 			}
 			if len(f.questions) != tt.asked || len(f.changes()) != 0 {
 				t.Errorf("asked %+v, sent %v", f.questions, f.changes())
