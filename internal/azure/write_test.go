@@ -1161,6 +1161,7 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 		"purge a certificate": {func(c *Client, _ Vault) error { return purge(t, c, Certificate, "old-cert") }, true, false},
 		"GrantReading":        {func(c *Client, v Vault) error { return c.GrantReading(t.Context(), v, user) }, true, true},
 		"AllowAddress":        {func(c *Client, v Vault) error { return c.AllowAddress(t.Context(), v, fakeazure.Address) }, true, false},
+		"Activate":            {func(c *Client, v Vault) error { return activate(t.Context(), c, v) }, false, false},
 	} {
 		for how, tt := range map[string]struct {
 			status  int
@@ -1210,6 +1211,7 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 				v.DeletedKeys = []*fakeazure.Deleted{{Object: secret("old-key", &fakeazure.Version{Key: fakeazure.NewKey()}), At: t0}}
 				v.AddCertificate("old-cert", "old.example", t0, t0.Add(time.Hour))
 				v.DeleteCertificate("old-cert", t0)
+				v.Eligible = []*fakeazure.Eligible{eligible(fakeazure.SecretsUser, inGroup)}
 				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
 				var way http.RoundTripper = az
 				if tt.cut {
