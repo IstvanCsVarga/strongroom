@@ -486,6 +486,108 @@ func TestWhatIsDeletedInTheDemo(t *testing.T) {
 	}
 }
 
+// "The signing key is two years old, and nothing uses that certificate any
+// more." Whoever tries the demo can make a key, give one a new version and
+// delete a key and a certificate where they may change things, and sees why
+// not where they may not, and for the key of a certificate.
+func TestKeysAndCertificatesInTheDemo(t *testing.T) {
+	settings, err := store.Open(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := demo.Azure()
+	made.Delay = 0
+	var asked []string
+	s := app.New(app.Options{Auth: &demo.Auth{}, HTTP: egress.New(made), Store: settings, Demo: true, Confirm: func(q app.Question) bool {
+		asked = append(asked, q.Title)
+		return true
+	}})
+	if state := s.Start(t.Context()); !state.SignedIn {
+		t.Fatalf("not signed in: %+v", state)
+	}
+	ctx := t.Context()
+	const vault, key, old, certificate = "payments-dev", "receipt-signing", "card-data-encryption", "bank-mutual-tls"
+	kind := func(name string) string {
+		info, err := s.KeyDetails(ctx, vault, name, "")
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		return info.Type
+	}
+
+	for spec, want := range map[azure.KeySpec]string{
+		{Name: "invoice-signing", Kind: "RSA", Size: 3072}:   "RSA 3072",
+		{Name: "ledger-signing", Kind: "EC", Curve: "P-384"}: "EC P-384",
+	} {
+		if i, err := s.CreateKey(ctx, vault, spec); err != nil || i == nil || i.Name != spec.Name || kind(spec.Name) != want {
+			t.Errorf("%s: got %+v, %v, a key of the kind %q", spec.Name, i, err, kind(spec.Name))
+		}
+	}
+	// A key that is there only gets a version if that is what somebody asks for.
+	if _, err := s.CreateKey(ctx, vault, azure.KeySpec{Name: key, Kind: "RSA", Size: 2048}); err == nil || !strings.Contains(err.Error(), "new version") {
+		t.Errorf("got %v", err)
+	}
+	before, err := s.Versions(ctx, vault, azure.Key, key)
+	if err != nil || len(before) != 1 {
+		t.Fatalf("got %+v, %v", before, err)
+	}
+	was := kind(key)
+	added, err := s.NewKeyVersion(ctx, vault, key)
+	after, err2 := s.Versions(ctx, vault, azure.Key, key)
+	if err != nil || err2 != nil || len(after) != 2 || after[0].Version != added.Version || after[1].Version != before[0].Version || kind(key) != was || was != "EC P-256" {
+		t.Errorf("got %+v, %v and then %+v, %v, a key of the kind %q", added, err, after, err2, kind(key))
+	}
+
+	if ok, err := s.DeleteKey(ctx, vault, old); !ok || err != nil {
+		t.Errorf("got %v, %v", ok, err)
+	}
+	if ok, err := s.DeleteCertificate(ctx, vault, certificate); !ok || err != nil {
+		t.Errorf("got %v, %v", ok, err)
+	}
+	keys, err := s.DeletedKeys(ctx, vault)
+	certificates, err2 := s.DeletedCertificates(ctx, vault)
+	named := func(name string) func(azure.DeletedItem) bool {
+		return func(d azure.DeletedItem) bool { return d.Name == name }
+	}
+	if err != nil || err2 != nil || !slices.ContainsFunc(keys, named(old)) || !slices.ContainsFunc(certificates, named(certificate)) {
+		t.Errorf("deleted are %+v, %v and %+v, %v", keys, err, certificates, err2)
+	}
+	// The certificate has taken its key and its secret along.
+	for _, kind := range []azure.Kind{azure.Certificate, azure.Key, azure.Secret} {
+		page, err := s.Items(ctx, vault, kind, "")
+		if err != nil || slices.ContainsFunc(page.Items, func(i azure.Item) bool { return i.Name == certificate || i.Name == old }) {
+			t.Errorf("the vault still has it among its %ss: %v", kind, err)
+		}
+	}
+	if want := []string{
+		"Create the key invoice-signing?", "Create the key ledger-signing?", "Create the key " + key + "?", "Create a new version of the key " + key + "?",
+		"Delete the key " + old + "?", "Delete the certificate " + certificate + "?",
+	}; !slices.Equal(slices.Sorted(slices.Values(asked)), slices.Sorted(slices.Values(want))) {
+		t.Errorf("asked %q", asked)
+	}
+
+	// The key of a certificate is Azure's to renew, and goes with the certificate.
+	asked = nil
+	_, err = s.NewKeyVersion(ctx, vault, "pay-contoso-example")
+	_, err2 = s.DeleteKey(ctx, vault, "pay-contoso-example")
+	if err == nil || err2 == nil || !strings.Contains(err.Error(), "belongs to a certificate") || !strings.Contains(err2.Error(), "belongs to a certificate") || len(asked) != 0 {
+		t.Errorf("got %v and %v after %q", err, err2, asked)
+	}
+	// Staging is for looking.
+	_, err1 := s.CreateKey(ctx, "payments-stg", azure.KeySpec{Name: "invoice-signing", Kind: "RSA", Size: 3072})
+	_, err2 = s.NewKeyVersion(ctx, "payments-stg", key)
+	_, err3 := s.DeleteKey(ctx, "payments-stg", old)
+	_, err4 := s.DeleteCertificate(ctx, "payments-stg", certificate)
+	for i, err := range []error{err1, err2, err3, err4} {
+		if err == nil || !strings.Contains(err.Error(), "not authorized") {
+			t.Errorf("%d, without the right: got %v", i+1, err)
+		}
+	}
+	if len(asked) != 4 {
+		t.Errorf("asked %q", asked)
+	}
+}
+
 // "The vault refuses me until I have activated my role." Whoever tries the demo
 // finds a vault like that, with a role for its resource group that wants a
 // reason and is not given for a whole day's work, and a wider one that somebody
