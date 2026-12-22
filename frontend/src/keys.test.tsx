@@ -724,6 +724,24 @@ test("after a new version, the public key of the version before is not shown as 
   expect(key()).toBe("the new key");
 });
 
+// Azure takes a name in any capitals, and Go passes on the key as Azure has answered.
+test("a new version of a key that comes back in other capitals is the key of the list, once, and its details stay", async () => {
+  const user = await open("payments-prod", "signing");
+  await waitFor(() => expect(versions()).toHaveLength(2));
+  const created = () => details("signing").getByText("Created").closest("div")!.querySelector("dd")!.textContent;
+  const before = created();
+  go.NewKeyVersion.mockImplementationOnce(async () => item(Kind.Key, "Signing", { version: newest, created: days(0), updated: days(0) }));
+  const arrive = lists();
+  await user.click(details("signing").getByRole("button", { name: "New version" }));
+  await screen.findByText("The key signing has a new version.");
+  const called = () => rows().filter((r) => r.toLowerCase() === "signing");
+  expect(called()).toEqual(["signing"]);
+  expect(created()).not.toBe(before); // it is the key that Go has passed on
+  await arrive();
+  expect(called()).toEqual(["signing"]);
+  expect(screen.getByRole("region", { name: "signing" })).toBeTruthy();
+});
+
 test("a key that got no new version says why, by its versions", async () => {
   const user = await open("payments-prod", "signing");
   await waitFor(() => expect(versions()).toHaveLength(2));

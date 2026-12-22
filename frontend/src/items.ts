@@ -68,9 +68,14 @@ export function useItems(vault: string, connection: number) {
     lists,
     again,
     refresh,
-    /** changed shows a secret or a key as Azure has just saved it, if that is known, and reads everything again. */
+    /**
+     * changed shows a secret or a key as Azure has just saved it, if that is known, and reads everything again.
+     * Azure takes a name in any capitals, so it can answer in other ones than the list has. It is the item of the
+     * list all the same, and keeps the name that the list has for it until the vault has been read.
+     */
     changed: (item?: Item) => {
-      if (item) set[item.kind]((old) => ({ ...old, items: [...old.items.filter((i) => i.name !== item.name), item] }));
+      const same = (i: Item) => i.name.toLowerCase() === item!.name.toLowerCase();
+      if (item) set[item.kind]((old) => ({ ...old, items: [...old.items.filter((i) => !same(i)), { ...item, name: old.items.find(same)?.name ?? item.name }] }));
       refresh();
     },
     /** removed takes out of the lists what Azure has just deleted, and reads everything again. */
