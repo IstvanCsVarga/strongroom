@@ -50,6 +50,7 @@ export function Edge({ label, value, min, max, left, follow, keep }: Props) {
       aria-valuenow={value}
       aria-valuemin={min}
       aria-valuemax={max}
+      aria-valuetext={`${value} pixels`} // or a screen reader says a share of the way from the least to the most
       tabIndex={0}
       data-dragged={dragged || undefined}
       onMouseDown={(e) => e.preventDefault()} // which would select the text that the pointer passes, and take the keyboard from where it is

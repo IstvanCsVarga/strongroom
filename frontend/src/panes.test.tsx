@@ -60,6 +60,19 @@ test("the panes are as wide as the style sheet says until somebody drags an edge
   expect(go.SetPaneWidth).not.toHaveBeenCalled();
 });
 
+// A number alone could be anything, and a screen reader says it as a share of the way from the least to the most.
+test("an edge says how wide its pane is, in pixels", async () => {
+  keeps({ details: 400 });
+  await open("payments-prod", "db-password");
+  const edge = await vaults();
+  expect(edge.getAttribute("aria-valuetext")).toBe("256 pixels");
+  expect((await details()).getAttribute("aria-valuetext")).toBe("400 pixels");
+  press(edge, 256);
+  move(edge, 373);
+  expect(edge.getAttribute("aria-valuetext")).toBe("373 pixels");
+  release(edge, 373);
+});
+
 test("the widths that Go has kept are used from the start", async () => {
   keeps({ sidebar: 320, details: 400 });
   await open("payments-prod", "db-password");

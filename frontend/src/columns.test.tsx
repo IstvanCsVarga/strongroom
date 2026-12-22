@@ -163,6 +163,7 @@ test("every column but the name has a line on its left that sizes it", async () 
   expect(values(await line("Updated"))).toEqual([88, 116, 480]);
   expect(values(await line("Tags"))).toEqual([64, 240, 480]);
   const edge = await line("Tags");
+  expect(edge.getAttribute("aria-valuetext")).toBe("240 pixels");
   expect(edge.getAttribute("aria-orientation")).toBe("vertical");
   expect(edge.tabIndex).toBe(0);
   // Each line is in the heading on its left, after the button that sorts by it.
