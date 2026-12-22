@@ -135,7 +135,7 @@ func TestRulesThatCannotBeRead(t *testing.T) {
 }
 
 func TestRulesInJSON(t *testing.T) {
-	got := fromJSON([]byte(`{"AppID": "` + app + `", "AppTenant": "` + tenant + `", "Updates": "off", "ClipboardSeconds": 120, "FilesWithSecrets": false, "Comment": "from IT"}`))
+	got := fromJSON([]byte(`{"AppID": "` + app + `", "AppTenant": "` + tenant + `", "Updates": "off", "ClipboardSeconds": 120, "FilesWithSecrets": false}`))
 	if want := (Rules{App: true, AppID: app, AppTenant: tenant, Updates: Off, ClipboardSeconds: 120, NoFiles: true}); got != want {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
@@ -152,6 +152,57 @@ func TestRulesInJSON(t *testing.T) {
 		}
 		if r.Unclear = ""; r != strictest {
 			t.Errorf("%q: got %+v, want %+v", broken, r, strictest)
+		}
+	}
+}
+
+// The registry of Windows does not tell capitals from small letters in a name,
+// so a file does not either. Whoever writes "Update" believes that a rule is
+// in force, and nothing is worse than a rule that is not. So a file's names
+// that Strongroom does not know are told, and a name that is there twice
+// counts as one that was not understood: nobody knows which was meant.
+func TestNamesInJSON(t *testing.T) {
+	got := fromJSON([]byte(`{"appid": "` + strings.ToUpper(app) + `", "APPTENANT": "` + tenant + `", "updates": "tell", "clipboardSECONDS": 60, "filesWithSecrets": false}`))
+	if want := (Rules{App: true, AppID: app, AppTenant: tenant, Updates: Tell, ClipboardSeconds: 60, NoFiles: true}); got != want {
+		t.Errorf("names in other capitals: got %+v, want %+v", got, want)
+	}
+
+	for _, tt := range []struct {
+		file string
+		want Rules
+		says string
+	}{
+		{`{"Update": "off"}`, Rules{}, `Strongroom does not know the name "Update" in your organization's rules, so it changes nothing.`},
+		{`{"Comment": "hunter2", "Updates ": "off", "": 1, "Comment": 2, "Files": false}`, Rules{},
+			`Strongroom does not know the names "Comment", "Updates ", "" and "Files" in your organization's rules, so they change nothing.`},
+		// A name can be anything, and it stays text in one line.
+		{`{"a\"b\nc": 1, "updates": "off"}`, Rules{Updates: Off}, `Strongroom does not know the name "a\"b\nc" in your organization's rules, so it changes nothing.`},
+		{`{"Updates": "sometimes", "Clipboard": 60}`, Rules{Updates: Off},
+			`Your organization has set Updates in a way that Strongroom does not understand, so the strictest counts there. Strongroom does not know the name "Clipboard" in your organization's rules, so it changes nothing.`},
+	} {
+		got := fromJSON([]byte(tt.file))
+		if got.Unclear != tt.says {
+			t.Errorf("%s: says %q, want %q", tt.file, got.Unclear, tt.says)
+		}
+		if got.Unclear = ""; got != tt.want {
+			t.Errorf("%s: got %+v, want %+v", tt.file, got, tt.want)
+		}
+	}
+
+	for _, tt := range []struct {
+		file    string
+		want    Rules
+		unclear string
+	}{
+		{`{"Updates": "tell", "Updates": "tell"}`, Rules{Updates: Off}, "Updates"},
+		{`{"Updates": "off", "updates": "tell"}`, Rules{Updates: Off}, "Updates"},
+		{`{"ClipboardSeconds": 600, "ClipboardSeconds": 60}`, Rules{ClipboardSeconds: Shortest}, "ClipboardSeconds"},
+		{`{"FilesWithSecrets": false, "FILESWITHSECRETS": true}`, Rules{NoFiles: true}, "FilesWithSecrets"},
+		{`{"FilesWithSecrets": null, "FilesWithSecrets": true}`, Rules{NoFiles: true}, "FilesWithSecrets"},
+		{`{"AppID": "` + app + `", "AppTenant": "` + tenant + `", "appId": "` + app + `"}`, Rules{App: true}, "AppID"},
+	} {
+		if got := told(t, fromJSON([]byte(tt.file)), tt.unclear); got != tt.want {
+			t.Errorf("%s: got %+v, want %+v", tt.file, got, tt.want)
 		}
 	}
 }

@@ -4,9 +4,13 @@
 package policy
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"math"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -25,8 +29,8 @@ type Rules struct {
 	ClipboardSeconds int
 	// NoFiles says that no secret and no private key may go into a file.
 	NoFiles bool
-	// Unclear is a sentence for the user about rules that are there and that
-	// do not count as they are written. It quotes no value.
+	// Unclear tells the user about rules that are there and that do not count
+	// as they are written, in a sentence or more. It quotes no value.
 	Unclear string
 }
 
@@ -119,13 +123,65 @@ func unreadable() Rules {
 	return r
 }
 
-// fromJSON reads rules that are written as one JSON object.
+// fromJSON reads rules that are written as one JSON object. A name counts in
+// any capitals, as in the registry of Windows. Whoever has written one that
+// Strongroom does not know may believe that a rule is in force, so the user
+// is told each of them. A name that is there twice counts as one that was not
+// understood: nobody knows which of the two was meant.
 func fromJSON(b []byte) Rules {
-	var values map[string]any
-	if err := json.Unmarshal(b, &values); err != nil || values == nil {
+	file := json.NewDecoder(bytes.NewReader(b))
+	if start, err := file.Token(); err != nil || start != json.Delim('{') {
 		return unreadable()
 	}
-	return understand(values)
+	values := map[string]any{}
+	var unknown []string
+	for file.More() {
+		token, err := file.Token()
+		name, _ := token.(string)
+		var value any
+		if err == nil {
+			err = file.Decode(&value)
+		}
+		if err != nil {
+			return unreadable()
+		}
+		i := slices.IndexFunc(names, func(known string) bool { return strings.EqualFold(known, name) })
+		if i < 0 {
+			// As Go writes a string, so that it is one line and shows where it ends.
+			if written := strconv.Quote(name); !slices.Contains(unknown, written) {
+				unknown = append(unknown, written)
+			}
+			continue
+		}
+		if _, twice := values[names[i]]; twice {
+			value = nil
+		}
+		values[names[i]] = value
+	}
+	// The object ends, and nothing comes after it.
+	if _, err := file.Token(); err != nil {
+		return unreadable()
+	}
+	if _, err := file.Token(); err != io.EOF {
+		return unreadable()
+	}
+	r := understand(values)
+	switch len(unknown) {
+	case 0:
+	case 1:
+		r.Unclear = also(r.Unclear, "Strongroom does not know the name "+unknown[0]+" in your organization's rules, so it changes nothing.")
+	default:
+		r.Unclear = also(r.Unclear, "Strongroom does not know the names "+list(unknown)+" in your organization's rules, so they change nothing.")
+	}
+	return r
+}
+
+// also puts a sentence after what is said already.
+func also(said, sentence string) string {
+	if said == "" {
+		return sentence
+	}
+	return said + " " + sentence
 }
 
 // identifier returns a GUID in small letters, or nothing if v is none.

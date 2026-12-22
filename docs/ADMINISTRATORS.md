@@ -21,7 +21,11 @@ The names and values are the same on every system. Write the names as they are h
 | `ClipboardSeconds` | A whole number above 0 | A copied secret stays on the clipboard for so many seconds at most. The user can choose a shorter time, and no longer "Never" |
 | `FilesWithSecrets` | `0` or `false` | It saves no file with the value of a secret or with a private key: neither secrets as a CSV file nor a certificate with its private key. A certificate without its key and the public part of a key can still be saved, and secrets can still be imported from a file. `1` or `true` is the same as no rule |
 
-Strongroom ignores names that it does not know.
+A name that Strongroom does not know changes nothing. What it makes of a name that is written otherwise than here depends on the system:
+
+- **Windows.** Capitals do not matter, because the registry does not tell them from small letters. Strongroom asks for these names and no others, so it does not notice a name that it does not know.
+- **macOS.** A name only counts as it is written here. Strongroom asks for these names and no others, so `updates` is ignored without a word, as every name is that it does not know.
+- **Linux.** Capitals do not matter. The settings and the page for signing in tell the user every name in the file that Strongroom does not know, also one that is only there as a note. A name that is there twice, also in other capitals, counts as one that Strongroom did not understand.
 
 ## How rules count
 
