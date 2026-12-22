@@ -232,3 +232,67 @@ func TestQuittingThatWasLetThrough(t *testing.T) {
 		})
 	}
 }
+
+// Restart quits Strongroom to install a new version, and has it start again.
+// If that quit comes to nothing, so does the wish to start again: whoever quits
+// later wants Strongroom to be gone.
+func TestRestartThatDoesNotQuit(t *testing.T) {
+	for name, tt := range map[string]struct {
+		yes    bool
+		before func(*fixture) (after func())
+	}{
+		"a no":  {false, func(*fixture) func() { return func() {} }},
+		"a yes": {true, func(*fixture) func() { return func() {} }},
+		"nobody to ask": {false, func(f *fixture) func() {
+			ask := f.o.Confirm
+			f.o.Confirm = nil
+			return func() { f.o.Confirm = ask }
+		}},
+		"another question is open": {false, func(f *fixture) func() {
+			f.asking.Lock()
+			return f.asking.Unlock
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := &page{latest: "2.1.0"}
+				f := withUpdates(t, "", p)
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				f.o.Quit = func() { // as the system does it
+					if MayQuit(f.Service) {
+						f.quits++
+					}
+				}
+				f.Update(t.Context())
+				if err := f.InstallUpdate(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				f.answer = func(q Question) bool { return q.Action != "Quit" || tt.yes }
+				writes := 0
+				f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+					if r.Method != http.MethodPut || r.Header.Get("Authorization") == "" {
+						return false
+					}
+					if writes++; writes > 1 {
+						return false
+					}
+					after := tt.before(f)
+					if err := f.Restart(); err != nil {
+						t.Error(err)
+					}
+					synctest.Wait() // for the user's answer
+					after()
+					if want := map[bool]int{true: 1}[tt.yes]; p.again != tt.yes || f.quits != want {
+						t.Errorf("it starts again: %v, and has quit %d times, want %v and %d", p.again, f.quits, tt.yes, want)
+					}
+					return false
+				}
+				if _, err := f.CopySecrets(t.Context(), "payments-prod", []string{"api-key-00", "api-key-01"}, "payments-dev", ""); err != nil || writes != 2 {
+					t.Fatalf("got %v after %d writes", err, writes)
+				}
+			})
+		})
+	}
+}

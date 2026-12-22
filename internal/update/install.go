@@ -124,8 +124,8 @@ func (u *Updater) Discard() {
 	u.tidy()
 }
 
-// StartAgain has Finish start the app once more.
-func (u *Updater) StartAgain() { u.again.Store(true) }
+// StartAgain tells whether Finish is to start the app once more.
+func (u *Updater) StartAgain(again bool) { u.again.Store(again) }
 
 // Finish is the last thing that the app does. It installs what Prepare has got
 // ready, and gives up on what is not. It returns the version that it has tried

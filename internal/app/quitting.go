@@ -25,17 +25,29 @@ func MayQuit(s *Service) bool {
 	}
 	// Another question that is open comes first, and so does this one if it is.
 	if s.o.Confirm == nil || !s.asking.TryLock() {
+		s.stays()
 		return false
 	}
 	go func() {
 		yes := s.o.Confirm(q)
 		s.asking.Unlock()
-		if yes {
-			s.leaving.Store(true)
-			s.o.Quit()
+		if !yes {
+			s.stays()
+			return
 		}
+		s.leaving.Store(true)
+		s.o.Quit()
 	}()
 	return false
+}
+
+// stays is for a try to quit that has come to nothing. Restart may have been
+// what tried, and has asked for Strongroom to start again. That is over as
+// well: whoever quits later wants it to be gone.
+func (s *Service) stays() {
+	if s.o.Updates != nil {
+		s.o.Updates.StartAgain(false)
+	}
 }
 
 // underWay tells whether secrets are on their way to Azure, and what to ask

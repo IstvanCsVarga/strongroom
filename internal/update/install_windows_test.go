@@ -43,8 +43,10 @@ func TestInstallerIsStarted(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := []string{"/S", "/UPDATE"}
+		// Whoever has asked for it and did not quit then does not get it later.
+		u.StartAgain(true)
+		u.StartAgain(again)
 		if again {
-			u.StartAgain()
 			want = append(want, "/RESTART")
 		}
 		if tried := u.Finish(); tried != "2.1.0" {
