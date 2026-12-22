@@ -230,9 +230,11 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   // the vault is read and refuses what is in view for lack of a role. What it has found counts for that read only,
   // and for all of it: whoever turns to a kind that is open and back does not have Go asked again.
   const lacking = !!refused && refused.reason === Reason.NoRole;
-  const [lacked, lack] = useState(""); // the read that has refused so
-  if (vault && lacking && lacked !== again) lack(again);
-  const eligible = useLoad(lacked === again ? again : "", () => service.EligibleRoles(name));
+  const [looked, setLooked] = useState(""); // the read that Go was asked for
+  const eligible = useLoad(vault && (lacking || looked === again) ? again : "", () => {
+    setLooked(again);
+    return service.EligibleRoles(name);
+  });
   // The dialog for it stays while the vault is read again, and afterwards if the vault refuses as before. It goes
   // when the vault has opened or refuses for another reason: there is nothing to activate a role for then. Once the
   // user has sent a request, it stays whatever becomes of the vault, until they close it: nobody else would say what

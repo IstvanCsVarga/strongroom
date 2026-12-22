@@ -1496,6 +1496,23 @@ test("if Go finds no role then, there is nothing to activate, and the refusal do
   expect(ways()).toEqual(["Give yourself access", "Try again"]);
 });
 
+// Go is only asked for the roles of a vault that refuses for lack of one. Nobody waits for an answer that does not come.
+test("if Go does not know the role any more and the vault has opened since, the dialog does not go on looking for roles", async () => {
+  const { user, end } = await meanwhile[0][1]();
+  await user.click(await offer());
+  const sent = request();
+  await user.click(send());
+  keeps({}); // somebody else may have given the user a role by then
+  await end();
+  await later(500);
+  await sent.fail(trouble(Reason.UnknownRole));
+  await later(500);
+  expect(said()).toBe(notKept);
+  expect(go.EligibleRoles).toHaveBeenCalledOnce();
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
 // Go begins to look a moment after its no. The roles that the dialog has until then are the ones that Go does not know.
 test("between Go's no to a role that it does not know and its look for the roles, there is nothing to send", async () => {
   const user = await asked();
