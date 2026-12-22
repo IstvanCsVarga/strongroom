@@ -905,9 +905,13 @@ test("a key that may have been made does not keep a certificate of its name from
   expect(off("Create…")).toBe(true);
   await user.click(button("Cancel"));
   await closed();
+  // The vault has a line for each: what it says of the certificate does not take the place of what it says of the key.
+  const key = "The key tls may have been created. Strongroom reads the vault again to see whether it is there.";
+  expect(says()).toEqual([key, mayBe]);
   // The certificates are there first. The key waits for the keys.
   await certificates();
   expect(await screen.findByText(notListed)).toBeTruthy();
+  expect(says()).toEqual([key, notListed]);
   await user.click(await more());
   await user.click(entry("New key…"));
   await user.type(field("Name"), "tls");
@@ -920,6 +924,7 @@ test("a key that may have been made does not keep a certificate of its name from
   await closed();
   await keys();
   expect((await screen.findByText("The key tls was created.")).closest("[role=status]")).toBeTruthy();
+  expect(says()).toEqual([notListed, "The key tls was created."]);
   expect([go.CreateKey.mock.calls.length, go.CreateCertificate.mock.calls.length]).toEqual([1, 1]);
 });
 
