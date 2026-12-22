@@ -79,10 +79,10 @@ func TestPlans(t *testing.T) {
 		want   Plan
 	}{
 		"macOS": {on("darwin", nil), listed, Plan{
-			Program: "/usr/bin/open", Args: []string{file}, Script: scriptOfMacOS, Names: all,
+			Program: "/usr/bin/open", Args: []string{file}, Script: scriptOfMacOS, Names: all, Ends: true,
 		}},
 		"macOS, a vault that Azure does not list": {on("darwin", nil), unlisted, Plan{
-			Program: "/usr/bin/open", Args: []string{file}, Script: scriptWithoutSubscription, Names: two,
+			Program: "/usr/bin/open", Args: []string{file}, Script: scriptWithoutSubscription, Names: two, Ends: true,
 		}},
 		"Linux": {on("linux", map[string]string{"gnome-terminal": "/usr/bin/gnome-terminal"}), listed, Plan{
 			Program: "/usr/bin/gnome-terminal", Args: []string{"--", "/bin/sh", file}, Script: scriptOfLinux, Names: all,

@@ -3,8 +3,11 @@
 package terminal
 
 import (
+	"fmt"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -20,6 +23,12 @@ func start(p Plan) error {
 	cmd := exec.Command(p.Program, p.Args...)
 	// Interrupting Strongroom in a terminal must not close this one.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	// A terminal that stays is not listened to. Once Strongroom has quit, it
+	// would have nobody to write to, and that ends a program.
+	var said first
+	if p.Ends {
+		cmd.Stderr = &said
+	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -27,8 +36,23 @@ func start(p Plan) error {
 	go func() { ended <- cmd.Wait() }()
 	select {
 	case err := <-ended:
+		if text := strings.TrimSpace(string(said)); err != nil && plain.MatchString(text) {
+			return fmt.Errorf("%w: %s", err, text)
+		}
 		return err
 	case <-time.After(time.Second):
 		return nil
 	}
+}
+
+// plain is a short sentence without anything that could be a path or markup.
+// The window shows it.
+var plain = regexp.MustCompile(`^[A-Za-z0-9 .,:'-]{1,200}$`)
+
+// first is the first of what a program writes. The rest is dropped.
+type first []byte
+
+func (f *first) Write(b []byte) (int, error) {
+	*f = append(*f, b[:min(len(b), 1024-len(*f))]...)
+	return len(b), nil
 }

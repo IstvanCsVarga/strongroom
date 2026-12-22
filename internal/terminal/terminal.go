@@ -83,6 +83,7 @@ type Plan struct {
 	Dir     string   // where it starts, or empty for where Strongroom is
 	Script  string   // what the file says that the last of Args names, or empty if there is none
 	Names   []string // the variables that the terminal has
+	Ends    bool     // whether the program ends at once, so that what it writes about a failure can be read
 }
 
 // System is the computer that a plan is for. The tests make one up for each
@@ -172,7 +173,7 @@ func (s System) Plan(v Values, file string) (Plan, error) {
 		// The program that the user has chosen for such files takes it, which is
 		// Terminal unless they have chosen another. It runs a login shell, so
 		// the script becomes one too.
-		return Plan{Program: "/usr/bin/open", Args: []string{file}, Script: script(all, `"${SHELL:-/bin/zsh}" -l`), Names: names(all)}, nil
+		return Plan{Program: "/usr/bin/open", Args: []string{file}, Script: script(all, `"${SHELL:-/bin/zsh}" -l`), Names: names(all), Ends: true}, nil
 	case "linux":
 		program, form, err := s.terminal()
 		if err != nil {
