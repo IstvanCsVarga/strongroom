@@ -5,7 +5,7 @@ import { open, start } from "./test/setup";
 
 // Go keeps to the rules of an organization, and these settings are what counts under them. The page says why.
 const none = { app: false, updates: "", clipboardSeconds: 0, noFiles: false, unclear: "" };
-const settings = { theme: "system", clipboardSeconds: 30, pins: [], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {}, paneWidths: {}, rules: none };
+const settings = { theme: "system", clipboardSeconds: 30, pins: [], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {}, paneWidths: {}, columnWidths: {}, rules: none };
 const theirs = { appId: "abcdef01-2345-6789-abcd-ef0123456789", appTenant: "22222222-2222-2222-2222-222222222222" };
 
 /** under opens the settings on a computer whose organization has set some rules. */

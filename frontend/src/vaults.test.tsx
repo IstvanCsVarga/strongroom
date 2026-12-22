@@ -4,7 +4,7 @@ import { Kind, Reason } from "./api";
 import { ada, cancelled, contents, contoso, days, fabrikam, go, item, next, trouble, vault } from "./test/go";
 import { later, open, start } from "./test/setup";
 
-const settings = { theme: "system", clipboardSeconds: 30, pins: [] as string[], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {}, paneWidths: {}, rules: { app: false, updates: "", clipboardSeconds: 0, noFiles: false, unclear: "" } };
+const settings = { theme: "system", clipboardSeconds: 30, pins: [] as string[], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {}, paneWidths: {}, columnWidths: {}, rules: { app: false, updates: "", clipboardSeconds: 0, noFiles: false, unclear: "" } };
 const rows = () => screen.queryAllByRole("row").slice(1).map((r) => within(r).getAllByRole("gridcell")[0].textContent!.trim());
 
 test("vaults are listed by subscription, pinned ones first", async () => {
@@ -302,7 +302,7 @@ test("a vault that is not listed can be opened by name", async () => {
 });
 
 test("a vault that is not listed opens only if the user agrees", async () => {
-  go.Settings.mockImplementation(async () => ({ theme: "system", clipboardSeconds: 30, pins: ["build-agents"], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {}, paneWidths: {}, rules: { app: false, updates: "", clipboardSeconds: 0, noFiles: false, unclear: "" } }));
+  go.Settings.mockImplementation(async () => ({ theme: "system", clipboardSeconds: 30, pins: ["build-agents"], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {}, paneWidths: {}, columnWidths: {}, rules: { app: false, updates: "", clipboardSeconds: 0, noFiles: false, unclear: "" } }));
   const user = start();
   const pinned = await screen.findByRole("button", { name: "build-agents" });
   await screen.findByRole("button", { name: "payments-prod" });

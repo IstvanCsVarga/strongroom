@@ -1482,22 +1482,27 @@ func TestSettings(t *testing.T) {
 	}
 }
 
-// The window says how wide the user has made its panes. Go keeps a whole
-// number of pixels for a pane that there is, and only one that it can be.
+// The window says how wide the user has made its panes and the columns of the
+// lists. Go keeps a whole number of pixels for a pane or a column that there
+// is, and only one that it can be.
 func TestWidths(t *testing.T) {
-	f := start(t, `{"paneWidths":{"details":360}}`)
+	f := start(t, `{"paneWidths":{"details":360},"columnWidths":{"tags":300}}`)
 	type widths = map[string]int
-	same := func(panes widths) bool {
+	same := func(panes, columns widths) bool {
 		got := f.Settings()
-		return got.PaneWidths != nil && maps.Equal(got.PaneWidths, panes)
+		return got.PaneWidths != nil && got.ColumnWidths != nil && maps.Equal(got.PaneWidths, panes) && maps.Equal(got.ColumnWidths, columns)
 	}
-	if !same(widths{"details": 360}) {
+	if !same(widths{"details": 360}, widths{"tags": 300}) {
 		t.Errorf("starts with %+v", f.Settings())
 	}
-	if err := errors.Join(f.SetPaneWidth("sidebar", 320), f.SetPaneWidth("details", 0), f.SetPaneWidth("details", 0)); err != nil {
+	// A column keeps its width while the list does not show it.
+	if err := errors.Join(f.SetColumns([]string{"expires"}), f.SetColumnWidth("type", 200), f.SetColumns([]string{"type", "tags"})); err != nil {
 		t.Fatal(err)
 	}
-	if !same(widths{"sidebar": 320}) || !strings.Contains(f.saved(t), `"sidebar": 320`) {
+	if err := errors.Join(f.SetPaneWidth("sidebar", 320), f.SetPaneWidth("details", 0), f.SetColumnWidth("tags", 0), f.SetColumnWidth("tags", 0)); err != nil {
+		t.Fatal(err)
+	}
+	if !same(widths{"sidebar": 320}, widths{"type": 200}) || !strings.Contains(f.saved(t), `"sidebar": 320`) {
 		t.Errorf("got %+v, saved %s", f.Settings(), f.saved(t))
 	}
 	for name, limits := range store.PaneLimits {
@@ -1510,8 +1515,18 @@ func TestWidths(t *testing.T) {
 			}
 		}
 	}
-	if len(store.PaneLimits) != 2 {
-		t.Errorf("there are limits for %d panes", len(store.PaneLimits))
+	for name, limits := range store.ColumnLimits {
+		if err := errors.Join(f.SetColumnWidth(name, limits[0]), f.SetColumnWidth(name, limits[1])); err != nil {
+			t.Errorf("%s cannot be as narrow or as wide as it can be: %v", name, err)
+		}
+		for _, bad := range []int{limits[0] - 1, limits[1] + 1, -limits[0], 1, math.MaxInt, math.MinInt} {
+			if err := f.SetColumnWidth(name, bad); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("between %d and %d pixels", limits[0], limits[1])) {
+				t.Errorf("%s of %d pixels: got %v", name, bad, err)
+			}
+		}
+	}
+	if len(store.PaneLimits) != 2 || len(store.ColumnLimits) != len(store.Columns) {
+		t.Errorf("there are limits for %d panes and %d of %d columns", len(store.PaneLimits), len(store.ColumnLimits), len(store.Columns))
 	}
 	for _, bad := range []string{"", "tabs", "Sidebar", "sidebar ", "tags", "paneWidths", "../sidebar", strings.Repeat("a", 4096)} {
 		for _, width := range []int{0, 300} {
@@ -1520,7 +1535,15 @@ func TestWidths(t *testing.T) {
 			}
 		}
 	}
-	if want := (widths{"sidebar": 480, "details": 2000}); !same(want) {
+	for _, bad := range []string{"", "name", "value", "Tags", "tags ", "sidebar", "columnWidths", strings.Repeat("a", 4096)} {
+		for _, width := range []int{0, 300} {
+			if err := f.SetColumnWidth(bad, width); err == nil || !strings.Contains(err.Error(), "there is no column") {
+				t.Errorf("took %.60q for a column: %v", bad, err)
+			}
+		}
+	}
+	want := [2]widths{{"sidebar": 480, "details": 2000}, {"expires": 480, "updated": 480, "created": 480, "type": 480, "tags": 480}}
+	if !same(want[0], want[1]) {
 		t.Errorf("a refused value was kept: %+v, want %v", f.Settings(), want)
 	}
 }

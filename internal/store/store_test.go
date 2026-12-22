@@ -268,51 +268,53 @@ func TestColumns(t *testing.T) {
 	}
 }
 
-// How wide the user has made the panes of the window. What is not there is as
-// wide as it is by itself.
+// How wide the user has made the panes of the window and the columns of the
+// lists. What is not there is as wide as it is by itself.
 func TestWidths(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	s, _ := Open(path)
-	if got := s.Get(); got.PaneWidths == nil || len(got.PaneWidths) != 0 {
-		t.Errorf("starts with %v", got.PaneWidths)
+	if got := s.Get(); got.PaneWidths == nil || len(got.PaneWidths) != 0 || got.ColumnWidths == nil || len(got.ColumnWidths) != 0 {
+		t.Errorf("starts with %v and %v", got.PaneWidths, got.ColumnWidths)
 	}
-	if err := errors.Join(s.SetPaneWidth("sidebar", 300), s.SetPaneWidth("details", 400), s.SetPaneWidth("details", 0)); err != nil {
+	if err := errors.Join(
+		s.SetPaneWidth("sidebar", 300), s.SetPaneWidth("details", 400), s.SetPaneWidth("details", 0),
+		s.SetColumnWidth("tags", 320), s.SetColumnWidth("type", 160), s.SetColumnWidth("type", 0), s.SetColumnWidth("tags", 300),
+	); err != nil {
 		t.Fatal(err)
 	}
-	panes := map[string]int{"sidebar": 300}
+	panes, columns := map[string]int{"sidebar": 300}, map[string]int{"tags": 300}
 	same := func(got Settings) bool {
-		return maps.Equal(got.PaneWidths, panes)
+		return maps.Equal(got.PaneWidths, panes) && maps.Equal(got.ColumnWidths, columns)
 	}
 	if got := s.Get(); !same(got) {
-		t.Fatalf("got %v, want %v", got.PaneWidths, panes)
+		t.Fatalf("got %v and %v, want %v and %v", got.PaneWidths, got.ColumnWidths, panes, columns)
 	}
 	if again, err := Open(path); err != nil || !same(again.Get()) {
 		t.Errorf("got %+v, %v after a restart", again.Get(), err)
 	}
 	got := s.Get()
-	got.PaneWidths["details"] = 400
+	got.PaneWidths["details"], got.ColumnWidths["tags"] = 400, 64
 	if got := s.Get(); !same(got) {
-		t.Errorf("caller changed the stored settings to %v", got.PaneWidths)
+		t.Errorf("caller changed the stored settings to %v and %v", got.PaneWidths, got.ColumnWidths)
 	}
 }
 
 // An older Strongroom has written a file without them, and people edit it by
-// hand. What no pane can be is as if it was not there.
+// hand. What no pane or column can be is as if it was not there.
 func TestOddWidths(t *testing.T) {
 	type widths = map[string]int
-	for saved, want := range map[string]widths{
-		`{"theme":"dark","columns":["tags"]}`: {},
-		`{"paneWidths":null}`:                 {},
+	for saved, want := range map[string][2]widths{
+		`{"theme":"dark","columns":["tags"]}`:     {{}, {}},
+		`{"paneWidths":null,"columnWidths":null}`: {{}, {}},
 		// Of nothing that there is, too narrow, and too wide.
-		`{"paneWidths":{"tabs":300,"":300}}`:                   {},
-		`{"paneWidths":{"sidebar":199,"details":299}}`:         {},
-		`{"paneWidths":{"sidebar":-200,"details":0}}`:          {},
-		`{"paneWidths":{"sidebar":481,"details":99999999999}}`: {},
-		`{"paneWidths":{"details":2001}}`:                      {},
+		`{"paneWidths":{"tabs":300,"":300},"columnWidths":{"value":200,"name":300}}`:                                                             {{}, {}},
+		`{"paneWidths":{"sidebar":199,"details":299},"columnWidths":{"expires":79,"updated":87,"created":87,"type":115,"tags":63}}`:              {{}, {}},
+		`{"paneWidths":{"sidebar":-200,"details":0},"columnWidths":{"expires":-80,"updated":0}}`:                                                 {{}, {}},
+		`{"paneWidths":{"sidebar":481,"details":2001},"columnWidths":{"expires":481,"updated":481,"created":481,"type":481,"tags":99999999999}}`: {{}, {}},
 		// As narrow and as wide as each can be.
-		`{"paneWidths":{"sidebar":200,"details":300}}`:  {"sidebar": 200, "details": 300},
-		`{"paneWidths":{"sidebar":480,"details":2000}}`: {"sidebar": 480, "details": 2000},
-		`{"paneWidths":{"sidebar":480,"details":299}}`:  {"sidebar": 480},
+		`{"paneWidths":{"sidebar":200,"details":300},"columnWidths":{"expires":80,"updated":88,"created":88,"type":116,"tags":64}}`:      {{"sidebar": 200, "details": 300}, {"expires": 80, "updated": 88, "created": 88, "type": 116, "tags": 64}},
+		`{"paneWidths":{"sidebar":480,"details":2000},"columnWidths":{"expires":480,"updated":480,"created":480,"type":480,"tags":480}}`: {{"sidebar": 480, "details": 2000}, {"expires": 480, "updated": 480, "created": 480, "type": 480, "tags": 480}},
+		`{"paneWidths":{"sidebar":480,"details":299},"columnWidths":{"expires":80,"created":87}}`:                                        {{"sidebar": 480}, {"expires": 80}},
 	} {
 		path := filepath.Join(t.TempDir(), "settings.json")
 		if err := os.WriteFile(path, []byte(saved), 0o600); err != nil {
@@ -320,8 +322,8 @@ func TestOddWidths(t *testing.T) {
 		}
 		s, err := Open(path)
 		got := s.Get()
-		if err != nil || got.PaneWidths == nil || !maps.Equal(got.PaneWidths, want) {
-			t.Errorf("%s: got %v, %v, want %v", saved, got.PaneWidths, err, want)
+		if err != nil || got.PaneWidths == nil || got.ColumnWidths == nil || !maps.Equal(got.PaneWidths, want[0]) || !maps.Equal(got.ColumnWidths, want[1]) {
+			t.Errorf("%s: got %v and %v, %v, want %v", saved, got.PaneWidths, got.ColumnWidths, err, want)
 		}
 	}
 	// The rest of an older file is as it was.

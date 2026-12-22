@@ -489,9 +489,11 @@ type Settings struct {
 	// Folded are the subscriptions whose vaults the list leaves out, by tenant.
 	Folded map[string][]string `json:"folded"`
 	Rules  Rules               `json:"rules"`
-	// PaneWidths are how wide the user has made the panes of the window, in
-	// pixels: of store.PaneLimits. What is not there is as wide as it is by itself.
-	PaneWidths map[string]int `json:"paneWidths"`
+	// PaneWidths and ColumnWidths are how wide the user has made the panes of
+	// the window and the columns of the lists, in pixels: of store.PaneLimits
+	// and store.ColumnLimits. What is not there is as wide as it is by itself.
+	PaneWidths   map[string]int `json:"paneWidths"`
+	ColumnWidths map[string]int `json:"columnWidths"`
 }
 
 // Rules are the settings that the organization holds on this computer, for the
@@ -511,7 +513,7 @@ func (s *Service) Settings() Settings {
 	return Settings{
 		v.Theme, v.ClipboardSeconds, v.Pins, v.Columns, app.ID, string(app.Tenant), v.Updates, s.canInstall(), s.o.FromStore, s.o.Version, s.o.Demo, s.o.Notice, v.Folded,
 		Rules{rules.App, rules.Updates, rules.ClipboardSeconds, rules.NoFiles, rules.Unclear},
-		v.PaneWidths,
+		v.PaneWidths, v.ColumnWidths,
 	}
 }
 
@@ -559,6 +561,15 @@ func (s *Service) SetPaneWidth(pane string, width int) error {
 		return s.fail(nil, err)
 	}
 	return s.fail(nil, s.o.Store.SetPaneWidth(pane, width))
+}
+
+// SetColumnWidth does the same for a column of a vault's list, also for one
+// that the list does not show.
+func (s *Service) SetColumnWidth(column string, width int) error {
+	if err := checkWidth(store.ColumnLimits, "column", column, width); err != nil {
+		return s.fail(nil, err)
+	}
+	return s.fail(nil, s.o.Store.SetColumnWidth(column, width))
 }
 
 // checkWidth refuses a width for what limits do not have, and one that they
