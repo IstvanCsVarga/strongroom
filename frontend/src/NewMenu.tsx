@@ -28,7 +28,9 @@ export function NewMenu({ entries }: { entries: Entry[] }) {
         aria-haspopup="menu"
         aria-expanded={!!at}
         onClick={(e) => {
-          if (!closing.current) setAt(under(e.currentTarget));
+          // A click of the keyboard is the end of no press: e.detail counts the clicks of a pointer. The last press
+          // on this button may have ended somewhere else, and then no click has come for it.
+          if (!closing.current || !e.detail) setAt(under(e.currentTarget));
           closing.current = false;
         }}
       >

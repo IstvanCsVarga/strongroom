@@ -127,6 +127,21 @@ test("a button beside New secret opens a menu with what else can be made", async
   expect(go.CreateKey).not.toHaveBeenCalled();
 });
 
+// A press on the button closes the menu, and the click at the end of that press is left out: it would open the
+// menu again. A press that ends somewhere else has no click.
+test("after a press on the button of the menu that has ended elsewhere, the keyboard opens the menu", async () => {
+  const user = await open("payments-prod");
+  const button = await more();
+  await user.click(button);
+  await user.pointer([{ keys: "[MouseLeft>]", target: button }, { target: document.body }, { keys: "[/MouseLeft]", target: document.body }]);
+  expect(menu()).toBeNull();
+  button.focus();
+  await user.keyboard("{Enter}");
+  expect(menu()).toBeTruthy();
+  await user.click(button);
+  expect(menu()).toBeNull();
+});
+
 test("where nothing can be added, nothing else can be made either", async () => {
   go.Items.mockRejectedValue(trouble(Reason.NoRole));
   await open("payments-prod");
