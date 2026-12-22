@@ -196,15 +196,17 @@ func TestSeveralSayWhatTheyDo(t *testing.T) {
 	}
 
 	// Azure does not always say for how long, and a vault can keep some secrets
-	// and not others.
+	// and not others. The question promises no more than the least of them has,
+	// wherever the list has that one.
 	f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
 		if r.URL.Path != "/secrets" || r.Header.Get("Authorization") == "" {
 			return false
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"value":[
+			{"id":"https://payments-prod.vault.azure.net/secrets/a-month","attributes":{"enabled":true,"recoveryLevel":"Recoverable+Purgeable","recoverableDays":30}},
+			{"id":"https://payments-prod.vault.azure.net/secrets/a-week","attributes":{"enabled":true,"recoveryLevel":"CustomizedRecoverable+Purgeable","recoverableDays":7}},
 			{"id":"https://payments-prod.vault.azure.net/secrets/kept","attributes":{"enabled":true,"recoveryLevel":"Recoverable"}},
-			{"id":"https://payments-prod.vault.azure.net/secrets/kept-too","attributes":{"enabled":true,"recoveryLevel":"Recoverable+Purgeable","recoverableDays":30}},
 			{"id":"https://payments-prod.vault.azure.net/secrets/lost","attributes":{"enabled":true,"recoveryLevel":"Purgeable"}}]}`))
 		return true
 	}
@@ -213,7 +215,8 @@ func TestSeveralSayWhatTheyDo(t *testing.T) {
 		want  Question
 	}{
 		{[]string{"kept", "lost"}, Question{"Delete kept?", "In payments-prod, with all its versions. Everything that reads this secret stops working.\nFor some time it can be brought back.\nLeft out, because they could not be brought back: 1 (lost).", "Delete"}},
-		{[]string{"kept", "kept-too"}, Question{"Delete 2 secrets?", "In payments-prod, each with all its versions: kept, kept-too.\nEverything that reads these secrets stops working.\nFor some time they can be brought back.", "Delete"}},
+		{[]string{"kept", "a-month"}, Question{"Delete 2 secrets?", "In payments-prod, each with all its versions: a-month, kept.\nEverything that reads these secrets stops working.\nFor some time they can be brought back.", "Delete"}},
+		{[]string{"a-week", "a-month"}, Question{"Delete 2 secrets?", "In payments-prod, each with all its versions: a-month, a-week.\nEverything that reads these secrets stops working.\nFor 7 days they can be brought back.", "Delete"}},
 	} {
 		f.questions = nil
 		if got, err := remove(tt.names); got != nil || err != nil || !reflect.DeepEqual(f.questions, []Question{tt.want}) {
@@ -383,6 +386,65 @@ func TestSeveralOnlyWhatTheUserWasAsked(t *testing.T) {
 			t.Errorf("%s: sent %q", name, sent)
 		}
 	}
+
+	// The question has said for how long deleted secrets can be brought back.
+	// If that is another time by then, none of them is deleted.
+	f := signedIn(t)
+	f.answer = func(Question) bool {
+		f.azure.Change(func() { f.vaults[0].Keeps = 7 })
+		return true
+	}
+	got, err := f.DeleteSecrets(t.Context(), "payments-prod", names[:2])
+	if err != nil || !reflect.DeepEqual(got, &Changed{Meanwhile: names[:2]}) || len(f.changes()) != 0 {
+		t.Errorf("other days: got %+v, %v after %+v, sent %q", got, err, f.questions, f.changes())
+	}
+}
+
+// After the yes the list of the vault is read once more. If it does not come
+// then, nothing is changed: the list from before the question is not enough,
+// because nobody knows whether the secrets are still as it had them.
+func TestSeveralNeedTheListAfterTheYes(t *testing.T) {
+	for name, change := range atOnce {
+		f := signedIn(t)
+		f.answer = func(Question) bool {
+			f.azure.Change(func() { f.vaults[0].Refuse = fakeazure.NoRole })
+			// Only the list is refused. A secret would answer, and take its change.
+			f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+				if strings.HasPrefix(r.URL.Path, "/secrets/") && r.Header.Get("Authorization") != "" {
+					f.vaults[0].Refuse = "" // the fake is locked while it asks
+				}
+				return false
+			}
+			return true
+		}
+		got, err := change.do(f, t.Context(), []string{"api-key-00", "api-key-01"})
+		if got != nil || reason(err) != azure.NoRole || len(f.questions) != 1 {
+			t.Errorf("%s: got %+v, %v after %+v", name, got, err, f.questions)
+		}
+		if asked := f.asksFor("payments-prod"); len(f.changes()) != 0 || slices.ContainsFunc(asked, func(r string) bool { return r != "GET payments-prod /secrets" }) {
+			t.Errorf("%s: sent %q, and asked for %q", name, f.changes(), asked)
+		}
+	}
+}
+
+// Azure sends its list in pages, and what is on a page can shift while the
+// pages are read, so that one secret is on two of them. It is still one
+// secret: it is asked about once and sent once.
+func TestSeveralTakeASecretOnce(t *testing.T) {
+	for name, change := range atOnce {
+		f := signedIn(t)
+		f.azure.Change(func() {
+			s := f.vaults[0].Secrets
+			f.vaults[0].Secrets = append(s, s[0]) // on the first page and on the second
+		})
+		got, err := change.do(f, t.Context(), []string{"api-key-00", "api-key-01"})
+		if err != nil || !reflect.DeepEqual(got, &Changed{Done: []string{"api-key-00", "api-key-01"}}) {
+			t.Errorf("%s: got %+v, %v", name, got, err)
+		}
+		if sent := f.changes(); len(sent) != 2 || len(f.questions) != 1 || !strings.Contains(f.questions[0].Title, " 2 secrets?") || strings.Count(f.questions[0].Text, "api-key-00") != 1 {
+			t.Errorf("%s: asked %+v, sent %q", name, f.questions, sent)
+		}
+	}
 }
 
 // A secret can change while the others are on their way. It is looked at just
@@ -547,6 +609,14 @@ func TestSeveralThatTheUserStops(t *testing.T) {
 		}
 		if got, err := change.do(f, ctx, names); got != nil || err != nil || len(f.questions) != 0 || len(f.changes()) != 0 {
 			t.Errorf("%s, before the question: got %+v, %v, asked %+v, sent %q", name, got, err, f.questions, f.changes())
+		}
+
+		// Whoever stops it while the question is open has ended it, whatever the
+		// answer is: the yes does not undo the stop.
+		f = signedIn(t)
+		f.answer = func(Question) bool { f.StopCreating(); return true }
+		if got, err := change.do(f, ctx, names); err != nil || !reflect.DeepEqual(got, &Changed{Rest: names}) || len(f.questions) != 1 || len(f.changes()) != 0 {
+			t.Errorf("%s, during the question: got %+v, %v, asked %+v, sent %q", name, got, err, f.questions, f.changes())
 		}
 	}
 }
