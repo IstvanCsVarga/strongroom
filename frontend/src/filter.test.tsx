@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import type { Vault } from "./api";
 import { contoso, go, vault } from "./test/go";
@@ -270,6 +270,49 @@ test("Escape in the filter closes nothing else", async () => {
   expect(screen.getByRole("region", { name: "db-password" })).toBeTruthy();
   await user.keyboard("{Escape}");
   expect(screen.queryByRole("region", { name: "db-password" })).toBeNull();
+});
+
+// A press on a word or a gap of the panel gives the keyboard to no checkbox. Without it, the panel would not
+// hear a key, and Escape would close the details of the item behind it.
+test("the filter keeps the keyboard after a click beside its checkboxes, and Escape still closes only it", async () => {
+  const user = await begin();
+  await user.click(nav().getByRole("button", { name: "payments-prod" }));
+  await user.click(await screen.findByRole("row", { name: /^db-password\b/ }));
+  await user.click(button());
+  const boxes = within(panel()!).getAllByRole("checkbox");
+  await user.click(within(panel()!).getByText("Region"));
+  expect(document.activeElement).toBe(panel());
+  // Tab goes on to the checkboxes from there, and not to what is behind the panel.
+  await user.tab();
+  expect(document.activeElement).toBe(boxes[0]);
+  await user.click(within(panel()!).getByText("Region"));
+  await user.tab({ shift: true });
+  expect(document.activeElement).toBe(boxes.at(-1));
+  await user.click(within(panel()!).getByText("Region"));
+  await user.keyboard("{Escape}");
+  expect(panel()).toBeNull();
+  expect(screen.getByRole("region", { name: "db-password" })).toBeTruthy();
+  expect(document.activeElement).toBe(button());
+});
+
+// On a Mac, a press gives the keyboard to no checkbox either: the web view there takes it from whatever had it.
+test("the filter takes the keyboard when a click inside it has left that on nothing, and Escape is for it also without", async () => {
+  const user = await begin();
+  await user.click(nav().getByRole("button", { name: "payments-prod" }));
+  await user.click(await screen.findByRole("row", { name: /^db-password\b/ }));
+  await user.click(button());
+  act(() => (document.activeElement as HTMLElement).blur());
+  fireEvent.click(line("Development"));
+  expect(line("Development").checked).toBe(true);
+  expect(document.activeElement).toBe(panel());
+  // Whatever else leaves the keyboard on nothing, Escape still closes the panel, and not the details behind it.
+  act(() => panel()!.blur());
+  expect(document.activeElement).toBe(document.body);
+  await user.keyboard("{Escape}");
+  expect(panel()).toBeNull();
+  expect(screen.getByRole("region", { name: "db-password" })).toBeTruthy();
+  expect(document.activeElement).toBe(button());
+  expect(listed()).toEqual([["Development", ["people-dev", "sandbox"]]]);
 });
 
 test("a click outside the filter closes it and gives the keyboard back to its button", async () => {

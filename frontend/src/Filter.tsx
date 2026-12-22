@@ -115,30 +115,45 @@ function Panel({ all, on, choose, button, close }: Props & { button: RefObject<H
     document.addEventListener("contextmenu", elsewhere, true);
     // The field for the vaults takes the keyboard with its shortcut, and so does a vault or a dialog that opens.
     document.addEventListener("focusin", elsewhere, true);
+    // Escape is for the panel wherever the keyboard is, also if it is on nothing. The panel would not hear the
+    // key then, and the open vault would: it closes the details of an item with it.
+    const escape = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      latest.current();
+    };
+    document.addEventListener("keydown", escape, true);
     return () => {
       document.removeEventListener("click", elsewhere, true);
       document.removeEventListener("contextmenu", elsewhere, true);
       document.removeEventListener("focusin", elsewhere, true);
+      document.removeEventListener("keydown", escape, true);
     };
   }, []);
 
   const keys = (e: KeyboardEvent) => {
-    if (e.key === "Escape") {
-      e.stopPropagation(); // it also closes things in the open vault
-      close();
-    }
     if (e.key !== "Tab") return;
-    // Tab goes around in the panel, and not on to what the panel covers.
+    // Tab goes around in the panel, and not on to what the panel covers. From the panel itself it goes inside.
     const first = boxes()[0];
     const last = boxes().at(-1)!;
     const [from, to] = e.shiftKey ? [first, last] : [last, first];
-    if (e.target !== from) return;
+    if (e.target !== from && e.target !== panel.current) return;
     e.preventDefault();
     to.focus();
   };
 
+  // A press on a word or a gap gives the keyboard to no checkbox, and on a Mac a press on a checkbox does not
+  // either. The panel can hold it itself, so that Tab goes on inside, and takes it if a click has left it on nothing.
   return (
-    <div ref={panel} className="filters" role="dialog" aria-label="Filter the vaults" onKeyDown={keys}>
+    <div
+      ref={panel}
+      className="filters"
+      role="dialog"
+      aria-label="Filter the vaults"
+      tabIndex={-1}
+      onKeyDown={keys}
+      onClick={() => document.activeElement === document.body && panel.current!.focus()}
+    >
       {(Object.keys(by) as By[]).map((kind) => (
         <fieldset key={kind}>
           <legend>{kind}</legend>
