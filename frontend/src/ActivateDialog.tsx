@@ -72,7 +72,10 @@ export function ActivateDialog({ vault, found, hold, active, close }: Props) {
   const [busy, setBusy] = useState(false);
   const [trouble, setTrouble] = useState<Problem | null>(null);
   const [said, setSaid] = useState<Activation | null>(null); // what has become of a request after which the dialog stays
-  const [again, setAgain] = useState(false); // whether the roles were read once more, because Go did not know the one that was asked for
+  // Whether the roles are read once more, because Go did not know the one that was asked for. That begins a moment
+  // after the dialog has asked for it. Until then they are not the roles that Go has found when it looked again.
+  const [again, setAgain] = useState<"" | "asked" | "begun">("");
+  if (again === "asked" && (found.busy || !roles.length)) setAgain("begun");
   const unsure = useRef(false); // whether a request has got no clear answer here, so that a role may be active
   const submit = useRef<HTMLButtonElement>(null);
   const time = useRef<HTMLSelectElement>(null);
@@ -91,9 +94,9 @@ export function ActivateDialog({ vault, found, hold, active, close }: Props) {
   const forget = () => {
     setTrouble(null);
     setSaid(null);
-    setAgain(false);
+    setAgain("");
   };
-  const ready = !busy && !found.busy && !!role;
+  const ready = !busy && !found.busy && again !== "asked" && !!role;
 
   // Go asks the user before it sends anything, and checks all that it gets here.
   const activate = (e: FormEvent) => {
@@ -116,7 +119,7 @@ export function ActivateDialog({ vault, found, hold, active, close }: Props) {
         // sent the request.
         const p = (e as { cause?: unknown } | undefined)?.cause ? problem(e) : { ...problem(e), reason: Reason.Unsure };
         if (unknown(p)) {
-          setAgain(true);
+          setAgain("asked");
           return found.reload();
         }
         setTrouble(p);
@@ -207,20 +210,22 @@ export function ActivateDialog({ vault, found, hold, active, close }: Props) {
           </div>
         )}
         <div role="status" className="outcome">
-          {again &&
-            (found.busy ? (
-              <p key="looking" ref={reveal}>
-                Looking for the roles again…
+          {/* Whenever the roles are read, and not only if this dialog has asked for it: there is nothing to choose
+              until Go has answered. */}
+          {found.busy || again === "asked" ? (
+            <p key="looking" ref={reveal}>
+              Looking for the roles again…
+            </p>
+          ) : (
+            again &&
+            found.value && (
+              <p key="looked" ref={reveal}>
+                {role
+                  ? "Strongroom has looked for the roles again, because it did not know this one any more. Check which one is chosen, then activate it."
+                  : `Strongroom has looked for the roles again, and there is none left that you can activate for ${vault}.`}
               </p>
-            ) : (
-              found.value && (
-                <p key="looked" ref={reveal}>
-                  {role
-                    ? "Strongroom has looked for the roles again, because it did not know this one any more. Check which one is chosen, then activate it."
-                    : `Strongroom has looked for the roles again, and there is none left that you can activate for ${vault}.`}
-                </p>
-              )
-            ))}
+            )
+          )}
           {said && !tooLong && !noReason && <p ref={reveal}>{said.message}</p>}
         </div>
         <div className="buttons">

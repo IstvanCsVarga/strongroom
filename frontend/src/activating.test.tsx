@@ -1012,6 +1012,35 @@ test("if Go finds no role then, there is nothing to activate, and the refusal do
   expect(ways()).toEqual(["Give yourself access", "Try again"]);
 });
 
+// Go begins to look a moment after its no. The roles that the dialog has until then are the ones that Go does not know.
+test("between Go's no to a role that it does not know and its look for the roles, there is nothing to send", async () => {
+  const user = await asked();
+  go.ActivateRole.mockRejectedValueOnce(trouble(Reason.UnknownRole));
+  go.EligibleRoles.mockImplementationOnce(() => new Promise(() => {}));
+  const was: (string | null)[] = [];
+  const watch = new MutationObserver((changes) => was.push(...changes.map((c) => c.oldValue)));
+  watch.observe(send(), { attributes: true, attributeFilter: ["aria-disabled"], attributeOldValue: true });
+  await user.click(send());
+  await waitFor(() => expect(said()).toBe("Looking for the roles again…"));
+  was.push(...watch.takeRecords().map((c) => c.oldValue));
+  watch.disconnect();
+  expect(was).toEqual(["false"]); // the button went off when the request was sent, and has not come on since
+});
+
+// The refusal still offers the roles that Go is about to forget, so the dialog can be opened again meanwhile.
+test("a dialog that is opened while Go looks for the roles says that Go is looking, and waits for what it finds", async () => {
+  const { user, answer } = await forgotten();
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.click(await offer());
+  expect(said()).toBe("Looking for the roles again…");
+  expect(send().getAttribute("aria-disabled")).toBe("true");
+  await answer({ roles: [{ ...narrow, handle: "Aa11Bb" }], problem: null });
+  expect(said()).toBe(""); // nobody has asked this dialog for a role yet
+  await user.click(send());
+  expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Aa11Bb", 60, ""]);
+});
+
 test("if Go cannot look for the roles then, the dialog says why and tries again", async () => {
   const { user, fail } = await forgotten();
   await fail(trouble(Reason.Unreachable));
@@ -1055,10 +1084,10 @@ test("what comes of a request is brought into view, and so is what went wrong", 
   go.EligibleRoles.mockRejectedValueOnce(trouble(Reason.Unreachable));
   await user.click(send());
   const alert = await box().findByRole("alert");
-  expect(shown().slice(-2)).toEqual(["Looking for the roles again…", alert.textContent]);
+  expect(shown()).toEqual(["Looking for the roles again…", alert.textContent]); // and never that Go has looked, before it has
   await user.click(within(alert).getByRole("button", { name: "Try again" }));
   await waitFor(() => expect(said()).toBe(lookedAgain));
-  expect(shown().slice(-2)).toEqual(["Looking for the roles again…", lookedAgain]);
+  expect(shown()).toEqual(["Looking for the roles again…", lookedAgain]);
 });
 
 test("where Azure wants a new sign-in for the request, the dialog offers it, and nothing is sent by itself afterwards", async () => {
