@@ -838,7 +838,10 @@ test("after a no the dialog closes as any other, and the vault is not read again
 });
 
 // Whoever manages a vault writes what is in its access policies, and Go's words can quote Azure.
-test.each([true, false])("text from Go about an access policy is never markup: changed %s", async (changed) => {
+test.each([
+  ["after a change", true],
+  ["where the policy allows it already", false],
+])("text from Go about an access policy is never markup: %s", async (_, changed) => {
   const evil = `<img src=x onerror="document.title='owned'"><b>bold</b>`;
   const user = await asked();
   go.AllowMe.mockRejectedValueOnce(trouble(Reason.Other, { message: evil }));
