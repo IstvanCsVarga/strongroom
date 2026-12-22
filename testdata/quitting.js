@@ -1,6 +1,6 @@
 // Copies secrets to other vaults in the app's own page. While they are on their
 // way, the test quits the app and closes its window, and answers the questions
-// of the system.
+// of the system: twice with no, and then with yes.
 import { click, find, report, run, wait } from "/person.js";
 
 // copy sends the secrets of the vault to another one, and waits until the
@@ -37,4 +37,11 @@ run(async () => {
   await report("close");
   await report("press Cancel at once");
   await report(`after closing: ${await copied()}`);
+
+  // After a yes the app is gone, and this page with it. It only gets further
+  // if the app has stayed.
+  await copy("web-stg");
+  await report("quit");
+  await report("press Quit");
+  await report(`after a yes: ${await copied()}`);
 });

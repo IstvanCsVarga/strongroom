@@ -122,10 +122,13 @@ func (r reports) Open(name string) (fs.File, error) {
 				text += ": " + err.Error()
 			}
 		}
-		// As the menu and the button of the window do it.
+		// As the menu does it.
 		if text == "quit" {
 			application.Get().Quit()
 		}
+		// This is Wails' own way to close a window. It begins where Wails has
+		// heard of the button of the window, so what each system does between
+		// that button and Wails is not tried here.
 		if text == "close" {
 			for _, window := range application.Get().Window.GetAll() {
 				window.Close()
@@ -251,6 +254,17 @@ func needAlerts(t *testing.T) {
 // once it is done. The app then runs until quit.
 func watch(t *testing.T, page, target string, each func(name string)) (said map[string]string, quit func() (logs string)) {
 	t.Helper()
+	said, quit = follow(t, page, target, each)
+	if _, ok := said["done"]; !ok {
+		t.Error("the page did not survive, so it left the app or crashed, or another window was in front of it: a page that nobody sees stands still")
+	}
+	return said, quit
+}
+
+// follow is watch for a page that may be gone before it is done, because it
+// has the app quit.
+func follow(t *testing.T, page, target string, each func(name string)) (said map[string]string, quit func() (logs string)) {
+	t.Helper()
 	for _, folder := range webFolders() { // what an earlier run has left there says nothing about this one
 		err := os.RemoveAll(folder)
 		for i := 0; err != nil && i < 100; i++ { // Windows waits for the last of its web view to end
@@ -301,9 +315,6 @@ func watch(t *testing.T, page, target string, each func(name string)) (said map[
 		}
 	}
 	silence.Stop()
-	if _, ok := said["done"]; !ok {
-		t.Error("the page did not survive, so it left the app or crashed, or another window was in front of it: a page that nobody sees stands still")
-	}
 	return said, func() string {
 		fmt.Fprintln(in, "quit")
 		if err := app.Wait(); err != nil {
@@ -436,10 +447,11 @@ func TestChangesInTheWindow(t *testing.T) {
 
 // Quitting cuts off the secret that is on its way to another vault. So whoever
 // quits the app or closes its window meanwhile is asked first. After a no the
-// copy goes on, and the page says what has come of it.
+// copy goes on, and the page says what has come of it. After a yes the app
+// quits, and its page is gone before it can say anything more.
 func TestQuittingInTheWindow(t *testing.T) {
 	needAlerts(t)
-	said, quit := watch(t, "quitting", fmt.Sprintf("quitting-%d", os.Getpid()), func(string) {})
+	said, quit := follow(t, "quitting", fmt.Sprintf("quitting-%d", os.Getpid()), func(string) {})
 	for name, want := range map[string]string{
 		"broken": "", "after quitting": "15 secrets were copied to sandbox.", "after closing": "15 secrets were copied to web-dev.",
 	} {
@@ -452,7 +464,15 @@ func TestQuittingInTheWindow(t *testing.T) {
 			t.Errorf("before %s the question was %q", button, asked)
 		}
 	}
-	quit()
+	// The app may be gone before it has printed what it was asked.
+	if asked, ok := said["asked before Quit"]; ok && !strings.HasPrefix(asked, "Quit while secrets are copied?") {
+		t.Errorf("before Quit the question was %q", asked)
+	}
+	_, done := said["done"]
+	if stayed, ok := said["after a yes"]; ok || done {
+		t.Errorf("after a yes the app was still there, and its page said %q", stayed)
+	}
+	quit() // which also wants the app to have ended well
 }
 
 // A script that gets into the page must not be able to send anything anywhere.
