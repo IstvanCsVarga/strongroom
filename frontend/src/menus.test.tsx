@@ -750,6 +750,32 @@ test.each(["{Shift>}{F10}{/Shift}", "{ContextMenu}"])("%s opens the menu of the 
   expect(details("db-password")).toBeNull();
 });
 
+// The keys beside an entry are not a part of its name, so a screen reader hears of them in the way made for that.
+test("a screen reader hears the shortcuts that a menu shows", async () => {
+  const user = await open("payments-prod");
+  await rightClick(user, await row("db-password"));
+  expect(entries().slice(0, 2)).toEqual(["Copy valueCtrl+Shift+C", "Show value"]);
+  expect(entry("Copy value").getAttribute("aria-keyshortcuts")).toBe("Control+Shift+C");
+  expect(within(entry("Copy value")).getByText("Ctrl+Shift+C").getAttribute("aria-hidden")).toBe("true");
+  expect(entry("Show value").hasAttribute("aria-keyshortcuts")).toBe(false);
+  await user.click(vault("web-prod"));
+  // Only the tab that shows closes with a key.
+  await rightClick(user, tab("web-prod"));
+  expect(entry("Close").getAttribute("aria-keyshortcuts")).toBe("Control+W");
+  await rightClick(user, tab("payments-prod"));
+  expect(entries()).toEqual(["Close", "Close the others"]);
+  expect(entry("Close").hasAttribute("aria-keyshortcuts")).toBe(false);
+});
+
+test("a Mac's shortcuts are shown and spoken with its own keys", async () => {
+  vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)" });
+  vi.resetModules();
+  const { shortcut, spoken } = await import("./hooks");
+  vi.unstubAllGlobals();
+  expect([shortcut("mod", "shift", "C"), spoken("mod", "shift", "C")]).toEqual(["⌘⇧C", "Meta+Shift+C"]);
+  expect([shortcut("mod", "W"), spoken("mod", "W")]).toEqual(["⌘W", "Meta+W"]);
+});
+
 // As in a menu of the system. The keys beside an entry are those that do the same when no menu is open.
 test("the shortcuts that a menu shows are for when it is closed", async () => {
   const user = await open("payments-prod");

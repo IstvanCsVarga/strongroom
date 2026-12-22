@@ -187,3 +187,6 @@ export const enter = (field: HTMLInputElement | null) => {
 /** shortcut writes a shortcut the way the system does. */
 export const shortcut = (...keys: string[]) =>
   mac ? keys.map((k) => ({ mod: "⌘", shift: "⇧" })[k] ?? k).join("") : keys.map((k) => ({ mod: "Ctrl", shift: "Shift" })[k] ?? k).join("+");
+
+/** spoken writes the same shortcut the way aria-keyshortcuts takes it, which is how a screen reader gets to say it. */
+export const spoken = (...keys: string[]) => keys.map((k) => ({ mod: mac ? "Meta" : "Control", shift: "Shift" })[k] ?? k).join("+");

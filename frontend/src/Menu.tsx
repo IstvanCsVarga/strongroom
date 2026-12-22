@@ -1,12 +1,13 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
+import { shortcut, spoken } from "./hooks";
 
 /** Entry is a line of a menu. It does what a button does, and is called the same. */
 export type Entry = {
   label: string;
   run: () => void;
-  /** keys is the shortcut for the same. */
-  keys?: string;
+  /** keys are the shortcut for the same, as shortcut takes them. */
+  keys?: string[];
   /** off is for what its button would not do now either, and why is what that button says about it. */
   off?: boolean;
   why?: string;
@@ -154,9 +155,19 @@ export function Menu({ label, at, entries, close }: Props) {
         <Fragment key={i}>
           {i > 0 && <div role="separator" />}
           {group.map((entry, j) => (
-            <button key={j} role="menuitem" tabIndex={-1} className={entry.danger ? "danger" : undefined} aria-disabled={entry.off} title={entry.why} onPointerMove={(e) => e.currentTarget.focus({ preventScroll: true })} onClick={() => choose(entry)}>
+            <button
+              key={j}
+              role="menuitem"
+              tabIndex={-1}
+              className={entry.danger ? "danger" : undefined}
+              aria-disabled={entry.off}
+              aria-keyshortcuts={entry.keys && spoken(...entry.keys)}
+              title={entry.why}
+              onPointerMove={(e) => e.currentTarget.focus({ preventScroll: true })}
+              onClick={() => choose(entry)}
+            >
               <span>{entry.label}</span>
-              {entry.keys && <kbd aria-hidden="true">{entry.keys}</kbd>}
+              {entry.keys && <kbd aria-hidden="true">{shortcut(...entry.keys)}</kbd>}
             </button>
           ))}
         </Fragment>

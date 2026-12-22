@@ -327,7 +327,7 @@ function Value({ vault, name, version, older, offer }: { vault: string; name: st
   now.current = { copy, show, hide };
   useLayoutEffect(() => {
     offer([
-      { label: "Copy value", keys: shortcut("mod", "shift", "C"), run: () => now.current.copy() },
+      { label: "Copy value", keys: ["mod", "shift", "C"], run: () => now.current.copy() },
       { label: hidden ? "Show value" : "Hide value", run: () => (hidden ? now.current.show() : now.current.hide()) },
     ]);
   }, [hidden]);

@@ -1160,13 +1160,15 @@ button.quiet:hover {
 .menu kbd {
   flex: none;
 }
+.menu button:focus kbd {
+  color: inherit; /* the muted one is too faint on the colour of what is selected */
+}
 .menu .danger {
   color: var(--danger);
 }
 .menu [role="separator"] {
-  height: 1px;
   margin: 4px 0;
-  background: var(--line);
+  border-top: 1px solid var(--line); /* a border, which high contrast keeps */
 }
 
 /* Dialogs */

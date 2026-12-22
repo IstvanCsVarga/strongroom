@@ -157,7 +157,7 @@ export function Workspace({ notices }: { notices: ReactNode }) {
           at={menu.at}
           entries={[
             [
-              { label: "Close", keys: menu.tab === active ? shortcut("mod", "W") : undefined, run: () => close(menu.tab) },
+              { label: "Close", keys: menu.tab === active ? ["mod", "W"] : undefined, run: () => close(menu.tab) },
               tabs.length > 1 && { label: "Close the others", run: () => close(...tabs.filter((t) => t !== menu.tab)) },
             ],
           ]}
