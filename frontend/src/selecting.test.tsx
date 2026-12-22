@@ -258,6 +258,41 @@ test("Ctrl and A are for the list only while it has the keyboard, and for a fiel
   expect(details("signing")).toBeTruthy();
 });
 
+// The browser would mark all the text of the dialog, which nobody can do anything with. After a click on that text
+// the keyboard is in nothing, and the key goes to the page as a whole.
+test.each(systems)("on $system, $key and A in a dialog select the text of a field, and nothing anywhere else", async ({ key, start }) => {
+  const user = await start();
+  await row("api-token");
+  await user.click(screen.getByRole("button", { name: "New secret" }));
+  const dialog = screen.getByRole("dialog", { name: "New secret in payments-prod" });
+  const [mod, other] = key === "Meta" ? ["metaKey", "ctrlKey"] : ["ctrlKey", "metaKey"];
+  const all = (on: Element, more = {}) => fireEvent.keyDown(on, { key: "a", code: "KeyA", [mod]: true, ...more });
+  await user.click(within(dialog).getByRole("checkbox", { name: "Expires" }));
+  const fields = ["Name", "Value", "Content type"].map((label) => within(dialog).getByLabelText(label));
+  for (const field of fields) expect(all(field), field.id).toBe(true); // the field selects its own text
+  const elsewhere = [within(dialog).getByRole("button", { name: "Cancel" }), within(dialog).getByRole("checkbox", { name: "Enabled" }), within(dialog).getByLabelText("Expires, date and time"), dialog, document.body];
+  for (const [i, there] of elsewhere.entries()) expect(all(there), `${i}`).toBe(false);
+  // The list is behind the dialog, and the key is not for it.
+  expect(selected()).toEqual([]);
+  // The other key is not the one, nor is it with another key.
+  expect(fireEvent.keyDown(document.body, { key: "a", code: "KeyA", [other]: true })).toBe(true);
+  expect(all(document.body, { altKey: true })).toBe(true);
+  expect(all(document.body, { shiftKey: true })).toBe(true);
+  if (key === "Control") {
+    // What the browser does with it, as far as a test can tell.
+    await user.type(fields[0], "smtp-login");
+    await user.keyboard("{Control>}a{/Control}");
+    expect(fields[0]).toHaveProperty("selectionStart", 0);
+    expect(fields[0]).toHaveProperty("selectionEnd", 10);
+    await user.click(within(dialog).getByRole("checkbox", { name: "Enabled" }));
+    await user.keyboard("{Control>}a{/Control}");
+    expect(document.getSelection()!.isCollapsed).toBe(true);
+  }
+  // It is the dialog's rule, and goes with it.
+  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  expect(all(document.body)).toBe(true);
+});
+
 // The way from the search into the list selects the first row, for the arrows to go on from. That is for a list with nothing selected.
 test("going from the search into the list leaves several selected rows as they are", async () => {
   const user = await open("payments-prod");

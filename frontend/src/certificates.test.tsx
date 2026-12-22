@@ -788,8 +788,8 @@ test("giving up while Go looks and asks has the vault read again, and that vault
   expect(screen.queryByText("Azure has made the certificate tls.")).toBeNull(); // nobody has waited for these words
   expect(web.queryByText(/tls/)).toBeNull();
   expect(web.queryByRole("row", { selected: true })).toBeNull();
-  // The vault that was asked says it, where it is.
-  await user.click(screen.getByRole("tab", { name: "payments-prod" }));
+  // The vault that was asked says it, where it is, and its tab says that there is something.
+  await user.click(screen.getByRole("tab", { name: "payments-prod, not looked at yet" }));
   const told = screen.getByText("The certificate tls was created.").closest("p")!;
   expect([told.className, !!told.closest("[role=status]"), !!told.closest("[role=tabpanel]")!.getAttribute("aria-label")]).toEqual(["partly done", true, true]);
   expect(told.closest("[role=tabpanel]")!.getAttribute("aria-label")).toBe("payments-prod");
@@ -1773,8 +1773,8 @@ test("giving up while Go asks about an import has the vault read again, and that
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(web.queryByText(/tls/)).toBeNull();
   expect(web.queryByRole("row", { selected: true })).toBeNull();
-  // The vault that was asked says it, where it is.
-  await user.click(screen.getByRole("tab", { name: "payments-prod" }));
+  // The vault that was asked says it, where it is, and its tab says that there is something.
+  await user.click(screen.getByRole("tab", { name: "payments-prod, not looked at yet" }));
   const told = screen.getByText("The certificate tls was imported.").closest("p")!;
   expect([told.className, !!told.closest("[role=status]"), told.closest("[role=tabpanel]")!.getAttribute("aria-label")]).toEqual(["partly done", true, "payments-prod"]);
   expect(rows()).toContain("tls");

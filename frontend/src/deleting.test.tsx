@@ -143,8 +143,8 @@ test("a deleted secret is brought back, and opened", async () => {
   await user.click(within(first).getByRole("button", { name: "Bring old-login back" }));
   await user.click(within(second).getByRole("button", { name: "Bring older-login back" })); // one at a time
   expect(go.RecoverSecret).toHaveBeenCalledExactlyOnceWith("payments-prod", "old-login");
-  // The question is still open then, and the answer may be a no.
-  expect(box().getByRole("status").textContent).toBe("Bringing old-login back, once you have said yes…");
+  // Go asks first, and the answer may be a no.
+  expect(box().getByRole("status").textContent).toBe("Bringing old-login back after your yes…");
   await act(async () => answer());
   await closed();
   expect(await screen.findByRole("region", { name: "old-login" })).toBeTruthy();
@@ -195,6 +195,47 @@ test("a bring-back that is on its way goes on when the deleted items are closed,
   }
 });
 
+// They close by themselves for whoever has waited in front of them. Whoever has closed them and opened them again
+// meanwhile is reading the list, and has asked for nothing since.
+test.each([
+  ["a secret", "Bring old-login back", go.RecoverSecret, go.DeletedSecrets, "old-login is back."],
+  ["a key", "Bring the key old-signing back", go.RecoverKey, go.DeletedKeys, "The key old-signing is back."],
+  ["a certificate", "Bring the certificate old-site back", go.RecoverCertificate, go.DeletedCertificates, "The certificate old-site is back, with its key and its secret."],
+] as const)("a bring-back of %s that ends after the deleted items were closed and opened again leaves them open, and they say that it is back", async (kind, name, call, list, says) => {
+  const user = await open("payments-prod", "db-password");
+  everything();
+  await bin(user);
+  let answer!: () => void;
+  const real = call.getMockImplementation()!;
+  call.mockImplementationOnce((...args) => new Promise((resolve) => (answer = () => resolve(real(...args)))) as never);
+  await user.click(await box().findByRole("button", { name }));
+  await leave(user);
+  await closed();
+  await bin(user);
+  await box().findByText("old-site");
+  expect(box().getAllByRole("listitem")).toHaveLength(4);
+  const lists = list.mock.calls.length;
+  list.mockResolvedValue((await list.getMockImplementation()!("payments-prod"))!.filter((d) => !name.includes(d.name))); // Azure does not keep it any more
+  await act(async () => answer());
+  expect(screen.getByRole("dialog", { name: "Deleted items in payments-prod" })).toBeTruthy();
+  expect(box().getByRole("status").textContent).toBe(says);
+  // Its kind is read again, and the list is what Azure keeps now.
+  await waitFor(() => expect(box().getAllByRole("listitem")).toHaveLength(3));
+  expect(list.mock.calls.length).toBe(lists + 1);
+  expect(box().queryByRole("button", { name })).toBeNull();
+  // What is purged next is what the dialog says then. One of the three goes on to that.
+  if (kind === "a secret") {
+    await user.click(box().getByRole("button", { name: "Purge older-login" }));
+    await waitFor(() => expect(box().getByRole("status").textContent).toBe("older-login was purged. Its name is free again."));
+  }
+  // The vault behind it was read again, and the next time begins without any of this.
+  await leave(user);
+  await closed();
+  await waitFor(() => expect(rows()).toContain(name.split(" ").at(-2)));
+  await user.click(screen.getByTitle("Deleted items"));
+  expect(box().getByRole("status").textContent).toBe("");
+});
+
 // What is done afterwards says nothing about the bring-back before it, which may have got through.
 test("closing looks at the vault after a bring-back that may have worked, whatever came after it", async () => {
   const user = await open("payments-prod");
@@ -222,7 +263,7 @@ test("a purged secret leaves the deleted ones, and the window says that its name
   await user.click(box().getByRole("button", { name: "Bring older-login back" }));
   expect(go.PurgeSecret).toHaveBeenCalledExactlyOnceWith("payments-prod", "old-login");
   expect(go.RecoverSecret).not.toHaveBeenCalled();
-  expect(box().getByRole("status").textContent).toBe("Purging old-login, once you have said yes…");
+  expect(box().getByRole("status").textContent).toBe("Purging old-login after your yes…");
   await act(async () => answer());
   expect(box().getByRole("status").textContent).toBe("old-login was purged. Its name is free again.");
   expect(box().getAllByRole("listitem").map((li) => within(li).getByRole("button", { name: /^Purge/ }).getAttribute("aria-label"))).toEqual(["Purge older-login"]);
@@ -372,7 +413,7 @@ test("a purge that is on its way shows when the deleted items are opened again, 
   await leave(user);
   await closed();
   await bin(user);
-  expect(box().getByRole("status").textContent).toBe("Purging old-login, once you have said yes…");
+  expect(box().getByRole("status").textContent).toBe("Purging old-login after your yes…");
   for (const name of ["Purge old-login", "Purge older-login", "Bring old-login back", "Bring older-login back"]) {
     expect(box().getByRole("button", { name }).getAttribute("aria-disabled"), name).toBe("true");
     await user.click(box().getByRole("button", { name }));
@@ -384,6 +425,30 @@ test("a purge that is on its way shows when the deleted items are opened again, 
   expect(screen.getAllByText("old-login was purged. Its name is free again.")).toEqual([box().getByRole("status")]);
   expect(box().getAllByRole("listitem")).toHaveLength(1);
   expect(box().getByRole("button", { name: "Purge older-login" }).getAttribute("aria-disabled")).toBe("false");
+});
+
+// Go asks before it changes anything, and does not tell the window when it has asked. The deleted items can be opened
+// again minutes after the yes, while Azure is still at it. So what they say meanwhile has to be true before the yes
+// and after it: nothing that the yes is still to come, and nothing that it was given.
+test("what the deleted items say of a purge or a bring-back that is on its way is true before the yes and after it", async () => {
+  const user = await open("payments-prod");
+  for (const [name, call, says] of [
+    ["Purge old-login", go.PurgeSecret, "Purging old-login after your yes…"],
+    ["Bring old-login back", go.RecoverSecret, "Bringing old-login back after your yes…"],
+  ] as const) {
+    await bin(user);
+    let answer!: (yes: boolean) => void;
+    call.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)) as never);
+    await user.click(box().getByRole("button", { name }));
+    expect(box().getByRole("status").textContent, name).toBe(says);
+    await leave(user);
+    await closed();
+    await bin(user);
+    expect(box().getByRole("status").textContent, name).toBe(says);
+    await act(async () => answer(false));
+    await leave(user);
+    await closed();
+  }
 });
 
 // What Go has to say about it is for the dialog, with what the user can do about it. The vault says that there is something.
@@ -502,7 +567,7 @@ test("while a purge or a bring-back is on its way and the deleted items are clos
     // Whoever opens the deleted items again hears it there, and whoever leaves them again hears it in the vault.
     await bin(user);
     expect(screen.queryByText(busy), name).toBeNull();
-    expect(box().getByRole("status").textContent, name).toBe(`${busy.slice(0, -1)}, once you have said yes…`);
+    expect(box().getByRole("status").textContent, name).toBe(`${busy.slice(0, -1)} after your yes…`);
     await leave(user);
     await closed();
     expect(screen.getByText(busy), name).toBeTruthy();
@@ -618,7 +683,7 @@ test("a purge goes on while its vault is behind another one, and is not given up
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(cancelled).not.toContain("PurgeSecret");
   await act(async () => answer(true));
-  await user.click(screen.getByRole("tab", { name: "payments-prod" }));
+  await user.click(screen.getByRole("tab", { name: "payments-prod, not looked at yet" })); // the vault has said so behind the other one
   expect(box().getByRole("status").textContent).toBe("old-login was purged. Its name is free again.");
   await box().findByText("older-login");
   expect(box().getAllByRole("listitem")).toHaveLength(1);
@@ -644,7 +709,7 @@ test("a bring-back goes on while its vault is behind another one, and is not giv
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(cancelled).not.toContain("RecoverSecret");
   await act(async () => answer(false));
-  await user.click(screen.getByRole("tab", { name: "payments-prod" }));
+  await user.click(screen.getByRole("tab", { name: "payments-prod, not looked at yet" })); // the vault has said behind the other one that it was on its way
   await user.click(box().getByRole("button", { name: "Bring older-login back" }));
   await leave(user);
   await user.click(screen.getByTitle(/^Close payments-prod/));
@@ -868,7 +933,7 @@ test("what went wrong before is not on screen while the next purge or bring-back
     let answer!: () => void;
     call.mockImplementationOnce(() => new Promise((resolve) => (answer = () => resolve(false))) as never);
     await user.click(box().getByRole("button", { name }));
-    expect(box().getByRole("status").textContent).toMatch(/older-login.*once you have said yes…$/);
+    expect(box().getByRole("status").textContent).toMatch(/older-login.* after your yes…$/);
     expect(box().queryByRole("alert")).toBeNull();
     await act(async () => answer());
     expect(box().getByRole("status").textContent).toBe("");

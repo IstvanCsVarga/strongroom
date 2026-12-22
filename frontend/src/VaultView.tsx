@@ -74,6 +74,8 @@ type Props = {
   /** copied says that a vault may have new secrets. */
   copied: (vault: string) => void;
   active: boolean;
+  /** missed says that the vault has said what has come of something while another one was in view. */
+  missed: () => void;
   room: number; // how wide the vault is
   visits: number; // changes when the user opens a vault
   goal: Goal | null; // the last item in this vault that they had the address of
@@ -98,7 +100,7 @@ function report({ file, saved, left, formulas, refused }: Saved) {
 }
 
 /** VaultView is an open vault. While another tab is active it stays, but hidden. */
-export function VaultView({ name, vault, vaults, stale, copied, active, room, visits, goal, due, delay, doubts, doubting }: Props) {
+export function VaultView({ name, vault, vaults, stale, copied, active, missed, room, visits, goal, due, delay, doubts, doubting }: Props) {
   const app = useContext(AppContext);
   const { lists, again, refresh, check, looks, changed, removed } = useItems(name, app.session.connection);
   const [kind, setKind] = useState(Kind.$zero);
@@ -138,6 +140,15 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
   // something in doubt says so again when it is opened, since it is read then.
   const [lines, setLines] = useState<Line[]>(() => doubts.map(unsure));
   const tell = (these: Line[]) => setLines((old) => [...old.filter((t) => !these.some((now) => thing(now) === thing(t))), ...these]);
+  // All three can come while another vault is in view, minutes after what they are about was asked for. Nobody sees
+  // them there, so the tab of the vault is marked until the user looks. Only what is said anew counts for that: not
+  // a line that goes, nor one that a reading of the vault leaves as it was.
+  const voiced = [news, word, ...lines].flatMap((it) => it?.text ?? []);
+  const heard = useRef(voiced); // what it said the last time
+  useEffect(() => {
+    if (!active && voiced.some((text) => !heard.current.includes(text))) missed();
+    heard.current = voiced;
+  }, [voiced.join("\n")]);
   const [looking, look] = useState(false); // at what was deleted
   const [guarded, guard] = useState(false); // looking at how the vault is protected
   const [made, setMade] = useState(""); // the last version that the user has added
