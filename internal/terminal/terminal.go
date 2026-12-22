@@ -9,11 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"unicode/utf16"
@@ -210,17 +208,6 @@ func with(env, more []string) []string {
 // it, and one more zero at the end.
 func block(env []string) []uint16 {
 	return utf16.Encode([]rune(strings.Join(env, "\x00") + "\x00\x00"))
-}
-
-// Open starts the system's terminal for the values, and returns the names of
-// the variables that it has there.
-func Open(v Values) ([]string, error) {
-	home, _ := os.UserHomeDir() // without one, the terminal starts where Strongroom is
-	find := func(program string) string {
-		found, _ := exec.LookPath(program)
-		return found
-	}
-	return open(System{OS: runtime.GOOS, Find: find, Terminal: os.Getenv("TERMINAL"), Root: os.Getenv("SystemRoot"), Home: home}, v, start)
 }
 
 // open writes the script, if the system takes one, into a new folder that only

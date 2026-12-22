@@ -350,9 +350,13 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
     );
   };
   // The page names the vault and nothing else. Go says which variables the terminal has.
+  // In the demo it opens none, because the vaults are made up, and says which ones a terminal would have.
   const terminal = () => {
     setNews(null);
-    service.OpenTerminal(name).then((names) => setNews({ text: `A terminal opens for ${name}. It has ${(names ?? []).join(", ").replace(/, (\w+)$/, " and $1")} set.` }), app.fail);
+    service.OpenTerminal(name).then((names) => {
+      const set = (names ?? []).join(", ").replace(/, (\w+)$/, " and $1");
+      setNews({ text: app.settings.demo ? `The demo opens no terminal. One would have ${set} set.` : `A terminal opens for ${name}. It has ${set} set.` });
+    }, app.fail);
   };
   useKeys(
     active

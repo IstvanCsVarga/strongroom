@@ -1,16 +1,14 @@
 package main
 
 import (
-	"go/ast"
-	"go/build"
-	"go/parser"
-	"go/token"
+	"cmp"
+	"encoding/json"
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -28,40 +26,44 @@ func TestServerModeNeedsTheDemo(t *testing.T) {
 	}
 }
 
-// With the server tag, whoever can reach the port uses the page, from any
-// computer. A terminal would open on this one, in front of somebody else. So
-// no file of that build names what starts one, and one file of the others does.
-func TestTheServerOpensNoTerminal(t *testing.T) {
-	opening := func(tags ...string) []string {
-		t.Helper()
-		with := build.Default
-		with.BuildTags = tags
-		built, err := with.ImportDir(".", 0)
+// The vaults of the demo are made up. In a terminal for one, the user's own az
+// would ask whoever has that name in the real Azure. And with the server tag,
+// whoever can reach the port uses the page, from any computer: a terminal would
+// open on this one, in front of somebody else. So a demo has nothing that
+// starts a terminal, and a file that asks for it does not compile.
+func TestTheDemoCannotOpenATerminal(t *testing.T) {
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for name, tt := range map[string]struct{ at, says, missing string }{
+		// The window's way to a terminal.
+		"Open": {"internal/terminal/asks/asks.go", "package asks\n\nimport \"github.com/IstvanCsVarga/strongroom/internal/terminal\"\n\nvar _ = terminal.Open\n", "undefined: terminal.Open"},
+		// What runs the program.
+		"start": {"internal/terminal/asks.go", "package terminal\n\nvar _ = start\n", "undefined: start"},
+	} {
+		file, overlay := filepath.Join(dir, name+".go"), filepath.Join(dir, name+".json")
+		replace, err := json.Marshal(map[string]map[string]string{"Replace": {filepath.Join(root, filepath.FromSlash(tt.at)): file}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		files := []string{}
-		for _, name := range built.GoFiles {
-			file, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			ast.Inspect(file, func(n ast.Node) bool {
-				if named, ok := n.(*ast.SelectorExpr); ok && named.Sel.Name == "Open" {
-					if from, ok := named.X.(*ast.Ident); ok && from.Name == "terminal" {
-						files = append(files, name)
-					}
-				}
-				return true
-			})
+		if err := cmp.Or(os.WriteFile(file, []byte(tt.says), 0o600), os.WriteFile(overlay, replace, 0o600)); err != nil {
+			t.Fatal(err)
 		}
-		return files
-	}
-	if got := opening("demo"); !slices.Equal(got, []string{"dialogs.go"}) {
-		t.Errorf("the files that open a terminal for the window are %v", got)
-	}
-	if got := opening("server", "demo"); len(got) != 0 {
-		t.Errorf("with the server tag, %v would open a terminal", got)
+		build := func(tags string) (string, error) {
+			out, err := exec.Command("go", "build", "-buildvcs=false", "-tags", tags, "-overlay", overlay, "./"+path.Dir(tt.at)).CombinedOutput()
+			return string(out), err
+		}
+		// Nothing is wrong with the file itself: Strongroom for real vaults has both.
+		if out, err := build(""); err != nil {
+			t.Errorf("%s: without a tag it gave %v and\n%s", name, err, out)
+		}
+		for _, tags := range []string{"demo", "demo production", "server demo"} {
+			if out, err := build(tags); err == nil || !strings.Contains(out, tt.missing) {
+				t.Errorf("%s: with the tags %q it gave %v and\n%s", name, tags, err, out)
+			}
+		}
 	}
 }
 

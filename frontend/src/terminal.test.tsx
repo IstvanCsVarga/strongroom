@@ -47,6 +47,15 @@ test("the line names only what Go has set", async () => {
   await waitFor(() => expect(said("build-agents")).toEqual(["A terminal opens for build-agents. It has KEY_VAULT_NAME and AZURE_TENANT_ID set."]));
 });
 
+// The vaults of the demo are made up, so Go opens nothing there. It still says which names a terminal would have.
+test("the demo says that it opens no terminal", async () => {
+  go.Settings.mockResolvedValue({ ...settings, demo: true });
+  const user = await open("payments-prod");
+  await user.click(button());
+  expect(go.OpenTerminal.mock.calls).toEqual([["payments-prod"]]);
+  await waitFor(() => expect(said("payments-prod")).toEqual(["The demo opens no terminal. One would have KEY_VAULT_NAME, AZURE_SUBSCRIPTION_ID and AZURE_TENANT_ID set."]));
+});
+
 test("a terminal that does not open says why, as the portal does", async () => {
   const user = await open("payments-prod");
   go.OpenTerminal.mockRejectedValue(trouble(Reason.Other, { message: "there is no terminal that Strongroom knows" }));

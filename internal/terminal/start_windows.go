@@ -1,3 +1,5 @@
+//go:build !demo
+
 package terminal
 
 import (
