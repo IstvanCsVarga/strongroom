@@ -82,7 +82,8 @@ func (r *Role) allows(action string) bool {
 // reads tells whether a role that the user has switched on opens what the
 // vault has of a kind: "secrets", "keys" or "certificates". A role opens what
 // it lets people list, and nothing else. The value of a secret is not in a
-// list: a role gives that out only if it lets people read it.
+// list: a role gives that out only if it lets people read it. Each role takes
+// its own time to work, and what another one has opened stays open meanwhile.
 func (a *Azure) reads(v *Vault, kind string, value bool) bool {
 	action := "Microsoft.KeyVault/vaults/" + kind + "/read"
 	if kind == "secrets" {
@@ -93,7 +94,7 @@ func (a *Azure) reads(v *Vault, kind string, value bool) bool {
 	}
 	return slices.ContainsFunc(v.Eligible, func(e *Eligible) bool {
 		role := a.Roles[e.Role]
-		return e.active() && role != nil && role.allows(action)
+		return e.active() && time.Since(e.Since) >= a.Propagation && role != nil && role.allows(action)
 	})
 }
 
@@ -318,11 +319,10 @@ func (a *Azure) activate(w http.ResponseWriter, r *http.Request) {
 	// by its whole ID.
 	linked := p.Linked[strings.LastIndex(p.Linked, "/")+1:]
 	var e *Eligible
-	var opens []*Vault
 	for _, v := range a.vaults {
 		for _, x := range v.Eligible {
 			if strings.EqualFold(x.Scope, scope) && strings.EqualFold(x.ID, linked) && strings.EqualFold(definitionID(x.Scope, x.Role), p.Role) && (x.Until.IsZero() || time.Now().Before(x.Until)) {
-				e, opens = x, append(opens, v)
+				e = x
 			}
 		}
 	}
@@ -360,9 +360,6 @@ func (a *Azure) activate(w http.ResponseWriter, r *http.Request) {
 	}
 	if status == "Provisioned" {
 		e.Since, e.For = time.Now(), wanted
-		for _, v := range opens {
-			v.changed = e.Since
-		}
 	}
 	id := r.PathValue("id")
 	reply(w, http.StatusCreated, map[string]any{
