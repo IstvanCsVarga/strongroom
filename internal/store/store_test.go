@@ -339,3 +339,36 @@ func TestOddWidths(t *testing.T) {
 		t.Errorf("got %v, %v", s.Get().PaneWidths, err)
 	}
 }
+
+// A width that is no whole number of pixels is like any other value of the
+// wrong kind: the file cannot be read, so all of it is kept aside and the
+// settings start anew. Nothing of it is taken, so nobody has to guess which
+// part of it was meant.
+func TestWidthsOfAnotherKind(t *testing.T) {
+	for _, widths := range []string{
+		`"paneWidths":{"sidebar":300.5}`, `"paneWidths":{"sidebar":"300"}`, `"paneWidths":[300]`,
+		`"columnWidths":{"tags":99999999999999999999}`, `"columnWidths":{"tags":true}`, `"columnWidths":"wide"`,
+	} {
+		content := `{"theme":"dark","pins":["payments"],` + widths + `,"columns":["tags"]}`
+		path := filepath.Join(t.TempDir(), "settings.json")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(path)
+		if err == nil || !strings.Contains(err.Error(), path+".bad") {
+			t.Errorf("%s: got %v, want to hear where the file went", widths, err)
+		}
+		if b, _ := os.ReadFile(path + ".bad"); string(b) != content {
+			t.Errorf("%s: kept %q aside", widths, b)
+		}
+		if got := s.Get(); got.Theme != "system" || len(got.Pins) != 0 || !slices.Equal(got.Columns, []string{"expires", "updated"}) || len(got.PaneWidths) != 0 || len(got.ColumnWidths) != 0 {
+			t.Errorf("%s: starts with %+v", widths, got)
+		}
+		if err := s.SetPaneWidth("sidebar", 300); err != nil {
+			t.Errorf("%s: cannot save: %v", widths, err)
+		}
+		if again, err := Open(path); err != nil || again.Get().PaneWidths["sidebar"] != 300 {
+			t.Errorf("%s: got %v, %v after a restart", widths, again.Get().PaneWidths, err)
+		}
+	}
+}
