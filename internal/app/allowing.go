@@ -25,7 +25,7 @@ type PolicyChange struct {
 // words. What Azure has in the policy already stays in it, and the question
 // says all that the policy allows afterwards, with Azure's words for each tick.
 func (s *Service) AllowMe(ctx context.Context, vault string, wants []azure.Want) (*PolicyChange, error) {
-	c, v, err := s.withListed(ctx, vault)
+	c, v, err := s.withListed(azure.ForChange(ctx), vault)
 	if err != nil {
 		return nil, err
 	}

@@ -97,7 +97,7 @@ const (
 // It returns nil if not. Azure can say no for a reason that the user can do
 // something about, which is no error either.
 func (s *Service) ActivateRole(ctx context.Context, vault, handle string, minutes int, why string) (*Activation, error) {
-	c, v, err := s.withListed(ctx, vault)
+	c, v, err := s.withListed(azure.ForChange(ctx), vault)
 	if err != nil {
 		return nil, err
 	}

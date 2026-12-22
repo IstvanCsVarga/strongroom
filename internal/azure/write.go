@@ -269,12 +269,13 @@ func Late(err error) bool { return errors.Is(err, errLate) }
 // forChangeKey marks the context of a list that is read before a change.
 type forChangeKey struct{}
 
-// ForChange returns the context for the other lists that a copy and an import
-// read before they change anything: the deleted secrets of a vault, and the
-// vaults that Azure lists. Nobody can give up on those either, so each page of
-// a list that is read with it has two minutes, as in Secrets. The window's
-// own lists are read without it: the window can give up on them, and no
-// change waits for them.
+// ForChange returns the context for the other lists that are read before
+// something changes: the vaults that Azure lists, which whatever changes
+// something may have to read first, and for a copy and an import the deleted
+// secrets of a vault. Nobody can give up on those either, so each page of a
+// list that is read with it has two minutes, as in Secrets. The window's own
+// lists are read without it: the window can give up on them, and no change
+// waits for them.
 func ForChange(ctx context.Context) context.Context {
 	return context.WithValue(ctx, forChangeKey{}, true)
 }

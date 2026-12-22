@@ -23,7 +23,7 @@ func (s *Service) DeleteCertificate(ctx context.Context, vault, name string) (bo
 }
 
 func (s *Service) remove(ctx context.Context, vault string, kind azure.Kind, name string) (bool, error) {
-	c, err := s.with(ctx, vault)
+	c, err := s.with(azure.ForChange(ctx), vault)
 	if err != nil {
 		return false, err
 	}
@@ -71,7 +71,7 @@ func (s *Service) remove(ctx context.Context, vault string, kind azure.Kind, nam
 // word: nobody is asked about a key that Strongroom does not make. A name
 // that has a key gets no new version this way.
 func (s *Service) CreateKey(ctx context.Context, vault string, spec azure.KeySpec) (*azure.Item, error) {
-	c, err := s.with(ctx, vault)
+	c, err := s.with(azure.ForChange(ctx), vault)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +108,7 @@ func (s *Service) CreateKey(ctx context.Context, vault string, spec azure.KeySpe
 // with its tags and without dates. It returns nil if the user says no. The
 // versions that are there stay.
 func (s *Service) NewKeyVersion(ctx context.Context, vault, name string) (*azure.Item, error) {
-	c, err := s.with(ctx, vault)
+	c, err := s.with(azure.ForChange(ctx), vault)
 	if err != nil {
 		return nil, err
 	}

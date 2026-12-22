@@ -105,6 +105,11 @@ func (s *Service) allowed(ctx context.Context, c *connection, vault string) (boo
 // with returns the session for something that contacts a vault, if the window
 // may do that. The vault's log tells its owner the names of what was asked for,
 // so a script could otherwise send a secret to a vault of its own.
+//
+// Whether the window may can take Azure's list of vaults, if the session has
+// none yet. The window does not give up on every change, so what changes
+// something asks with a context from azure.ForChange: each page of that list
+// has two minutes then, and the change ends if they are over.
 func (s *Service) with(ctx context.Context, vault string) (*connection, error) {
 	c, err := s.current()
 	if err != nil {
@@ -140,7 +145,7 @@ func (s *Service) withListed(ctx context.Context, vault string) (*connection, az
 // the user says yes. It returns nil if not. A new version starts with the content
 // type and the tags that the user saw, which are in from, but without dates.
 func (s *Service) SaveSecret(ctx context.Context, vault, name, value string, from *azure.Properties, to azure.Properties) (*azure.Item, error) {
-	c, err := s.with(ctx, vault)
+	c, err := s.with(azure.ForChange(ctx), vault)
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +201,7 @@ func (s *Service) SaveSecret(ctx context.Context, vault, name, value string, fro
 // SaveProperties changes what differs between from, which the user saw, and to.
 // It returns nil if the user says no.
 func (s *Service) SaveProperties(ctx context.Context, vault, name, version string, from, to azure.Properties) (*azure.Item, error) {
-	c, err := s.with(ctx, vault)
+	c, err := s.with(azure.ForChange(ctx), vault)
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +230,7 @@ func (s *Service) SaveProperties(ctx context.Context, vault, name, version strin
 // yes, so that everything gets its value again. It returns nil if not. Go reads
 // the value and sends it on, and only after the yes: the window never gets it.
 func (s *Service) MakeCurrent(ctx context.Context, vault, name, version string) (*azure.Item, error) {
-	c, err := s.with(ctx, vault)
+	c, err := s.with(azure.ForChange(ctx), vault)
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +282,7 @@ func properties(i azure.Item) azure.Properties {
 // DeleteSecret deletes a secret with all its versions, if the user says yes and
 // it can be brought back.
 func (s *Service) DeleteSecret(ctx context.Context, vault, name string) (bool, error) {
-	c, err := s.with(ctx, vault)
+	c, err := s.with(azure.ForChange(ctx), vault)
 	if err != nil {
 		return false, err
 	}
@@ -379,7 +384,7 @@ func (s *Service) only(vault string, kind azure.Kind, name, doing string) (done 
 }
 
 func (s *Service) recoverDeleted(ctx context.Context, vault string, kind azure.Kind, name string) (bool, error) {
-	c, err := s.with(ctx, vault)
+	c, err := s.with(azure.ForChange(ctx), vault)
 	if err != nil {
 		return false, err
 	}
@@ -428,7 +433,7 @@ func (s *Service) PurgeCertificate(ctx context.Context, vault, name string) (boo
 }
 
 func (s *Service) purge(ctx context.Context, vault string, kind azure.Kind, name string) (bool, error) {
-	c, err := s.with(ctx, vault)
+	c, err := s.with(azure.ForChange(ctx), vault)
 	if err != nil {
 		return false, err
 	}
@@ -517,7 +522,7 @@ func describe(from, to azure.Properties) string {
 // GrantAccess gives the user the roles for reading everything in a listed
 // vault, if they say yes.
 func (s *Service) GrantAccess(ctx context.Context, vault string) (bool, error) {
-	c, v, err := s.withListed(ctx, vault)
+	c, v, err := s.withListed(azure.ForChange(ctx), vault)
 	if err != nil {
 		return false, err
 	}
@@ -538,7 +543,7 @@ func (s *Service) GrantAccess(ctx context.Context, vault string) (bool, error) {
 // AllowAddress lets the user's address through the firewall of a listed vault,
 // if they say yes.
 func (s *Service) AllowAddress(ctx context.Context, vault string) (bool, error) {
-	c, v, err := s.withListed(ctx, vault)
+	c, v, err := s.withListed(azure.ForChange(ctx), vault)
 	if err != nil {
 		return false, err
 	}

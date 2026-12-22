@@ -35,7 +35,7 @@ type Creation struct {
 // not make it, somebody has stopped it, Azure is still at it, or it has begun
 // and nobody has seen how that went.
 func (s *Service) CreateCertificate(ctx context.Context, vault string, spec azure.CertificateSpec) (*Creation, error) {
-	c, err := s.with(ctx, vault)
+	c, err := s.with(azure.ForChange(ctx), vault)
 	if err != nil {
 		return nil, err
 	}
@@ -259,7 +259,7 @@ func readChosen(path string, most int64, what string) ([]byte, error) {
 // question was open. The file stays after a no, after a wrong password and
 // after Azure's no. Once Azure has it, or may have it, it is kept no longer.
 func (s *Service) ImportCertificate(ctx context.Context, vault, name, password string) (*azure.Item, error) {
-	c, err := s.with(ctx, vault)
+	c, err := s.with(azure.ForChange(ctx), vault)
 	if err != nil {
 		return nil, err
 	}
