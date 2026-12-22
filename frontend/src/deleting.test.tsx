@@ -349,6 +349,28 @@ test("one list has the deleted secrets, keys and certificates, the last one that
     expect(box().getByRole("button", { name })).toBeTruthy();
 });
 
+// Only the time of its deletion tells a deleted thing from another one of its name, so Go purges nothing without it.
+test("what Azure gives no time of deletion for can come back, and its purge is off and says why", async () => {
+  go.DeletedSecrets.mockResolvedValue([
+    { name: "old-login", deleted: days(-3), until: days(87), protected: false },
+    { name: "undated", deleted: "0001-01-01T00:00:00Z", until: days(40), protected: false },
+  ]);
+  const user = await open("payments-prod");
+  await bin(user);
+  const row = box().getByText("undated").closest("li")!;
+  expect(row.textContent).toMatch(/^undatedSecretDeleted, Azure does not say when, gone for good on /);
+  expect(row.querySelector("small")!.title).toBe("");
+  const purge = within(row).getByRole("button", { name: "Purge undated" });
+  expect(purge.getAttribute("aria-disabled")).toBe("true");
+  expect(purge.title).toBe("Azure does not say when it was deleted, and only that tells it from another one of its name.");
+  await user.click(purge);
+  expect(go.PurgeSecret).not.toHaveBeenCalled();
+  expect(within(row).getByRole("button", { name: "Bring undated back" }).getAttribute("aria-disabled")).toBe("false");
+  // The others are as they were.
+  const dated = box().getByRole("button", { name: "Purge old-login" });
+  expect([dated.getAttribute("aria-disabled"), dated.title]).toEqual(["false", ""]);
+});
+
 // Each kind shows when Azure has answered for it. Rows that come late should not surprise anybody.
 test("while a kind is still being read, the list says that it may change", async () => {
   const user = await open("payments-prod");
