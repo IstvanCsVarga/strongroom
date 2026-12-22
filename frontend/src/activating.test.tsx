@@ -342,6 +342,13 @@ test("what Azure calls a role and its place is text, and never markup", async ()
   expect(screen.getByRole("dialog").querySelector("[title]")).toBeNull();
 });
 
+// A name that is written from right to left would otherwise turn the words around it.
+test("what Azure calls a role and its place each keep their own direction", async () => {
+  await asked([role("מנהל כספות", { place: Place.InSubscription, where: "the whole subscription ייצור" })]);
+  const names = box().getByRole("radio").closest("label")!.querySelectorAll("bdi");
+  expect([...names].map((b) => b.textContent)).toEqual(["מנהל כספות", "the whole subscription ייצור"]);
+});
+
 test("what Go says about the roles that it has not found is a note in the dialog", async () => {
   const more = "Azure has more roles for you here than Strongroom looks at. It looked at the first 20 only, so one that opens this vault may be missing. The Azure portal has them all";
   const user = await asked([narrow], trouble(Reason.Other, { message: more }).cause as Problem);
@@ -914,6 +921,23 @@ test("a request that ends without an answer of Go's is not clear either, and the
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(go.Items.mock.calls.length).toBeGreaterThan(tries); // only the vault knows
   expect(screen.queryByText(/Waiting for Azure to let you in/)).toBeNull();
+});
+
+// The role of the first request may be active, whatever Azure makes of the next one.
+test("after an answer that was not clear, the vault is asked when the dialog closes, also if a later request got a clear answer", async () => {
+  const user = await asked();
+  const tries = go.Items.mock.calls.length;
+  go.ActivateRole.mockRejectedValueOnce(trouble(Reason.Unsure));
+  await user.click(send());
+  await box().findByRole("alert");
+  go.ActivateRole.mockResolvedValueOnce(became(Outcome.Waiting, waits));
+  await user.click(pick("Key Vault Administrator"));
+  await user.click(send());
+  await waitFor(() => expect(said()).toBe(waits));
+  expect(go.Items.mock.calls.length).toBe(tries);
+  await user.click(box().getByRole("button", { name: "Done" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(go.Items.mock.calls.length).toBeGreaterThan(tries); // only the vault knows
 });
 
 test("an unclear answer that something on the network gave says so, and Escape asks the vault as well", async () => {
