@@ -14,7 +14,7 @@ import { enter, shortcut, useKeys, useSearch, useWhen } from "./hooks";
 import * as Icon from "./icons";
 import { ImportDialog, some } from "./ImportDialog";
 import { id, kinds, plural, sorted, together, useItems, type Column, type Order } from "./items";
-import { KeyDialog } from "./KeyDialog";
+import { KeyDialog, outcome, type Came } from "./KeyDialog";
 import type { At } from "./Menu";
 import { NewMenu } from "./NewMenu";
 import { ProtectionDialog } from "./ProtectionDialog";
@@ -274,6 +274,26 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     present(key.name, Kind.Key);
     setNews({ text: `The key ${key.name} was created.` });
   };
+  // Azure may have made a key if there was no clear answer to it, or if somebody gave up while Go asked. Only the
+  // vault can tell: its list of keys, whole, from a reading that was asked for afterwards. Until that is there, the
+  // key stays in doubt, also when its dialog is closed, and the dialog asks for none of its name. Then the vault
+  // says what has come of it: whoever has closed the dialog is at something else by now, and stays there.
+  const [doubts, setDoubts] = useState<string[]>([]); // by the names that were asked for
+  const [came, setCame] = useState<Came[]>([]); // what the last such reading has said about each
+  const doubt = (key: string) => {
+    setDoubts((old) => [...old, key]);
+    setNews({ text: `The key ${key} may have been created. Strongroom reads the vault again to see whether it is there.`, wrong: true });
+    refresh(); // which names a new reading, so the list that is there is not taken for it
+  };
+  const keyList = lists[Kind.Key];
+  const fresh = keyList.read === again;
+  useEffect(() => {
+    if (!doubts.length || !fresh || keyList.problem) return;
+    const now = doubts.map((name) => ({ name, key: keyList.items.find((i) => i.name.toLowerCase() === name.toLowerCase()) }));
+    setDoubts([]);
+    setCame(now);
+    setNews({ text: now.map(outcome).join(" "), wrong: now.some((c) => !c.key) });
+  }, [fresh, keyList]);
   // Go asks the user before it deletes anything. A key and a certificate say what they are: a secret can have their name.
   const remove = (gone: Item) => {
     if (removal && !removal.problem) return;
@@ -617,7 +637,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
         <DeletedDialog vault={name} shown={active && looking} back={back} tell={(text, wrong) => say(text ? { text, wrong } : null)} close={() => look(false)} />
         {active && guarded && <ProtectionDialog vault={name} close={() => guard(false)} />}
         {active && writing && <SecretDialog vault={name} {...writing} saved={save} many={many} close={() => write(null)} />}
-        {active && forging && <KeyDialog vault={name} keys={lists[Kind.Key]} again={again} made={forged} refresh={refresh} close={() => forge(false)} />}
+        {active && forging && <KeyDialog vault={name} doubts={doubts} unread={doubts.length && fresh ? keyList.problem : undefined} came={came} doubt={doubt} made={forged} refresh={refresh} close={() => forge(false)} />}
       </section>
       {/* While Go creates secrets, only these two can stop it and say what it has done. They are not in what is hidden with the tab, so they stay whatever becomes of that. The workspace keeps a vault that opens late from taking over meanwhile. */}
       {importing && <ImportDialog vault={name} changed={refresh} close={() => setImporting(false)} />}

@@ -262,17 +262,34 @@ test("Enter that is held down asks once", async () => {
   }
 });
 
-test("giving up while Go looks and asks has the vault read again", async () => {
-  go.CreateKey.mockImplementation(never);
+// It may have been too late: Go may have sent the key by then.
+test("giving up while Go looks and asks has the vault read again, and the vault says what has come of the key", async () => {
+  go.CreateKey.mockImplementationOnce(never);
   const user = await open("payments-prod");
   await begin(user);
   await user.click(create());
+  const arrive = slowly();
   const read = reads();
   await user.click(box().getByRole("button", { name: "Cancel" }));
   await closed();
   expect(cancelled).toContain("CreateKey");
-  await waitFor(() => expect(reads()).toBeGreaterThan(read)); // it may have been too late
+  await waitFor(() => expect(reads()).toBe(read + 1));
+  const line = screen.getByText("The key tls-signing may have been created. Strongroom reads the vault again to see whether it is there.").closest("p")!;
+  expect([line.className, !!line.closest("[role=status]")]).toEqual(["partly", true]);
+  // Until the list is there, the key is not asked for once more.
+  await begin(user);
+  expect(create().getAttribute("aria-disabled")).toBe("true");
+  await user.click(create());
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  await closed();
+  expect(go.CreateKey).toHaveBeenCalledOnce();
+  await arrive();
+  expect((await screen.findByText("The vault was read again, and it lists no key called tls-signing.")).closest("[role=status]")).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
+  expect(reads()).toBe(read + 1); // nothing but the giving up has asked for a reading
+  await begin(user);
+  expect(create().getAttribute("aria-disabled")).toBe("false");
+  expect(box().getByRole("status").textContent).toBe(""); // what was said before this dialog is not said in it
 });
 
 test("a key that was not made says why, in Go's words", async () => {
@@ -322,15 +339,22 @@ test("after no clear answer the vault is read again, and the same key is not ask
   await user.click(create());
   await user.type(name(), "{Enter}");
   expect(go.CreateKey).toHaveBeenCalledOnce();
-  // Something else can be asked for, but not the same thing by another way.
+  // A key of another name can be asked for. To Azure the name is the key, in any capitals and whatever else is chosen for it.
   await user.type(name(), "-2");
   expect(offered()).toBe(true);
   await user.type(name(), "{Backspace}{Backspace}");
   expect(offered()).toBe(false);
   await user.click(radio("3072 bits"));
-  expect(offered()).toBe(true);
-  await user.click(radio("2048 bits"));
   expect(offered()).toBe(false);
+  await user.click(radio("Elliptic curve"));
+  expect(offered()).toBe(false);
+  await user.clear(name());
+  await user.type(name(), "TLS-Signing");
+  expect(offered()).toBe(false);
+  await user.click(create());
+  expect(go.CreateKey).toHaveBeenCalledOnce();
+  await user.clear(name());
+  await user.type(name(), "tls-signing");
   // The list is there, and it has no such key. Go looks once more before it makes one.
   await arrive();
   await waitFor(() => expect(offered()).toBe(true));
@@ -383,8 +407,9 @@ test("after no clear answer, a list that cannot be read says nothing about the k
   expect(go.CreateKey).toHaveBeenCalledOnce();
 });
 
-test("after no clear answer, what the user has typed since stays, and the key that was made shows behind it", async () => {
-  const user = await open("payments-prod");
+// While a dialog is open, a screen reader hears nothing from the rest of the window.
+test("after no clear answer, what the user has typed since stays, and the dialog says what has come of the key", async () => {
+  const user = await open("payments-prod", "db-password");
   await begin(user);
   const arrive = slowly();
   unsure(true);
@@ -395,7 +420,139 @@ test("after no clear answer, what the user has typed since stays, and the key th
   await waitFor(() => expect(rows()).toContain("tls-signing"));
   expect(name().value).toBe("tls-signing-2");
   expect(box().queryByRole("alert")).toBeNull(); // that is settled
+  expect(box().getByRole("status").textContent).toBe("The key tls-signing was created.");
   expect(create().getAttribute("aria-disabled")).toBe("false");
+  // The vault says so as well, for when the dialog is closed, and what is open behind it stays.
+  const behind = screen.getAllByText("The key tls-signing was created.").find((line) => !line.closest("dialog"))!;
+  expect(behind.closest("[role=status]")).toBeTruthy();
+  expect(screen.getByRole("row", { selected: true }).textContent).toContain("db-password");
+  // What the dialog has said of that key is not about the next one.
+  go.CreateKey.mockResolvedValueOnce(null);
+  await user.click(create());
+  await waitFor(() => expect(create().getAttribute("aria-disabled")).toBe("false"));
+  expect(box().getByRole("status").textContent).toBe("");
+});
+
+// Closing the dialog changes nothing about what Azure may have done.
+test("after no clear answer, the key is not asked for from another dialog either, and the vault says what has come of it", async () => {
+  const user = await open("payments-prod", "db-password");
+  for (const made of [true, false]) {
+    const called = made ? "tls-signing" : "tls-wrapping";
+    const real = go.Items.getMockImplementation()!;
+    await begin(user, called);
+    const arrive = slowly();
+    go.CreateKey.mockClear();
+    unsure(made);
+    await user.click(create());
+    await box().findByRole("alert");
+    // With the button, or as Escape does.
+    if (made) await user.click(box().getByRole("button", { name: "Cancel" }));
+    else expect(escape()).toBe(true);
+    await closed();
+    const line = screen.getByText(`The key ${called} may have been created. Strongroom reads the vault again to see whether it is there.`).closest("p")!;
+    expect([line.className, !!line.closest("[role=status]")]).toEqual(["partly", true]);
+    await begin(user, called);
+    expect(create().getAttribute("aria-disabled")).toBe("true");
+    await user.click(create());
+    await user.click(box().getByRole("button", { name: "Cancel" }));
+    await closed();
+    expect(go.CreateKey).toHaveBeenCalledOnce();
+    await arrive();
+    const outcome = await screen.findByText(made ? "The key tls-signing was created." : "The vault was read again, and it lists no key called tls-wrapping.");
+    expect([outcome.closest("p")!.className, !!outcome.closest("[role=status]")]).toEqual([made ? "partly done" : "partly", true]);
+    expect(rows().includes(called)).toBe(made);
+    // Whoever has closed the dialog is at something else by now, and stays there.
+    expect(screen.getByRole("row", { selected: true }).textContent).toContain("db-password");
+    go.Items.mockImplementation(real);
+  }
+});
+
+// The dialog that is open then has the name in its field, whichever dialog has asked for the key.
+test("after no clear answer, another dialog that has the name of the key shows it as the one that was made", async () => {
+  const user = await open("payments-prod");
+  await begin(user);
+  const arrive = slowly();
+  unsure(true);
+  await user.click(create());
+  await box().findByRole("alert");
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  await closed();
+  await begin(user, "TLS-Signing");
+  await arrive();
+  await closed();
+  expect(screen.getByRole("region", { name: "tls-signing" })).toBeTruthy();
+  expect(said("The key tls-signing was created.")).toBeTruthy();
+  expect(go.CreateKey).toHaveBeenCalledOnce();
+});
+
+// The first key is no more certain for what has come of the second one.
+test("after no clear answer, asking for another key leaves the first one in doubt, and each is told", async () => {
+  const user = await open("payments-prod");
+  await begin(user);
+  const arrive = slowly();
+  unsure(true);
+  await user.click(create());
+  await box().findByRole("alert");
+  const offered = () => create().getAttribute("aria-disabled") === "false";
+  // A no to another key.
+  await user.type(name(), "-2");
+  go.CreateKey.mockResolvedValueOnce(null);
+  await user.click(create());
+  await waitFor(() => expect(offered()).toBe(true));
+  await user.type(name(), "{Backspace}{Backspace}");
+  expect(offered()).toBe(false);
+  // No clear answer to another key.
+  await user.type(name(), "-3");
+  unsure(false);
+  await user.click(create());
+  await box().findByRole("alert");
+  expect(offered()).toBe(false);
+  await user.type(name(), "{Backspace}{Backspace}");
+  expect(offered()).toBe(false);
+  await user.click(create());
+  expect(go.CreateKey).toHaveBeenCalledTimes(3);
+  await arrive();
+  await closed(); // the first one is there, and its name is in the field
+  expect(said("The key tls-signing was created.")).toBeTruthy();
+  expect(screen.getByRole("region", { name: "tls-signing" })).toBeTruthy();
+});
+
+// Signing in again takes away what the dialog has said, and has the vault read once more.
+test("after no clear answer and a new sign-in, the dialog still says what has come of the key", async () => {
+  const user = await open("payments-prod");
+  await begin(user);
+  const real = go.Items.getMockImplementation()!;
+  go.Items.mockImplementation(async (...args) => {
+    if (args[1] === Kind.Key) throw trouble(Reason.OtherUser);
+    return real(...args);
+  });
+  unsure(false);
+  await user.click(create());
+  const change = await box().findByRole("button", { name: "Continue with that account" });
+  go.Items.mockImplementation(real);
+  await user.click(change);
+  await waitFor(() => expect(create().getAttribute("aria-disabled")).toBe("false"));
+  expect(box().queryByRole("alert")).toBeNull();
+  expect(box().getByRole("status").textContent).toBe("The vault was read again, and it lists no key called tls-signing.");
+});
+
+test("after no clear answer to two keys, the dialog and the vault say what has come of each", async () => {
+  const user = await open("payments-prod");
+  await begin(user);
+  const arrive = slowly();
+  unsure(true);
+  await user.click(create());
+  await box().findByRole("alert");
+  await user.type(name(), "-2");
+  unsure(false);
+  await user.click(create());
+  await box().findByRole("alert");
+  await arrive();
+  await waitFor(() => expect(create().getAttribute("aria-disabled")).toBe("false"));
+  // The alert is about the last try, and the line of the dialog about the one before.
+  expect(box().getByRole("alert").textContent).toMatch(/^The list has no such key\s*The vault was read again, and it lists no key called tls-signing-2\./);
+  expect(box().getByRole("status").textContent).toBe("The key tls-signing was created.");
+  expect(said("The key tls-signing was created. The vault was read again, and it lists no key called tls-signing-2.")).toBeTruthy();
 });
 
 // Go asks, in a dialog of the system. It says there what the new version is like, so the page has nothing to ask.
