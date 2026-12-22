@@ -1,5 +1,5 @@
 import { useContext, useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { Outcome, Place, problem, Reason, Refusal, service, type Activation, type Eligibility, type EligibleRole, type Kind, type Problem } from "./api";
+import { Kind, Outcome, Place, problem, Reason, Refusal, service, type Activation, type Eligibility, type EligibleRole, type Problem } from "./api";
 import { AppContext } from "./context";
 import { Dialog } from "./Dialog";
 import { date } from "./format";
@@ -17,6 +17,8 @@ type Props = {
    * is busy while the vault or its roles are read again, and has no roles where there is nothing to activate.
    */
   found: Loaded<Eligibility>;
+  /** secrets tells whether the user is kept from the secrets: they most often want the values then, which not every role reads. */
+  secrets: boolean;
   /** unasked says why Go has not looked for roles, where it has not. Only Go knows that there is none. */
   unasked?: string;
   /**
@@ -39,6 +41,13 @@ const span = (minutes: number) => (minutes < 60 ? `${minutes} minutes` : minutes
 
 /** opens is what of a vault a role lets somebody see. */
 const opens = (r: EligibleRole) => r.reads ?? [];
+
+/** limits says what a role leaves closed: kinds of what is in a vault, and the values of the secrets that it lists. */
+const limits = (r: EligibleRole) => {
+  const names = !r.values && opens(r).includes(Kind.Secret);
+  if (opens(r).length === kinds.length) return names ? " Shows names only. The values of secrets stay closed." : "";
+  return ` Opens ${named(opens(r))} only${!names ? "" : opens(r).length > 1 ? ", without the values of secrets" : ", without their values"}.`;
+};
 
 /** unknown tells Go's no to a role that it has not read for this vault, or not in this session. Reading the roles again helps then, and for nothing else. */
 const unknown = (p: Problem) => p.reason === Reason.UnknownRole;
@@ -66,12 +75,15 @@ const says = (p: Problem) =>
  * what Azure has made of the request. Nor does the vault take it away then, if
  * something else reads it again meanwhile.
  */
-export function ActivateDialog({ vault, found, unasked, hold, active, close }: Props) {
+export function ActivateDialog({ vault, found, secrets, unasked, hold, active, close }: Props) {
   const { session } = useContext(AppContext);
   const roles = found.value?.roles ?? [];
-  const [wanted, want] = useState<EligibleRole>(); // until the user chooses, it is the first one, which reaches the least
+  // Until the user chooses, it is the first one, which reaches the least. Where they are kept from the secrets, it
+  // is the first one that reads their values, if there is one.
+  const [wanted, want] = useState<EligibleRole>();
   // Roles that Go has read again are the same under other names.
-  const role = roles.find((r) => r.handle === wanted?.handle) ?? roles.find((r) => r.name === wanted?.name && r.where === wanted?.where) ?? roles[0];
+  const role =
+    roles.find((r) => r.handle === wanted?.handle) ?? roles.find((r) => r.name === wanted?.name && r.where === wanted?.where) ?? (secrets ? roles.find((r) => r.values) : undefined) ?? roles[0];
   // The one that is chosen stays the chosen one when the roles are read again, whoever has chosen it: another one
   // may come first then.
   if (role && role !== wanted) want(role);
@@ -163,7 +175,7 @@ export function ActivateDialog({ vault, found, unasked, hold, active, close }: P
                 <bdi>{r.name}</bdi>{" "}
                 <small>
                   Active on <bdi>{r.where}</bdi>
-                  {r.place !== Place.InVault && ", not only on this vault"}.{opens(r).length < kinds.length && ` Opens ${named(opens(r))} only.`}
+                  {r.place !== Place.InVault && ", not only on this vault"}.{limits(r)}
                   {date(r.until) && ` You can activate it until ${date(r.until)}.`}
                 </small>
               </label>

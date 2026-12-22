@@ -10,6 +10,9 @@ import { later, open, start } from "./test/setup";
 const narrow = role("Key Vault Secrets User", { handle: "Zk3vQ7", place: Place.InGroup, where: "the whole resource group rg-payments", reads: [Kind.Secret] });
 const wide = role("Key Vault Administrator", { handle: "p9XuB2", place: Place.InSubscription, where: "the whole subscription Production", until: days(90) });
 
+// One as Key Vault Reader is: it lists all that is in a vault, and reads no secret's value.
+const names = role("Key Vault Reader", { handle: "Rr77Ss", values: false });
+
 // What Go says of an activation. The window has no words of its own for these.
 const active = "The role is active. Azure can take some minutes until it works.";
 const already = "Azure says that this role is active already. It can take some minutes until it works.";
@@ -187,6 +190,40 @@ test("where no role opens all of a vault, the offer names what the one opens tha
   expect(offered()).toBe("You can activate a role that opens its keys and certificates for a time.");
 });
 
+// A role that lists the secrets and does not read their values shows names. The offer does not promise more.
+test("where the role that opens the most shows names only, the offer says so", async () => {
+  keeps({ [Kind.Key]: Reason.NoRole, [Kind.Certificate]: Reason.NoRole });
+  go.EligibleRoles.mockResolvedValue({ roles: [names, narrow], problem: null });
+  const user = await open("payments-prod");
+  await user.click(await screen.findByRole("button", { name: "Details" }));
+  await offer();
+  expect(offered()).toBe("You can activate a role that opens its keys for a time."); // there is no more to a key than Azure lists
+  go.Items.mockRejectedValue(trouble(Reason.NoRole));
+  await user.keyboard("{F5}");
+  await waitFor(() => expect(go.EligibleRoles).toHaveBeenCalledTimes(2));
+  await view(user, "Secrets");
+  expect(offered()).toBe("You can activate a role that opens its secrets for a time."); // the other role reads their values
+  go.EligibleRoles.mockResolvedValue({ roles: [role("Lister", { handle: "Ll88Tt", reads: [Kind.Secret, Kind.Key], values: false })], problem: null });
+  await user.keyboard("{F5}");
+  await waitFor(() => expect(go.EligibleRoles).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(offered()).toBe("You can activate a role that shows the names of its secrets for a time."));
+  await view(user, "All");
+  expect(offered()).toBe("You can activate a role that shows the names of its secrets and keys for a time.");
+  go.EligibleRoles.mockResolvedValue({ roles: [names, narrow], problem: null });
+  await user.keyboard("{F5}");
+  await waitFor(() => expect(go.EligibleRoles).toHaveBeenCalledTimes(4));
+  await waitFor(() => expect(offered()).toBe("You can activate a role that shows the names in this vault for a time."));
+});
+
+test.each([
+  ["after", [names, wide]],
+  ["before", [wide, names]],
+])("where a role that opens as much reads the values as well, the offer is for that one, also if it comes %s the other", async (_, roles) => {
+  await refused(roles);
+  await offer();
+  expect(offered()).toBe("You can activate a role that opens this vault for a time.");
+});
+
 test("where none of the roles opens what is refused in view, the refusal offers none", async () => {
   keeps({ [Kind.Key]: Reason.NoRole, [Kind.Certificate]: Reason.NoRole });
   go.EligibleRoles.mockResolvedValue({ roles: [narrow], problem: null });
@@ -304,6 +341,49 @@ test("the dialog says of each role what it opens, if that is not all of the vaul
   await asked([narrow, crypto, wide]);
   const told = box().getAllByRole("radio").map((r) => r.closest("label")!.querySelector("small")!.textContent!.match(/Opens[^.]*\./)?.[0]);
   expect(told).toEqual(["Opens secrets only.", "Opens keys and certificates only.", undefined]);
+});
+
+test("the dialog says of a role that shows the secrets by name that their values stay closed", async () => {
+  const both = role("Lister", { handle: "Ll88Tt", reads: [Kind.Secret, Kind.Key], values: false });
+  const one = role("Secrets Lister", { handle: "Uu99Vv", reads: [Kind.Secret], values: false });
+  const crypto = role("Key Vault Crypto User", { handle: "Kk55Ll", reads: [Kind.Key, Kind.Certificate], values: false });
+  await asked([names, both, one, crypto, narrow, wide]);
+  const told = box().getAllByRole("radio").map((r) => r.closest("label")!.querySelector("small")!.textContent!.replace(/^Active on [^.]*\./, "").replace(/ You can activate it until .*$/, ""));
+  expect(told).toEqual([
+    " Shows names only. The values of secrets stay closed.",
+    " Opens secrets and keys only, without the values of secrets.",
+    " Opens secrets only, without their values.",
+    " Opens keys and certificates only.", // there are no values to keep closed
+    " Opens secrets only.",
+    "",
+  ]);
+});
+
+// Whoever is kept from the secrets most often wants their values. Where no secrets are in view, the first role
+// is the one that reaches the least, as before.
+test("until the user chooses, the role that is chosen is the first one that reads the values of secrets, where secrets are refused", async () => {
+  keeps({ [Kind.Key]: Reason.NoRole, [Kind.Certificate]: Reason.NoRole });
+  go.EligibleRoles.mockResolvedValue({ roles: [names, narrow, wide], problem: null });
+  const user = await open("payments-prod");
+  await user.click(await screen.findByRole("button", { name: "Details" })); // of the keys
+  await user.click(await offer());
+  expect(box().getAllByRole("radio")).toHaveLength(2);
+  expect(chosen()).toEqual(["Key Vault Reader"]);
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  go.Items.mockRejectedValue(trouble(Reason.NoRole));
+  await user.keyboard("{F5}");
+  await waitFor(() => expect(go.EligibleRoles).toHaveBeenCalledTimes(2));
+  await view(user, "Secrets");
+  await user.click(await offer());
+  expect(box().getAllByRole("radio")).toHaveLength(3);
+  expect(chosen()).toEqual(["Key Vault Secrets User"]);
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  // One that shows names is better than none.
+  go.EligibleRoles.mockResolvedValue({ roles: [names], problem: null });
+  await user.keyboard("{F5}");
+  await waitFor(() => expect(go.EligibleRoles).toHaveBeenCalledTimes(3));
+  await user.click(await offer());
+  await waitFor(() => expect(chosen()).toEqual(["Key Vault Reader"]));
 });
 
 test("the dialog says where each role will be active before anything is asked", async () => {

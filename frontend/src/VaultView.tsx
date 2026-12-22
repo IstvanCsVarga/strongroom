@@ -259,10 +259,22 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
         : missing.length
           ? `Strongroom is waiting for Azure to let you into ${name}, and has not looked for roles again.`
           : `${name} does not keep you out for lack of a role now, so Strongroom has not looked for roles again.`;
-  // The offer says what the role opens that opens the most of it.
-  const most = opening.map((r) => wanted.filter((k) => r.reads!.includes(k))).reduce((a, b) => (b.length > a.length ? b : a), []);
+  // The offer says what the role opens that opens the most of it. A role that lists the secrets and does not read
+  // their values shows their names, and the offer does not promise more. Of two that open as much, it is for the
+  // one that reads the values.
+  const most = opening
+    .map((r) => {
+      const opens = wanted.filter((k) => r.reads!.includes(k));
+      return { opens, whole: r.values || !opens.includes(Kind.Secret) };
+    })
+    .reduce((a, b) => (b.opens.length > a.opens.length || (b.opens.length === a.opens.length && b.whole && !a.whole) ? b : a), { opens: [] as Kind[], whole: false });
+  const all = most.opens.length === kinds.length;
   const first = opening.length
-    ? { label: "Activate a role…", text: `You can activate a role that opens ${most.length === kinds.length ? "this vault" : `its ${named(most)}`} for a time.`, run: () => activate("choosing") }
+    ? {
+        label: "Activate a role…",
+        text: `You can activate a role that ${most.whole ? `opens ${all ? "this vault" : `its ${named(most.opens)}`}` : `shows the names ${all ? "in this vault" : `of its ${named(most.opens)}`}`} for a time.`,
+        run: () => activate("choosing"),
+      }
     : undefined;
   // A role that is active takes Azure a while as well, and Go has said so in its own words. The wait is for what
   // that role opens. Without Go's words, only the vault knows whether a role is active.
@@ -647,7 +659,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
       {/* Nor is this one, which can have a copy on its way too, and values that somebody has agreed to have read. */}
       {comparing && <CompareDialog vault={name} vaults={vaults} changed={copied} close={() => compare(false)} />}
       {/* Nor this one, which waits for what Azure makes of a request. */}
-      {activating && <ActivateDialog vault={name} found={roles} unasked={unasked} hold={(on) => activate(on ? "sent" : "choosing")} active={activated} close={() => activate("")} />}
+      {activating && <ActivateDialog vault={name} found={roles} secrets={wanted.includes(Kind.Secret)} unasked={unasked} hold={(on) => activate(on ? "sent" : "choosing")} active={activated} close={() => activate("")} />}
     </>
   );
 }
