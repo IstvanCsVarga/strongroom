@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { shortcut, spoken } from "./hooks";
+import { character, shortcut, spoken } from "./hooks";
 
 /** Entry is a line of a menu. It does what a button does, and is called the same. */
 export type Entry = {
@@ -132,10 +132,13 @@ export function Menu({ label, at, entries, close }: Props) {
     const from = all.indexOf(e.target as HTMLElement);
     const to = { ArrowDown: from + 1, ArrowUp: from - 1, Home: 0, End: -1 }[e.key];
     const leave = e.key === "Escape" || e.key === "Tab";
-    if (to === undefined && !leave) return; // Enter and Space press the button that has the keyboard
+    // A letter goes to the next entry that starts with it, and around, as in a menu of the system.
+    const letter = e.ctrlKey || e.metaKey || e.altKey ? "" : character(e.nativeEvent);
+    const next = letter.length === 1 ? [...all.slice(from + 1), ...all.slice(0, from + 1)].find((line) => line.textContent.toLowerCase().startsWith(letter)) : undefined;
+    if (to === undefined && !leave && !next) return; // Enter and Space press the button that has the keyboard
     e.preventDefault();
     if (leave) close();
-    else all.at(to! % all.length)?.focus();
+    else (next ?? all.at(to! % all.length))?.focus();
   };
   const choose = (entry: Entry) => {
     if (entry.off) return;

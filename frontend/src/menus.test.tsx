@@ -136,6 +136,66 @@ test.each(["{Shift>}{F10}{/Shift}", "{ContextMenu}"])("%s opens the menu of the 
   expect(focused()).toBe(tab("web-prod"));
 });
 
+// As in a menu of the system. An entry that does nothing now is no other than the rest, as for the arrows.
+test("a letter goes to the next entry that starts with it, and around", async () => {
+  const versions = slowly();
+  const user = await open("payments-prod");
+  await rightClick(user, await row("db-password"));
+  expect(entries()).toEqual(["Copy valueCtrl+Shift+C", "Show value", "Copy name", "Copy address", "New version", "Edit", "Copy to a vault…", "Open in the Azure portal", "Delete secret"]);
+  expect(focused()).toBe(entry("Copy value"));
+  for (const [typed, there] of [
+    ["c", "Copy name"],
+    ["c", "Copy address"],
+    ["C", "Copy to a vault…"], // in any case
+    ["c", "Copy value"], // around
+    ["d", "Delete secret"],
+    ["d", "Delete secret"], // the only one
+    ["o", "Open in the Azure portal"],
+    ["x", "Open in the Azure portal"], // none starts with it
+    ["2", "Open in the Azure portal"],
+    ["e", "Edit"],
+    ["n", "New version"],
+    ["s", "Show value"],
+  ]) {
+    await user.keyboard(typed);
+    expect(focused(), typed).toBe(entry(there));
+  }
+  expect(entry("Edit").getAttribute("aria-disabled")).toBe("true"); // which the letter has gone to all the same
+  // A keyboard that types another script has the same keys.
+  fireEvent.keyDown(focused()!, { key: "с", code: "KeyC" });
+  expect(focused()).toBe(entry("Copy name"));
+  // With Ctrl, ⌘ or Alt it is no letter. Space and Enter press, as before.
+  await user.keyboard("{Control>}d{/Control}{Meta>}d{/Meta}{Alt>}d{/Alt}");
+  expect(focused()).toBe(entry("Copy name"));
+  // None of it was for anything but the menu.
+  expect(menu()).toBeTruthy();
+  expect((await row("db-password")).getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByRole<HTMLInputElement>("searchbox", { name: "Find in payments-prod" }).value).toBe("");
+  expect(go.Copy).not.toHaveBeenCalled();
+  expect(go.DeleteSecret).not.toHaveBeenCalled();
+  await versions();
+  await user.keyboard("o ");
+  expect(menu()).toBeNull();
+  expect(go.OpenPortal).toHaveBeenCalledExactlyOnceWith("payments-prod", Kind.Secret, "db-password");
+});
+
+// A key that is held down sends the letter again and again, and so do the arrows.
+test("a letter only moves in the menu, and what it goes to is chosen with Enter", async () => {
+  const user = await three();
+  const letters: string[] = [];
+  const heard = (e: KeyboardEvent) => letters.push(e.key);
+  window.addEventListener("keydown", heard);
+  onTestFinished(() => window.removeEventListener("keydown", heard));
+  await rightClick(user, tab("web-prod"));
+  expect(entries()).toEqual(["Close", "Close the others"]);
+  await user.keyboard("c");
+  expect(focused()).toBe(entry("Close the others"));
+  expect(tabs()).toEqual(["payments-prod", "web-prod", "sandbox (open)"]);
+  expect(letters).toEqual([]); // nothing behind the menu has heard it
+  await user.keyboard("c{Enter}");
+  expect(tabs()).toEqual(["payments-prod", "sandbox (open)"]);
+});
+
 test.each(["{Enter}", " "])("the key %j chooses", async (key) => {
   const user = await three();
   tab("sandbox").focus();
