@@ -1332,6 +1332,64 @@ func TestAChangeThatAzureWantsANewSignInFor(t *testing.T) {
 	}
 }
 
+// Something on the way can pass a change on, keep what Azure says about it, and
+// answer with a 401 of its own that names the vault's sign-in. The SDK answers
+// such a 401 by sending the request again, which could save a secret twice or
+// give a key two versions. A change that has left with its token is not sent
+// again: nobody knows what has become of it, and that is what the user hears.
+func TestAChangeIsNotSentAgainAfterItHasLeft(t *testing.T) {
+	const version = "11111111111111111111111111111111"
+	const signIn = `Bearer authorization="https://login.microsoftonline.com/` + fakeazure.Tenant + `", resource="https://vault.azure.net"`
+	item := func(_ Item, err error) error { return err }
+	all := map[string]func(context.Context, *Client) error{
+		"CreateSecret": func(ctx context.Context, c *Client) error {
+			return item(c.CreateSecret(ctx, "myvault", "b", "hunter2", Properties{Enabled: true}))
+		},
+		"UpdateSecret": func(ctx context.Context, c *Client) error {
+			return item(c.UpdateSecret(ctx, "myvault", "a", version, Properties{Enabled: true}, Properties{}))
+		},
+		"DeleteSecret": func(ctx context.Context, c *Client) error {
+			return c.DeleteSecret(ctx, "myvault", "a", Deletable{1, 90})
+		},
+	}
+	for name, change := range keyChanges {
+		all[name] = change.do
+	}
+	for name, change := range all {
+		for how, body := range map[string]string{
+			"without a word":                "",
+			"in a page's words":             "<html>hunter2</html>",
+			"in a form that is not Azure's": `{"code":"Unauthorized","message":"hunter2"}`,
+		} {
+			t.Run(name+", "+how, func(t *testing.T) {
+				v := stocked()
+				v.Secrets = append(v.Secrets, secret("a", &fakeazure.Version{ID: version, Value: "x"}))
+				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
+				az.instead = func() *http.Response {
+					resp := answer(http.StatusUnauthorized, "text/plain", body)()
+					resp.Header.Set("WWW-Authenticate", signIn)
+					return resp
+				}
+				client := New(&fakeCredential{}, egress.New(az))
+				// The vault has said which token it takes, so the change leaves with one.
+				for _, kind := range []Kind{Secret, Key, Certificate} {
+					if _, err := client.Versions(t.Context(), "myvault", kind, "a"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				err := change(t.Context(), client)
+				if p := Explain(err); p == nil || p.Reason != Unsure || strings.Contains(err.Error(), "hunter2") {
+					t.Errorf("got %+v, want that nobody knows", p)
+				}
+				// Azure has made it, once.
+				if len(az.wrote) != 1 {
+					t.Errorf("sent %v", az.wrote)
+				}
+			})
+		}
+	}
+}
+
 // A change can get through although its answer does not. Nobody should believe
 // then that nothing has changed. And the SDK would send it again: that could save
 // a secret twice, or undo what others have changed while it waited.
