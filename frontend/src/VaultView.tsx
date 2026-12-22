@@ -123,6 +123,9 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     setRestoring((old) => (old?.problem ? null : old));
     setNews(null);
   };
+  // Whoever turns to another version has left the one of an address, and the details that are drawn anew later
+  // do not go back to it. The visit stays: they are still the same details.
+  const turned = () => seek((old) => old && { ...old, version: "" });
   // The details are about one item, and so are their buttons.
   const item = several ? undefined : shown.find((i) => id(i) === selected);
   const lost = sought && !target && ![sought.kind, Kind.Certificate].some((k) => lists[k].busy || lists[k].problem);
@@ -235,7 +238,10 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     setSaved(secret);
     changed(older ? undefined : secret);
     if (item) keep([...kept, id(item)]);
-    if (secret && item && !edit) setMade(secret.version);
+    if (secret && item && !edit) {
+      setMade(secret.version);
+      turned();
+    }
     if (!secret || item) return;
     present(secret.name);
   };
@@ -294,6 +300,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
       setRestoring(null);
       if (!made) return false;
       changed(made);
+      turned();
       keep((old) => [...old, id(made)]);
       setNews({ text: `${secret} has its value from ${moment(created)} again.` });
       return true;
@@ -527,7 +534,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
                   )
                 )}
               </Table>
-              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
+              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} turned={turned} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
             </div>
             {/* Below the list and across it, so that the rows stay where they are. What is selected is certain, also in a list that is not
                 complete. It is in one element with the list, so the keyboard goes on in the list when the bar goes away with it. */}

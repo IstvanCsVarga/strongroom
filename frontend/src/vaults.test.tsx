@@ -428,6 +428,63 @@ test("a click on the item of an address, and a key that stays on it, leave its d
   await waitFor(() => expect(versions()).toEqual(["true", "false"]));
 });
 
+// The details are drawn anew when their vault comes back from behind another one. They begin with what the user
+// was looking at then. That need not be what an address has led to once: Copy would copy the older value unnoticed.
+test("whoever has turned from the version of an address to another one is not led back to it", async () => {
+  const user = start();
+  const older = "1".repeat(32);
+  const versions = () => within(screen.getByRole("group", { name: "Versions" })).getAllByRole("button");
+  const pressed = () => versions().map((b) => b.getAttribute("aria-pressed"));
+  const details = () => within(screen.getByRole("region", { name: "api-token" }));
+  const there = async () => {
+    await paste(user, address(`secrets/api-token/${older}`));
+    await waitFor(() => expect(pressed()).toEqual(["false", "true"]));
+  };
+  const awayAndBack = async () => {
+    await user.click(screen.getByRole("button", { name: "web-prod" }));
+    await user.click(screen.getByRole("tab", { name: "payments-prod" }));
+    await screen.findByRole("group", { name: "Versions" });
+    await later(200); // by now the version of an address would be found
+  };
+  const copied = async () => {
+    await user.click(details().getByRole("button", { name: "Copy value" }));
+    return go.Copy.mock.lastCall![2];
+  };
+  // Nobody has turned to anything yet, so it is still the version of the address.
+  await there();
+  await awayAndBack();
+  expect(pressed()).toEqual(["false", "true"]);
+  expect(await copied()).toBe(older);
+  // Another version is picked.
+  await user.click(versions()[0]);
+  expect(pressed()).toEqual(["true", "false"]);
+  await awayAndBack();
+  expect(pressed()).toEqual(["true", "false"]);
+  expect(await copied()).not.toBe(older);
+  // A new version is added.
+  await there();
+  await user.click(details().getByRole("button", { name: "New version" }));
+  await user.type(within(screen.getByRole("dialog")).getByLabelText("Value"), "x");
+  await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(pressed()[1]).toBe("false"));
+  await awayAndBack();
+  expect(pressed()[1]).toBe("false");
+  expect(await copied()).not.toBe(older);
+  // The version of the address is made the current one, and the details go to that.
+  await there();
+  await user.click(details().getByRole("button", { name: "Make current" }));
+  await waitFor(() => expect(pressed()[1]).toBe("false"));
+  await awayAndBack();
+  expect(pressed()[1]).toBe("false");
+  expect(await copied()).not.toBe(older);
+  // None of that is about the next address.
+  await there();
+  await awayAndBack();
+  expect(pressed()).toEqual(["false", "true"]);
+  expect(await copied()).toBe(older);
+});
+
 test("an address of a version that is gone says so", async () => {
   const user = start();
   await paste(user, address(`secrets/db-password/${"9".repeat(32)}`));
