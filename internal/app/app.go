@@ -249,8 +249,13 @@ func (s *Service) Start(ctx context.Context) State {
 		return s.state(nil)
 	case string(auth.MethodBrowser):
 		as, refused := s.app(saved)
-		if refused == nil && s.o.Store.Rules().App && len(saved.Account) > 0 && !signedInAs(saved.Account, as) {
-			refused = errors.New("your organization has set the app that Strongroom signs in as, so sign in again")
+		if s.o.Store.Rules().App {
+			// The organization's app signs in to its own tenant and to no other,
+			// wherever the user was before.
+			tenant = as.Tenant
+			if refused == nil && len(saved.Account) > 0 && !signedInAs(saved.Account, as) {
+				refused = errors.New("your organization has set the app that Strongroom signs in as, so sign in again")
+			}
 		}
 		if refused != nil {
 			// What is stored is for an app that the organization does not want here.
@@ -331,14 +336,16 @@ func (s *Service) app(v store.Settings) (auth.App, error) {
 	return a, nil
 }
 
-// signedInAs tells whether a saved sign-in was made as an app. Microsoft's
-// library notes that with the account.
+// signedInAs tells whether a saved sign-in was made as an app, in the tenant
+// where that is registered: the same ID in another tenant is another app.
+// Microsoft's library notes both with the account.
 func signedInAs(account json.RawMessage, as auth.App) bool {
 	var saved struct {
 		ClientID string `json:"clientId"`
+		TenantID string `json:"tenantId"`
 	}
 	_ = json.Unmarshal(account, &saved)
-	return strings.EqualFold(saved.ClientID, as.ID)
+	return strings.EqualFold(saved.ClientID, as.ID) && strings.EqualFold(saved.TenantID, string(as.Tenant))
 }
 
 // SetApp changes what the browser sign-in introduces itself as, while nobody is

@@ -45,7 +45,7 @@ var (
 func TestTheOrganizationsApp(t *testing.T) {
 	for _, saved := range []string{`{"signIn":"none"}`, `{"signIn":"none",` + asOwn + `}`} {
 		f := ruled(t, saved, named)
-		f.login.account = json.RawMessage(`{"homeAccountId":"ada","clientId":"` + strings.ToUpper(orgID) + `"}`)
+		f.login.account = json.RawMessage(`{"homeAccountId":"ada","clientId":"` + strings.ToUpper(orgID) + `","tenantId":"` + strings.ToUpper(string(other)) + `"}`)
 		if v := f.Settings(); v.AppID != orgID || v.AppTenant != string(other) {
 			t.Errorf("%s: the window shows %q in %q", saved, v.AppID, v.AppTenant)
 		}
@@ -58,6 +58,11 @@ func TestTheOrganizationsApp(t *testing.T) {
 		if calls := again.login.calls; !s.SignedIn || s.Problem != nil || again.login.app != theApp || len(calls) != 1 || !strings.HasPrefix(calls[0], "resume ") {
 			t.Errorf("%s: the next start did %q as %+v: %+v", saved, calls, again.login.app, s)
 		}
+	}
+	// Microsoft writes an ID in small letters, and has not promised to.
+	const tenant = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	if !signedInAs(json.RawMessage(`{"clientId":"`+strings.ToUpper(orgID)+`","tenantId":"`+strings.ToUpper(tenant)+`"}`), auth.App{ID: orgID, Tenant: tenant}) {
+		t.Error("the same app in capitals is taken for another one")
 	}
 }
 
@@ -86,7 +91,11 @@ func TestSetAppUnderARule(t *testing.T) {
 // is not the organization's, it is not used, and it does not stay either.
 func TestASignInAsAnotherAppIsNotResumed(t *testing.T) {
 	const cli = "04b07795-8ddb-461a-bbee-02f9e1bf7b46"
-	for _, account := range []string{`{"homeAccountId":"grace","clientId":"` + cli + `"}`, `{"homeAccountId":"grace","clientId":"` + ownID + `"}`, `{"homeAccountId":"grace"}`} {
+	for _, account := range []string{
+		`{"homeAccountId":"grace","clientId":"` + cli + `"}`, `{"homeAccountId":"grace","clientId":"` + ownID + `"}`, `{"homeAccountId":"grace"}`,
+		// An app is registered in one tenant. The same ID in another one is not the organization's.
+		`{"homeAccountId":"grace","clientId":"` + orgID + `","tenantId":"` + string(home) + `"}`, `{"homeAccountId":"grace","clientId":"` + orgID + `"}`,
+	} {
 		f := ruled(t, `{"signIn":"browser","account":`+account+`,"tenantId":"`+string(home)+`"}`, named)
 		s := f.Start(t.Context())
 		if s.SignedIn || s.Problem == nil || !strings.Contains(s.Problem.Message, "organization") {
@@ -117,6 +126,33 @@ func TestASignInAsAnotherAppIsNotResumed(t *testing.T) {
 	f.Start(t.Context())
 	if calls := f.login.calls; len(calls) != 1 || !strings.HasPrefix(calls[0], "resume ") || f.login.app != theApp {
 		t.Errorf("with nothing stored: did %q as %+v", calls, f.login.app)
+	}
+}
+
+// The organization's app only signs in to the tenant that it is registered in.
+// Whoever was in another one when the rule came is not asked to sign in there
+// again: the app would refuse that every time.
+func TestTheTenantOfTheOrganizationsApp(t *testing.T) {
+	// Azure wants a new sign-in, in whichever tenant it is asked for.
+	f := ruled(t, `{"signIn":"browser","tenantId":"`+string(home)+`"}`, named)
+	f.login.needs[string(home)], f.login.needs[string(other)] = true, true
+	s := f.Start(t.Context())
+	if s.SignedIn || s.Problem == nil || s.Problem.SignIn == "" {
+		t.Fatalf("the start got %+v", s)
+	}
+	if got := strings.Join(f.login.calls, "; "); !strings.HasPrefix(got, "resume ") || !strings.HasSuffix(got, " "+string(other)) || len(f.login.calls) != 1 {
+		t.Errorf("the start did %q", got)
+	}
+	// The button of that problem.
+	s, err := f.SignIn(t.Context(), s.Problem.SignIn)
+	if err != nil || !s.SignedIn || s.Tenant != other || s.Problem != nil || f.login.app != theApp || f.login.asked[0].TenantID != string(other) {
+		t.Errorf("signed in to %q as %+v: %+v, %v", f.login.asked[0].TenantID, f.login.app, s, err)
+	}
+
+	// Without a rule, the tenant from before is the one to go back to.
+	f = start(t, `{"signIn":"browser","tenantId":"`+string(other)+`"}`)
+	if s := f.Start(t.Context()); !s.SignedIn || s.Tenant != other {
+		t.Errorf("without a rule: %+v", s)
 	}
 }
 
