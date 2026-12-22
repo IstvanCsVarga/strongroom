@@ -88,6 +88,9 @@ dd,
 pre {
   margin: 0;
 }
+p {
+  text-wrap: pretty; /* no last line of one word, where the web view of the system can do that */
+}
 h1 {
   font-size: 20px;
   line-height: 1.25;
@@ -764,9 +767,10 @@ button.quiet:hover {
   font-size: 12px;
   color: var(--muted);
 }
-.open-vault > header bdi + bdi::before {
+/* The stroke ends a line and never starts one. */
+.open-vault > header bdi:not(:last-child)::after {
   content: "/";
-  margin-right: 8px;
+  margin-left: 8px;
   color: var(--strong);
 }
 [data-busy="true"] .icon {
@@ -999,8 +1003,15 @@ button.quiet:hover {
   gap: 12px;
   padding: 3px 0;
 }
+.details dd:has(> code) {
+  text-wrap: balance; /* a thumbprint in two halves, and not all of it but its last letter */
+}
 .details dd code {
   word-break: break-all;
+}
+.details dd code:has(wbr) {
+  word-break: normal; /* an address says where its lines may end, and only breaks in a word if nothing else fits */
+  overflow-wrap: anywhere;
 }
 .details dt {
   color: var(--muted);
@@ -1035,6 +1046,7 @@ button.quiet:hover {
   border-radius: 6px;
   background: var(--side);
   font: 12px/1.5 var(--mono);
+  white-space: pre; /* a certificate keeps its lines, and the box scrolls sideways */
   resize: vertical;
   user-select: text;
   -webkit-user-select: text;
@@ -1342,6 +1354,7 @@ dialog:has(.comparison) {
 }
 .sides .icon {
   color: var(--muted);
+  vertical-align: middle; /* on the line of the text, so that every row is as high as the next */
 }
 .columns {
   margin: 12px 0 0;
@@ -1493,6 +1506,7 @@ dialog:has(.comparison) {
   flex-basis: 100%;
   color: var(--muted);
   text-align: right;
+  text-wrap: balance; /* two lines of one length, and not one word at the right edge */
 }
 .settings dd small {
   display: block;
