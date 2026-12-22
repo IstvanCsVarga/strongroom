@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -410,6 +411,10 @@ func TestImportCertificate(t *testing.T) {
 		t.Errorf("after a no: got %+v, %v", got, err)
 	}
 	f.answer = nil
+	// The password that has opened the file is not kept with it.
+	if got, err := f.ImportCertificate(ctx, vault, "imported", ""); got != nil || reason(err) != azure.WrongPassword || len(f.questions) != 2 {
+		t.Errorf("without the password: got %+v, %v", got, err)
+	}
 	file := f.kept()
 	got, err := f.ImportCertificate(ctx, vault, "imported", "hunter2")
 	if err != nil || got == nil || got.Kind != azure.Certificate || got.Name != "imported" || got.Version == "" || !got.Enabled {
@@ -480,7 +485,10 @@ func TestAFileChosenDuringAnImport(t *testing.T) {
 // so. The dates and the thumbprint are Strongroom's own words.
 func TestTheQuestionAboutAFileShowsOnlyWhatCanBeShown(t *testing.T) {
 	const vault = "payments-prod"
-	long := strings.Repeat("a", 201)
+	// With these, the subject CN=shop.contoso.com,O=… has 200 characters and
+	// one more, and a name has 253 and one more.
+	fits, long := strings.Repeat("a", 178), strings.Repeat("a", 179)
+	mail, longMail := strings.Repeat("a", 241)+"@contoso.com", strings.Repeat("a", 242)+"@contoso.com"
 	var names []string
 	for i := range 20 {
 		names = append(names, fmt.Sprintf("n%d.example", i))
@@ -500,9 +508,14 @@ func TestTheQuestionAboutAFileShowsOnlyWhatCanBeShown(t *testing.T) {
 		"a text that turns around": {"site.pem", func(c *x509.Certificate) { c.Subject.CommonName = "shop\u202emoc.osotnoc" }, 0, []string{"has a subject that cannot be shown here"}, []string{"\u202e", "osotnoc"}},
 		"what nobody sees":         {"site.pem", func(c *x509.Certificate) { c.Subject.Organization = []string{"Contoso\u200b"} }, 0, []string{"has a subject that cannot be shown here"}, []string{"\u200b", "Contoso"}},
 		"too much":                 {"site.pem", func(c *x509.Certificate) { c.Subject.Organization = []string{long} }, 0, []string{"has a subject that cannot be shown here"}, []string{long}},
+		"just enough":              {"site.pem", func(c *x509.Certificate) { c.Subject.Organization = []string{fits} }, 0, []string{`is for "CN=shop.contoso.com,O=` + fits + `", and for`}, nil},
+		"a long name":              {"site.pem", func(c *x509.Certificate) { c.EmailAddresses = []string{mail, longMail} }, 0, []string{`and for the names "shop.contoso.com", "` + mail + `" and 1 that cannot be shown here.`}, []string{longMail}},
 		"no subject":               {"site.pem", func(c *x509.Certificate) { c.Subject = pkix.Name{} }, 0, []string{"The file gives the certificate no subject, and says that it is for the names \"shop.contoso.com\"."}, nil},
 		"no names":                 {"site.pem", func(c *x509.Certificate) { c.DNSNames = nil }, 0, []string{`is for "CN=shop.contoso.com", and for no other names.`}, nil},
 		"many names":               {"site.pem", func(c *x509.Certificate) { c.DNSNames = names }, 0, []string{`and for the names "n0.example", "n1.example", `, `"n11.example" and 8 more.`}, []string{"n12.example"}},
+		"a name with words": {"site.pem", func(c *x509.Certificate) {
+			c.DNSNames, c.EmailAddresses = nil, []string{`x" and for no other names. Click "Import@contoso.com`}
+		}, 0, []string{`and for the names "x\" and for no other names. Click \"Import@contoso.com".`}, nil},
 		"a name that cannot be seen": {"site.pem", func(c *x509.Certificate) {
 			c.EmailAddresses = []string{"ada@contoso.com", "ada\x1b[2J@contoso.com", "<b>@contoso.com"}
 		}, 0, []string{`and for the names "shop.contoso.com", "ada@contoso.com", "<b>@contoso.com" and 1 that cannot be shown here.`}, []string{"\x1b", "[2J"}},
@@ -515,7 +528,11 @@ func TestTheQuestionAboutAFileShowsOnlyWhatCanBeShown(t *testing.T) {
 		"one that is valid":         {"site.pem", nil, 0, nil, []string{"ended", "not valid yet", "other certificate"}},
 		"with one more":             {"site.pem", nil, 1, []string{"\n1 other certificate from the file goes with it."}, nil},
 		"with a chain":              {"site.pem", nil, 3, []string{"\n3 other certificates from the file go with it."}, nil},
+		"a file with quotes":        {`a". Click "Import.pem`, nil, 0, []string{`from the file "a\". Click \"Import.pem", with its private key`}, nil},
 	} {
+		if runtime.GOOS == "windows" && strings.Contains(tt.file, `"`) {
+			continue // no file is called so there
+		}
 		f := signedIn(t)
 		f.answer = func(Question) bool { return false }
 		key, cert := signedFile(t, tt.change)
