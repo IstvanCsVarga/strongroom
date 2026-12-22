@@ -11,7 +11,7 @@ import { asks, Menu, pointer, under, type At } from "./Menu";
 import { SettingsDialog } from "./SettingsDialog";
 import { Sidebar } from "./Sidebar";
 import { TenantDialog } from "./TenantDialog";
-import { VaultView, type Goal } from "./VaultView";
+import { soon, VaultView, type Goal } from "./VaultView";
 
 const scrollTo = (tab: HTMLElement | null) => tab?.scrollIntoView({ block: "nearest", inline: "nearest" });
 
@@ -34,6 +34,15 @@ export function Workspace({ notices }: { notices: ReactNode }) {
   // theirs whether the vault's tab is open or not, so this is kept here. It goes with all of the workspace when
   // somebody signs out, or when the session changes to another account or tenant.
   const [due, setDue] = useState<Record<string, number>>({});
+  // A copy that Azure has refused in that time is refused for that, as far as anybody knows. The bar with the
+  // clipboard is told so here, and not by the vault: it is true whichever vault is in view, and when the tab of
+  // this one is closed.
+  const awaited = app.uncopied && app.uncopied.at < (due[app.uncopied.vault] ?? 0) ? app.uncopied.vault : "";
+  useEffect(() => {
+    if (!awaited) return;
+    app.explain(awaited, { says: soon });
+    return () => app.explain(awaited);
+  }, [awaited]);
   const search = useRef<HTMLInputElement>(null);
   const inView = useRef(active); // for what is called long after it was made
   inView.current = active;

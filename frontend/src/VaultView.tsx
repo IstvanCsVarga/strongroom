@@ -48,7 +48,7 @@ const promised = (wait: Wait) =>
  * Azure may not act on that role yet. It says nothing of the role itself. The refusal can stay on screen for
  * longer than the role is active, and what it says has to be true for as long.
  */
-const soon = { title: "Azure does not let you read this value yet", text: "A new role can take up to ten minutes until it works. Try again in a little while." };
+export const soon = { title: "Azure does not let you read this value yet", text: "A new role can take up to ten minutes until it works. Try again in a little while." };
 
 type Props = {
   name: string;
@@ -251,8 +251,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   // names only. Where the details say that of a value that the user has asked for, Go is asked as well, once for
   // each read of the vault. The value itself is never asked for again but by the user.
   const [unread, setUnread] = useState(0); // when the vault has refused the value that the details say so of
-  // The bar with the clipboard says the same of a copy, and gets what the vault has for it while this vault is in
-  // view: the dialog of a vault says what has become of a role where that vault is.
+  // The bar with the clipboard says the same of a copy, and gets what the vault has to offer for it while this
+  // vault is in view: the dialog of a vault says what has become of a role where that vault is.
   const uncopied = active && app.uncopied?.vault === name ? app.uncopied.at : 0;
   // A role that reads values takes Azure a while too. A value that is refused until then is refused for that, as
   // far as anybody knows, so nobody looks for another role. After ten minutes a refusal is one as any other. The
@@ -333,15 +333,15 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
             },
           }
         : undefined;
-  // The bar is drawn outside the vaults, so it is told what the vault has: when that becomes an offer, the word
-  // that a role is on its way, or nothing.
-  const forCopy = uncopied ? has(uncopied) : undefined;
-  const which = forCopy?.says ? "soon" : forCopy?.first ? "offer" : "";
+  // The bar is drawn outside the vaults, so it is told what the vault has to offer, and when that is over. That a
+  // role is on its way is not for the vault to say there: the workspace does, wherever the user looks.
+  const forCopy = uncopied && uncopied >= due ? has(uncopied) : undefined;
+  const offers = !!forCopy;
   useEffect(() => {
-    if (!which) return;
+    if (!forCopy) return;
     app.explain(name, forCopy);
     return () => app.explain(name);
-  }, [which]);
+  }, [offers]);
   // The dialog gives the keyboard back to the button that has offered the role, and that button goes with the
   // refusal of the value. The keyboard would go on to what is next to it, which copies and shows the value, and
   // nobody has pressed a key for that: Enter may still be down from the request, or come down once more for it.

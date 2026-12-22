@@ -2388,6 +2388,32 @@ test("while a role that reads values is on its way, a copy that Azure still refu
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+// The role is the user's wherever they look, and so is the while that Azure takes to act on it.
+test("the bar goes on saying that a new role takes a while when another vault is in view, and when the vault is closed", async () => {
+  go.Copy.mockRejectedValue(trouble(Reason.NoRole));
+  const user = await readsSoon();
+  await user.click(screen.getByRole("button", { name: "Copy value" }));
+  await waitFor(() => expect(bar().getByRole("alert").textContent).toBe(notYet + azures));
+  await user.click(screen.getByRole("button", { name: "web-prod" }));
+  await screen.findByRole("button", { name: "Copy cookie-key" });
+  await later(1000);
+  expect(bar().getByRole("alert").textContent).toBe(notYet + azures);
+  await user.click(screen.getByRole("tab", { name: "payments-prod" }));
+  await later(1000);
+  expect(bar().getByRole("alert").textContent).toBe(notYet + azures);
+  await user.keyboard("{Control>}w{/Control}");
+  expect(screen.queryByRole("tab", { name: "payments-prod" })).toBeNull();
+  await later(1000);
+  expect(bar().getByRole("alert").textContent).toBe(notYet + azures);
+  await user.click(screen.getByRole("button", { name: "payments-prod" }));
+  await screen.findByRole("button", { name: "Copy db-password" });
+  await later(1000);
+  expect(bar().getByRole("alert").textContent).toBe(notYet + azures);
+  expect(bar().getAllByRole("button").map((b) => b.textContent)).toEqual(["Dismiss"]);
+  expect(go.EligibleRoles).toHaveBeenCalledOnce();
+  expect(go.Copy).toHaveBeenCalledOnce();
+});
+
 // The dialog of a vault says what has become of the role in that vault, so it is offered while that vault is in
 // view. And what one vault has for its values is nothing that another one has.
 test("the bar offers what the vault in view has for its own copy, and nothing for the copy of another vault", async () => {
