@@ -108,7 +108,7 @@ func TestCreateCertificate(t *testing.T) {
 			return !tt.makes
 		}
 		client, _ := connect(az)
-		before := time.Now().Truncate(time.Second)
+		before := time.Now().UTC().Truncate(time.Second) // Azure counts the months in UTC
 		made, err := client.CreateCertificate(t.Context(), "myvault", tt.spec)
 		var asks map[string]any
 		if err := json.Unmarshal(asked, &asks); err != nil || !reflect.DeepEqual(asks, want) {
@@ -127,7 +127,7 @@ func TestCreateCertificate(t *testing.T) {
 			t.Fatalf("%s: %v", tt.kind, err)
 		}
 		i := made.Item
-		ends := i.Expires != nil && !i.Expires.Before(before.AddDate(0, tt.spec.Months, 0)) && !i.Expires.After(time.Now().AddDate(0, tt.spec.Months, 0))
+		ends := i.Expires != nil && !i.Expires.Before(before.AddDate(0, tt.spec.Months, 0)) && !i.Expires.After(time.Now().UTC().AddDate(0, tt.spec.Months, 0))
 		if made.State != Made || made.Why != "" || i.Kind != Certificate || i.Name != tt.spec.Name || i.Version == "" || !i.Enabled || i.Created.IsZero() || !ends || len(i.Tags) != 0 {
 			t.Errorf("%s: got %+v", tt.kind, made)
 		}

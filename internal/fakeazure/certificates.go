@@ -173,6 +173,13 @@ func (a *Azure) pendingCertificate(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, m.describe(v))
 }
 
+// lasts says from when to when a certificate is valid that is made at now for
+// so many months. Azure counts them in UTC, whatever the zone of the machine.
+func lasts(now time.Time, months int) (from, to time.Time) {
+	from = now.UTC().Truncate(time.Second)
+	return from, from.AddDate(0, months, 0)
+}
+
 // issue makes the certificate that was asked for, signed with its own key.
 func (v *Vault) issue(m *making) {
 	var key crypto.Signer
@@ -186,10 +193,10 @@ func (v *Vault) issue(m *making) {
 	if err != nil {
 		panic(err)
 	}
-	now := time.Now().Truncate(time.Second)
+	from, to := lasts(time.Now(), m.policy.X509.Months)
 	t := &x509.Certificate{
-		SerialNumber: big.NewInt(now.UnixNano()), Subject: pkix.Name{CommonName: strings.TrimPrefix(m.policy.X509.Subject, "CN=")},
-		DNSNames: m.policy.X509.Names.DNS, NotBefore: now, NotAfter: now.AddDate(0, m.policy.X509.Months, 0),
+		SerialNumber: big.NewInt(from.UnixNano()), Subject: pkix.Name{CommonName: strings.TrimPrefix(m.policy.X509.Subject, "CN=")},
+		DNSNames: m.policy.X509.Names.DNS, NotBefore: from, NotAfter: to,
 	}
 	if slices.Contains(m.policy.X509.Usage, "digitalSignature") {
 		t.KeyUsage |= x509.KeyUsageDigitalSignature
