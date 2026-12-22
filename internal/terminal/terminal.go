@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf16"
+
+	"github.com/IstvanCsVarga/strongroom/internal/azure"
 )
 
 // Values are what a terminal is told about a vault.
@@ -25,10 +27,7 @@ type Values struct {
 	Tenant       string
 }
 
-var (
-	vaultName = regexp.MustCompile(`^[0-9A-Za-z-]{3,24}$`)
-	id        = regexp.MustCompile(`^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$`)
-)
+var id = regexp.MustCompile(`^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$`)
 
 // variable is one of the three names with its value for the terminal. Without
 // a value the terminal is not to have the name at all.
@@ -37,9 +36,11 @@ type variable struct{ name, value string }
 // variables checks the values, whatever the caller has done, and gives each
 // its name. What passes has letters, digits and hyphens and nothing else. So
 // no value can end a quote or start a command, whoever reads it: a shell,
-// PowerShell, or Windows when it starts a program.
+// PowerShell, or Windows when it starts a program. The name of the vault is
+// checked as everywhere else, so it also starts with a letter, and az takes
+// it for no option.
 func (v Values) variables() ([]variable, error) {
-	if !vaultName.MatchString(v.Vault) {
+	if azure.CheckVault(v.Vault) != nil {
 		return nil, fmt.Errorf("%q is not the name of a vault, so no terminal was opened", v.Vault)
 	}
 	if v.Subscription != "" && !id.MatchString(v.Subscription) {

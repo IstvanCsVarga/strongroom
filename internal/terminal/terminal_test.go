@@ -197,6 +197,8 @@ var (
 	noVaults = []string{
 		"", "ab", "a-name-of-25-characters-x", "pay ments", "pay'ments", `pay"ments`, "$(id)", "pay$(id)", "pay`id`", "pay\nments", "payments\n", "payments\r\n",
 		"pay;id", "pay&id", "pay|id", "pay%PATH%", "pay\\ments", "pay/ments", "pay.ments", "pay_ments", "päyments", "pay\x00ments", "'; id; '",
+		// What Azure allows no vault to be called. The first ones would be options for az.
+		"--debug", "-o-", "---", "-payments", "payments-", "pay--ments", "123", "1payments",
 	}
 	// What is no ID.
 	noIDs = []string{
