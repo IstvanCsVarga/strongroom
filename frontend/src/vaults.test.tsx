@@ -1217,6 +1217,7 @@ test.each([
   ["a new version", "New version", "New version of db-password"],
   ["an edit", "Edit", "Edit db-password"],
   ["the list of deleted items", "Deleted items", "Deleted items in payments-prod"],
+  ["how the vault is protected", "How payments-prod is protected", "How payments-prod is protected"],
   ["the choice of columns", "Choose columns", "Columns"],
 ])("%s stays open when another vault opens meanwhile", async (_, button, title) => {
   go.Settings.mockResolvedValue({ ...settings, pins: ["build-agents"] });
