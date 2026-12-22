@@ -2,6 +2,10 @@ package app
 
 import (
 	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -304,5 +308,74 @@ func TestSetClipboardSecondsUnderARule(t *testing.T) {
 		if err := f.SetClipboardSeconds(seconds); err == nil {
 			t.Errorf("took %d seconds under a rule of two hours", seconds)
 		}
+	}
+}
+
+// "Save no secrets to files." Under that rule, a file that would have a
+// secret's value or a private key is refused before the user is asked
+// anything, and before Azure is asked for what would go into it. A file with
+// nothing secret in it is saved as ever.
+func TestNoFilesWithSecretsUnderARule(t *testing.T) {
+	f := ruled(t, "", policy.Rules{NoFiles: true})
+	if s := f.Start(t.Context()); !s.SignedIn {
+		t.Fatalf("not signed in: %+v", s)
+	}
+	f.vaults[0].Certificates = nil
+	f.vaults[0].AddCertificate("web", "web", time.Unix(1, 0), time.Unix(2, 0))
+	if _, err := f.Copy(t.Context(), "payments-prod", "api-key-03", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	var asked []string
+	f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+		asked = append(asked, r.URL.Path)
+		return false
+	}
+
+	// Every export is here, with what it writes.
+	exports := map[string]struct {
+		export func() (any, error)
+		secret bool
+		holds  string // what the file has if it is saved
+	}{
+		"ExportSecrets":                          {func() (any, error) { return f.ExportSecrets(t.Context(), "payments-prod", []string{"api-key-03"}) }, true, ""},
+		"ExportCertificate with the private key": {func() (any, error) { return f.ExportCertificate(t.Context(), "payments-prod", "web", "", true) }, true, ""},
+		"ExportCertificate":                      {func() (any, error) { return f.ExportCertificate(t.Context(), "payments-prod", "web", "", false) }, false, "-----BEGIN CERTIFICATE-----\n"},
+		"ExportKey":                              {func() (any, error) { return f.ExportKey(t.Context(), "payments-prod", "signing", "") }, false, "-----BEGIN PUBLIC KEY-----\n"},
+	}
+	for i, all := 0, reflect.TypeFor[*Service](); i < all.NumMethod(); i++ {
+		if name := all.Method(i).Name; strings.HasPrefix(name, "Export") {
+			if _, ok := exports[name]; !ok {
+				t.Errorf("%s writes a file, and this test does not say whether a secret can be in it", name)
+			}
+		}
+	}
+	for name, tt := range exports {
+		asked, f.questions, f.saves = nil, nil, nil
+		got, err := tt.export()
+		files := f.left(t)
+		if !tt.secret {
+			if b, _ := os.ReadFile(filepath.Join(f.folder, f.saves[0])); err != nil || len(files) != 1 || !strings.HasPrefix(string(b), tt.holds) || strings.Contains(string(b), "PRIVATE") {
+				t.Errorf("%s: got %+v, %v, and the file %q", name, got, err, b)
+			}
+			if err := os.Remove(files[0]); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err == nil || problem(t, err).Message != "your organization does not allow files with secrets" || !reflect.ValueOf(got).IsNil() {
+			t.Errorf("%s: got %+v, %v", name, got, err)
+		}
+		if len(f.questions) > 0 || len(f.saves) > 0 || len(asked) > 0 || len(files) > 0 {
+			t.Errorf("%s: asked the user %+v and where to save %q, asked Azure for %q, and wrote %q", name, f.questions, f.saves, asked, files)
+		}
+		if f.board.text != "value 03" || !f.OnClipboard() {
+			t.Errorf("%s: the clipboard has %q", name, f.board.text)
+		}
+	}
+
+	// Secrets still come in from a file.
+	f.opens(t, "name,value\nfrom-a-file,one\n")
+	if got, err := f.ImportSecrets(t.Context(), "payments-prod"); err != nil || got.Problem != nil || len(got.Created) != 1 {
+		t.Errorf("an import: got %+v, %v", got, err)
 	}
 }
