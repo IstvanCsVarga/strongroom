@@ -213,6 +213,42 @@ test("only one menu is open at a time", async () => {
   fireEvent.contextMenu(tab("sandbox"));
   expect(screen.getAllByRole("menu").map((m) => m.getAttribute("aria-label"))).toEqual(["sandbox"]);
   expect(focused()).toBe(entry("Close"));
+  // And if the keyboard asks for one elsewhere: it has left the first one by then.
+  vault("web-prod").focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  expect(screen.getAllByRole("menu").map((m) => m.getAttribute("aria-label"))).toEqual(["web-prod"]);
+  expect(focused()).toBe(entry("Open"));
+});
+
+// A vault that Go asks the user about opens once they have said yes, and takes the
+// keyboard then. A menu that stayed would get no key any more, not even Escape.
+test("a menu closes when the keyboard goes elsewhere, and leaves it there", async () => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["build-agents"] });
+  const user = await three();
+  let allow!: (yes: boolean) => void;
+  go.AllowVault.mockImplementationOnce(() => new Promise((resolve) => (allow = resolve)));
+  await user.click(vault("build-agents"));
+  await rightClick(user, tab("web-prod"));
+  expect(focused()).toBe(entry("Close"));
+  await act(async () => allow(true));
+  expect(tabs()).toEqual(["payments-prod", "web-prod", "sandbox", "build-agents (open)"]);
+  expect(menu()).toBeNull();
+  expect(focused()).toBe(screen.getByRole("searchbox", { name: "Find in build-agents" }));
+});
+
+// Its entries would be about nothing, and the others are all the tabs that are left.
+test("the menu of a tab goes with its tab", async () => {
+  const user = await three();
+  await rightClick(user, tab("web-prod"));
+  expect(entries()).toEqual(["Close", "Close the others"]);
+  // The middle button, which has not gone down first, so nothing else closes the menu.
+  fireEvent(tab("web-prod"), new MouseEvent("auxclick", { button: 1, bubbles: true }));
+  expect(tabs()).toEqual(["payments-prod", "sandbox (open)"]);
+  expect(menu()).toBeNull();
+  // Nor is it back with the vault, however that opens.
+  fireEvent.click(vault("web-prod"));
+  expect(tabs()).toEqual(["payments-prod", "sandbox", "web-prod (open)"]);
+  expect(menu()).toBeNull();
 });
 
 test("a menu opens at the pointer, or at what has the keyboard, and stays inside the window", async () => {

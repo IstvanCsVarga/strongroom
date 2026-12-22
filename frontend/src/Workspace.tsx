@@ -66,6 +66,7 @@ export function Workspace({ notices }: { notices: ReactNode }) {
     setBehind((old) => old.filter((t) => !gone.includes(t)));
     if (gone.includes(active)) view(left[Math.min(tabs.indexOf(active), left.length - 1)] ?? "");
     setGoal((old) => (old && gone.includes(old.vault) ? { ...old, vault: "" } : old)); // the user is done with it
+    setMenu((old) => (old && gone.includes(old.tab) ? null : old)); // or all the tabs that are left would be its others
   };
   // The first thing to do, also after the last tab is closed, is to open a vault.
   useEffect(() => {

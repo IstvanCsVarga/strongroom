@@ -91,6 +91,9 @@ export function Menu({ label, at, entries, close }: Props) {
     document.addEventListener("click", late, true);
     document.addEventListener("pointerdown", elsewhere, true);
     document.addEventListener("contextmenu", elsewhere, true);
+    // A vault that opens late takes the keyboard, and so may others. A menu
+    // without it would get no key any more, not even Escape.
+    document.addEventListener("focusin", elsewhere, true);
     window.addEventListener("blur", shut);
     window.addEventListener("resize", shut);
     // A right click selects a row, and the list may still move to show all of
@@ -103,6 +106,7 @@ export function Menu({ label, at, entries, close }: Props) {
       document.removeEventListener("click", late, true);
       document.removeEventListener("pointerdown", elsewhere, true);
       document.removeEventListener("contextmenu", elsewhere, true);
+      document.removeEventListener("focusin", elsewhere, true);
       window.removeEventListener("blur", shut);
       window.removeEventListener("resize", shut);
       cancelAnimationFrame(drawn);
