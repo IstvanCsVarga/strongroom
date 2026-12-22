@@ -74,7 +74,8 @@ func (c *Client) settingsFor(ctx context.Context, v Vault) (settings, error) {
 }
 
 // GrantReading gives who the roles for reading everything in the vault. Azure
-// can take ten minutes until they work.
+// can take ten minutes until they work. The roles go one after the other. If
+// the second one is not given, the error says that the first one is there.
 func (c *Client) GrantReading(ctx context.Context, v Vault, who auth.Account) error {
 	if who.ObjectID == "" {
 		return errors.New("Azure did not say who you are")
@@ -117,15 +118,25 @@ func (c *Client) GrantReading(ctx context.Context, v Vault, who auth.Account) er
 		if err == nil || errorCode(err) == "RoleAssignmentExists" {
 			continue
 		}
-		switch p := Explain(err); {
-		case i > 0 && p.Reason == NotAllowed: // Azure can let people give away some roles only
-			return &finding{Unsure, fmt.Sprintf("You have the role %s now, but not %s: %s", readRoles[0].name, role.name, p.Message)}
-		case i > 0 && p.Reason == Unsure:
-			// The first role is there, whatever has become of this one.
-			err = &finding{Unsure, fmt.Sprintf("You have the role %s now. Whether you have %s as well is not clear: %s", readRoles[0].name, role.name, p.Message)}
-			if p.Intercepted {
-				err = errors.Join(err, errNotAzure)
-			}
+		if i == 0 {
+			return err
+		}
+		// The first role is there, whatever has become of this one: Azure can
+		// let people give away some roles only, it can be busy, and the token
+		// for the second one may not come. Whoever heard only that would take
+		// it that nothing has changed.
+		p := Explain(err)
+		said := fmt.Sprintf("You have the role %s now, but not %s: ", readRoles[0].name, role.name)
+		if p.Reason == Unsure {
+			said = fmt.Sprintf("You have the role %s now. Whether you have %s as well is not clear: ", readRoles[0].name, role.name)
+		}
+		// Only this error tells the window what to sign in for, so it stays one.
+		if need := (*auth.SignInRequiredError)(nil); errors.As(err, &need) {
+			return &auth.SignInRequiredError{Request: need.Request, Err: errors.New(said + need.Err.Error())}
+		}
+		err = &finding{Unsure, said + p.Message}
+		if p.Intercepted {
+			err = errors.Join(err, errNotAzure)
 		}
 		return err
 	}
