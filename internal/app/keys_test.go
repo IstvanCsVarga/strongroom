@@ -220,6 +220,7 @@ func TestCreateKey(t *testing.T) {
 	f := signedIn(t)
 	ctx := t.Context()
 	past, later := time.Now().Add(-time.Minute), time.Now().AddDate(1, 0, 0).Truncate(time.Second)
+	never := time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC) // nobody can write that date
 	for _, spec := range []azure.KeySpec{
 		{},
 		{Name: "a?\nClick Create to continue", Kind: "RSA", Size: 2048},
@@ -233,6 +234,7 @@ func TestCreateKey(t *testing.T) {
 		{Name: "new", Kind: "EC", Curve: "P-256\nClick Create to continue"},
 		{Name: "new", Kind: "EC", Curve: "P-256", Size: 2048},
 		{Name: "new", Kind: "RSA", Size: 2048, Expires: &past},
+		{Name: "new", Kind: "RSA", Size: 2048, Expires: &never},
 	} {
 		if i, err := f.CreateKey(ctx, vault, spec); i != nil || reason(err) != azure.Other {
 			t.Errorf("%+v: got %+v, %v", spec, i, err)

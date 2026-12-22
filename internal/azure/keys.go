@@ -51,6 +51,11 @@ func CheckKey(spec KeySpec) error {
 	if spec.Expires != nil && !spec.Expires.After(time.Now()) {
 		return errors.New("a new key cannot expire in the past. Choose a later date, or none")
 	}
+	// A year has four digits where a date is written and where it is sent to
+	// the window, and on the last day of 9999 some time zone is a year further.
+	if spec.Expires != nil && !spec.Expires.Before(time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)) {
+		return errors.New("a new key cannot expire after the year 9999. Choose an earlier date, or none")
+	}
 	return nil
 }
 

@@ -523,7 +523,16 @@ func TestCreateKeyChecksWhatIsAskedFor(t *testing.T) {
 		return spec
 	}
 	past, long := time.Now().Add(-time.Second), time.Now().AddDate(-1, 0, 0)
+	// A year has four digits where a date is written: on the last day of 9999
+	// some time zone is in the year after it.
+	last, never := time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC), time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+	if soon := last.Add(-time.Second); CheckKey(with(rsa, func(s *KeySpec) { s.Expires = &soon })) != nil {
+		t.Error("a key cannot expire in the year 9999")
+	}
 	bad := map[string][]KeySpec{
+		"after the year 9999": {
+			with(rsa, func(s *KeySpec) { s.Expires = &last }), with(ec, func(s *KeySpec) { s.Expires = &never }),
+		},
 		"not a name":              {},
 		"RSA or EC":               {},
 		"2048, 3072 or 4096 bits": {},
