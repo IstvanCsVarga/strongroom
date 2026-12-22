@@ -251,5 +251,11 @@ func (c *Client) AllowMore(ctx context.Context, v Vault, who auth.Account, seen 
 	}}}}
 	change, cancel := context.WithTimeout(once(ctx), patience)
 	defer cancel()
-	return c.change(change, http.MethodPut, v.Path()+"/accessPolicies/add", settingsVersion, body)
+	err = c.change(change, http.MethodPut, v.Path()+"/accessPolicies/add", settingsVersion, body)
+	// If the time is over before the change has left, as when its token does
+	// not come, nothing was sent.
+	if left, _ := change.Value(leftKey{}).(*bool); left != nil && !*left {
+		return late(change, err)
+	}
+	return err
 }

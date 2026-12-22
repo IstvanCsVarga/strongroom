@@ -15,6 +15,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+
 	"github.com/IstvanCsVarga/strongroom/internal/auth"
 	"github.com/IstvanCsVarga/strongroom/internal/egress"
 	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
@@ -586,26 +589,48 @@ func TestAnAccessPolicyThatWasNotSent(t *testing.T) {
 	}
 }
 
+// stalling is a credential that has so many tokens. Whoever asks for one more
+// waits until they give up.
+type stalling struct {
+	*fakeCredential
+	tokens int
+}
+
+func (s *stalling) GetToken(ctx context.Context, o policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	if s.tokens--; s.tokens < 0 {
+		<-ctx.Done()
+		return azcore.AccessToken{}, ctx.Err()
+	}
+	return s.fakeCredential.GetToken(ctx, o)
+}
+
 // Each look has two minutes, and so has the change. After a look that did not
-// end, nothing was sent. After a change that did not end, nobody knows, and it
-// is not sent again.
+// end, nothing was sent. Nothing was sent either if the two minutes of the
+// change are over before it has left, as when its token does not come. After a
+// change that did not end, nobody knows, and it is not sent again.
 func TestAnAccessPolicyWhoseAnswerNeverEnds(t *testing.T) {
 	settings := func(r *http.Request) bool { return r.Method == http.MethodGet }
 	for name, tt := range map[string]struct {
 		stuck  func(*http.Request) bool
 		stalls bool
+		tokens int // how many there are, with a new one for every request. Any number if 0
 		want   Reason
 		says   string
 		made   int
 	}{
-		"the look":   {settings, false, Unreachable, "did not answer in time, so the change was not sent", 0},
-		"the change": {nil, true, Unsure, "did not end in time", 1},
+		"the look":                 {settings, false, 0, Unreachable, "Azure did not answer in time, so the change was not sent", 0},
+		"the token for the change": {nil, false, 2, Unreachable, "Azure did not answer in time, so the change was not sent", 0},
+		"the change":               {nil, true, 0, Unsure, "did not end in time", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				v := withPolicies()
 				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }, stuck: tt.stuck, stalls: tt.stalls}
-				client := New(&fakeCredential{}, egress.New(az))
+				var cred azcore.TokenCredential = &fakeCredential{}
+				if tt.tokens > 0 {
+					cred = &stalling{&fakeCredential{short: true}, tt.tokens}
+				}
+				client := New(cred, egress.New(az))
 				client.Tenant = fakeazure.Tenant
 				start := time.Now()
 				err := allowMore(t.Context(), client, oldVault, Want{Secret, Read})
