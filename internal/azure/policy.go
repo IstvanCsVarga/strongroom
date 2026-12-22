@@ -179,6 +179,13 @@ func (c *Client) OwnPolicy(ctx context.Context, v Vault, who auth.Account, wants
 			}
 		}
 	}
+	// Strongroom lists what a vault has before it creates, deletes or brings
+	// back anything. Reading is not added by itself: only what was ticked is.
+	for _, w := range wants {
+		if kind := string(w.Kind) + "s"; w.Level != Read && !(allows(own.send[kind], "get") && allows(own.send[kind], "list")) {
+			return OwnPolicy{}, fmt.Errorf("writing or deleting %s is of no use here without reading them: Strongroom lists what a vault has before it creates, deletes or brings back anything. Tick reading for %[1]s as well", kind)
+		}
+	}
 	for _, kind := range policyKinds {
 		if len(fresh[kind]) > 0 {
 			own.New = append(own.New, Allowed{Kind: kind, Levels: fresh[kind]})

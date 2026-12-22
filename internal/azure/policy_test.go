@@ -109,12 +109,17 @@ func TestWhatATickAllows(t *testing.T) {
 		kind, names, _ := strings.Cut(says, ": ")
 		everything[kind] = strings.TrimSpace(everything[kind] + " " + names)
 		every = append(every, want)
-		v := withPolicies()
+		// A tick for writing or deleting is for an entry that reads that kind.
+		v, had := withPolicies(), []string{}
+		if want.Level != Read {
+			had = []string{"get", "list"}
+			v = withPolicies(&fakeazure.Policy{ObjectID: fakeazure.ObjectID, Permissions: map[string][]string{kind: had}})
+		}
 		client, az, known := listed(t, v)
 		if err := allowMore(t.Context(), client, known, want); err != nil {
 			t.Fatalf("%v: %v", want, err)
 		}
-		if len(v.Policies) != 1 || !reflect.DeepEqual(v.Policies[0].Permissions, map[string][]string{"secrets": {}, "keys": {}, "certificates": {}, kind: strings.Fields(names)}) {
+		if len(v.Policies) != 1 || !slices.Equal(v.Policies[0].Permissions[kind], append(had, strings.Fields(names)...)) || len(allowed(v.Policies[0])) != 1 {
 			t.Errorf("%v: now %s", want, must(json.Marshal(v.Policies)))
 		}
 		if c := changes(az); !slices.Equal(c, []string{"PUT management " + known.Path() + "/accessPolicies/add"}) {
@@ -133,6 +138,46 @@ func TestWhatATickAllows(t *testing.T) {
 	}
 	if got := allowed(v.Policies[0]); !reflect.DeepEqual(got, everything) || len(got) != 3 {
 		t.Errorf("every tick gives %v, want %v", got, everything)
+	}
+}
+
+// Strongroom lists what a vault has before it creates, deletes or brings back
+// anything, so writing and deleting are of no use here without reading. A tick
+// for one of them needs the tick for reading that kind, or an entry that has
+// get and list for it. Strongroom adds no reading by itself: nothing is added
+// that was not ticked.
+func TestWritingAndDeletingNeedReading(t *testing.T) {
+	for name, tt := range map[string]struct {
+		has   map[string][]string // what the user's entry has, if there is one
+		wants []Want
+		now   map[string]string // what it has then. Nothing was sent if nil
+	}{
+		"writing alone":                      {nil, []Want{{Secret, Write}}, nil},
+		"deleting alone":                     {nil, []Want{{Key, Delete}}, nil},
+		"reading of another kind":            {nil, []Want{{Secret, Read}, {Certificate, Write}}, nil},
+		"one of two kinds without it":        {nil, []Want{{Secret, Read}, {Secret, Delete}, {Key, Delete}}, nil},
+		"an entry with get alone":            {map[string][]string{"secrets": {"get"}}, []Want{{Secret, Write}}, nil},
+		"an entry with list alone":           {map[string][]string{"secrets": {"list"}}, []Want{{Secret, Delete}}, nil},
+		"an entry that reads another kind":   {map[string][]string{"keys": {"get", "list"}}, []Want{{Secret, Write}}, nil},
+		"reading as well":                    {nil, []Want{{Secret, Write}, {Secret, Read}}, map[string]string{"secrets": "get list set"}},
+		"an entry with get and list":         {map[string][]string{"secrets": {"List", "GET"}}, []Want{{Secret, Write}, {Secret, Delete}}, map[string]string{"secrets": "delete get list recover set"}},
+		"an entry with one, and reading":     {map[string][]string{"certificates": {"list"}}, []Want{{Certificate, Read}, {Certificate, Write}}, map[string]string{"certificates": "create get import list"}},
+		"an entry with Azure's word for all": {map[string][]string{"keys": {"all"}}, []Want{{Key, Delete}}, map[string]string{"keys": "all"}},
+	} {
+		var policies []*fakeazure.Policy
+		if tt.has != nil {
+			policies = append(policies, &fakeazure.Policy{ObjectID: fakeazure.ObjectID, Permissions: tt.has})
+		}
+		v := withPolicies(policies...)
+		client, az, known := listed(t, v)
+		before := must(json.Marshal(v.Policies))
+		err := allowMore(t.Context(), client, known, tt.wants...)
+		switch {
+		case tt.now == nil && (err == nil || !strings.Contains(err.Error(), "Tick reading for") || len(changes(az)) != 0 || !bytes.Equal(must(json.Marshal(v.Policies)), before)):
+			t.Errorf("%s: got %v, sent %v", name, err, changes(az))
+		case tt.now != nil && (err != nil || len(v.Policies) != 1 || !reflect.DeepEqual(allowed(v.Policies[0]), tt.now)):
+			t.Errorf("%s: got %v, now %s", name, err, must(json.Marshal(v.Policies)))
+		}
 	}
 }
 

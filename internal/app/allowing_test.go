@@ -114,6 +114,20 @@ func TestAllowMeChecksWhatTheWindowSends(t *testing.T) {
 			t.Errorf("%s: got %+v, %v", name, got, err)
 		}
 	}
+	// Strongroom lists what a vault has before it changes anything in it, so
+	// writing and deleting need reading. Go says what to tick, and adds nothing
+	// that was not ticked.
+	for kinds, wants := range map[string][]azure.Want{
+		"secrets":      {{Kind: azure.Secret, Level: azure.Write}},
+		"keys":         {{Kind: azure.Secret, Level: azure.Read}, {Kind: azure.Secret, Level: azure.Delete}, {Kind: azure.Key, Level: azure.Delete}},
+		"certificates": {{Kind: azure.Key, Level: azure.Read}, {Kind: azure.Certificate, Level: azure.Write}},
+	} {
+		got, err := f.AllowMe(t.Context(), "payments-dev", wants)
+		says := "writing or deleting " + kinds + " is of no use here without reading them: Strongroom lists what a vault has before it creates, deletes or brings back anything. Tick reading for " + kinds + " as well"
+		if got != nil || reason(err) != azure.Other || err.Error() != says {
+			t.Errorf("%s: got %+v, %v", kinds, got, err)
+		}
+	}
 	if len(f.questions) != 0 || len(f.changes()) != 0 || len(dev.Policies) != 0 {
 		t.Errorf("asked %+v, sent %v", f.questions, f.changes())
 	}
