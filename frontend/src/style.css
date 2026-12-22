@@ -1020,6 +1020,9 @@ button.quiet:hover {
 .details .whole {
   margin-top: 8px;
 }
+.details > .hint {
+  overflow-wrap: anywhere; /* it can name the item, and a name can be longer than the panel is wide */
+}
 .details .delete,
 .selection .delete,
 .deleted .purge {

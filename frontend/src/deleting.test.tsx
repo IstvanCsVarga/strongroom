@@ -118,7 +118,7 @@ test("a deletion without a clear answer has the vault read again", async () => {
   await waitFor(() => expect(rows()).not.toContain("db-password"));
 });
 
-test("only secrets can be deleted, and not those of certificates", async () => {
+test("a key, a certificate and the secret of a certificate are not deleted as secrets are", async () => {
   contents["payments-prod"] = [item(Kind.Key, "signing"), item(Kind.Certificate, "pay"), item(Kind.Secret, "lost", { managed: true })];
   const user = await open("payments-prod");
   for (const name of ["signing", "pay", "lost"]) {

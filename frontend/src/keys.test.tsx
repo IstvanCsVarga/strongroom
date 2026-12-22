@@ -25,6 +25,29 @@ const rightClick = (user: User, target: Element) => user.pointer({ keys: "[Mouse
 const row = (called: string) => screen.findByRole("row", { name: new RegExp(`^${called}\\b`) });
 const said = (text: string) => screen.queryByText(text)?.closest("[role=status]");
 const newest = "3".repeat(32);
+const entries = () => within(screen.getByRole("menu")).getAllByRole("menuitem").map((e) => e.textContent);
+/** only has the list show one kind, or all of them: a row does not say in words which kind it is. */
+const only = (user: User, kind: string) => user.click(screen.getByRole("button", { name: new RegExp(`^${kind}`) }));
+const named = (called: string) => rows().filter((r) => r === called).length;
+/** paste puts an address of payments-prod into the search for vaults, as from the clipboard, and presses Enter. */
+const paste = async (user: User, path: string) => {
+  const search = await screen.findByRole("searchbox", { name: "Find a vault" });
+  await user.clear(search);
+  await user.click(search);
+  await user.paste(`https://payments-prod.vault.azure.net/${path}`);
+  await user.keyboard("{Enter}");
+};
+/** held has Go wait once with its answer to a deletion, until what it returns is called with that answer. After a yes, the made-up vault has deleted it. */
+const held = (call: typeof go.DeleteKey) => {
+  let answer!: (how: boolean | Error) => void;
+  const real = call.getMockImplementation()!;
+  call.mockImplementationOnce(async (...args) => {
+    const how = await new Promise<boolean | Error>((resolve) => (answer = resolve));
+    if (how instanceof Error) throw how;
+    return how && real(...args);
+  });
+  return (how: boolean | Error) => act(async () => answer(how));
+};
 
 /** waits has Go wait with its answer about a new version until what it returns is called. The made-up vault has that version then. */
 const waits = () => {
@@ -501,20 +524,13 @@ test("after a new version, a key is not led back to the version of its address, 
   const user = start();
   const older = "1".repeat(32);
   const pressed = () => versions().map((v) => v.getAttribute("aria-pressed"));
-  const paste = async (path: string) => {
-    const search = await screen.findByRole("searchbox", { name: "Find a vault" });
-    await user.clear(search);
-    await user.click(search);
-    await user.paste(`https://payments-prod.vault.azure.net/${path}`);
-    await user.keyboard("{Enter}");
-  };
   const awayAndBack = async () => {
     await user.click(screen.getByRole("button", { name: "web-prod" }));
     await user.click(screen.getByRole("tab", { name: "payments-prod" }));
     await screen.findByRole("group", { name: "Versions" });
     await later(200); // by now the version of an address would be found
   };
-  await paste(`keys/signing/${older}`);
+  await paste(user, `keys/signing/${older}`);
   await waitFor(() => expect(pressed()).toEqual(["false", "true"]));
   const answer = waits();
   await user.click(details("signing").getByRole("button", { name: "New version" }));
@@ -525,7 +541,7 @@ test("after a new version, a key is not led back to the version of its address, 
   // Whoever has followed another address meanwhile stays with its version.
   const next = waits();
   await user.click(details("signing").getByRole("button", { name: "New version" }));
-  await paste(`secrets/api-token/${older}`);
+  await paste(user, `secrets/api-token/${older}`);
   await waitFor(() => expect(pressed()).toEqual(["false", "false", "true"]));
   await next();
   expect(said("The key signing has a new version.")).toBeTruthy();
@@ -537,13 +553,12 @@ test("after a new version, a key is not led back to the version of its address, 
 test("what went wrong with a key's new version is not said of the secret that has its name", async () => {
   contents["payments-prod"].push(item(Kind.Secret, "signing"));
   const user = await open("payments-prod");
-  const only = (kind: string) => user.click(screen.getByRole("button", { name: new RegExp(`^${kind}`) }));
-  await only("Keys");
+  await only(user, "Keys");
   await user.click(await row("signing"));
   let answer!: (e: Error) => void;
   go.NewKeyVersion.mockImplementationOnce(() => new Promise((_, reject) => (answer = reject)) as never);
   await user.click(details("signing").getByRole("button", { name: "New version" }));
-  await only("Secrets");
+  await only(user, "Secrets");
   await user.click(await row("signing"));
   await details("signing").findByRole("button", { name: "Copy value" });
   await act(async () => answer(trouble(Reason.NoRole)));
@@ -568,4 +583,266 @@ test("the key of a certificate, a certificate and a secret are offered no new ve
   await user.click(await details("db-password").findByRole("button", { name: "New version" }));
   expect(screen.getByRole("dialog", { name: "New version of db-password" })).toBeTruthy();
   expect(go.NewKeyVersion).not.toHaveBeenCalled();
+});
+
+// Go asks, in a dialog of the system, and says there what stops working. The page only names the key.
+test("a deleted key leaves the list, and the vault says how to get it back", async () => {
+  const user = await open("payments-prod", "signing");
+  const answer = held(go.DeleteKey);
+  const button = await details("signing").findByRole("button", { name: "Delete key" });
+  expect(button.className).toBe("delete");
+  await user.click(button);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.click(details("signing").getByRole("button", { name: "Asking Azure…" })); // once is enough
+  expect(go.DeleteKey).toHaveBeenCalledExactlyOnceWith("payments-prod", "signing");
+  const read = reads();
+  go.Items.mockImplementation(never); // it does not take the whole list to see that
+  await answer(true);
+  expect(rows()).not.toContain("signing");
+  expect(rows()).toHaveLength(4);
+  expect(screen.queryByRole("region", { name: "signing" })).toBeNull();
+  expect(reads()).toBe(read + 1);
+  const notice = screen.getByText("The key signing was deleted. For a while it can be brought back.").closest("p")!;
+  expect(notice.closest("[role=status]")).toBeTruthy();
+  await user.click(within(notice).getByRole("button", { name: "Deleted items" }));
+  expect(screen.getByRole("dialog", { name: "Deleted items in payments-prod" })).toBeTruthy();
+  expect(go.DeleteSecret).not.toHaveBeenCalled();
+  expect(go.DeleteCertificate).not.toHaveBeenCalled();
+});
+
+// Azure deletes the key and the secret of a certificate with it. The list hides them while their certificate is
+// there. The three lists come one by one, so they would show up for a moment once it is gone.
+test("a deleted certificate leaves the list with its key and its secret, and the vault says so", async () => {
+  contents["payments-prod"].push(item(Kind.Key, "pay", { managed: true }), item(Kind.Secret, "pay", { managed: true }));
+  const user = await open("payments-prod", "pay");
+  await waitFor(() => expect(rows()).toHaveLength(5));
+  const answer = held(go.DeleteCertificate);
+  const button = await details("pay").findByRole("button", { name: "Delete certificate" });
+  expect(button.className).toBe("delete");
+  await user.click(button);
+  await user.click(details("pay").getByRole("button", { name: "Asking Azure…" }));
+  expect(go.DeleteCertificate).toHaveBeenCalledExactlyOnceWith("payments-prod", "pay");
+  // Only the certificates are read again in time.
+  const real = go.Items.getMockImplementation()!;
+  go.Items.mockImplementation((...args) => (args[1] === Kind.Certificate ? real(...args) : never()));
+  contents["payments-prod"] = contents["payments-prod"].filter((i) => i.kind !== Kind.Certificate);
+  await answer(true);
+  await waitFor(() => expect(screen.getByRole("button", { name: /^Certificates/ }).textContent).toBe("Certificates 0"));
+  expect(named("pay")).toBe(0);
+  expect(rows()).toHaveLength(4);
+  expect(screen.queryByRole("region", { name: "pay" })).toBeNull();
+  const notice = screen.getByText("The certificate pay was deleted, with its key and its secret. For a while it can be brought back.").closest("p")!;
+  expect(notice.closest("[role=status]")).toBeTruthy();
+  await user.click(within(notice).getByRole("button", { name: "Deleted items" }));
+  expect(screen.getByRole("dialog", { name: "Deleted items in payments-prod" })).toBeTruthy();
+  expect(go.DeleteKey).not.toHaveBeenCalled();
+  expect(go.DeleteSecret).not.toHaveBeenCalled();
+});
+
+test("a key and a certificate are deleted from their menus as with their buttons", async () => {
+  const user = await open("payments-prod");
+  for (const [called, label, call] of [
+    ["signing", "Delete key", go.DeleteKey],
+    ["pay", "Delete certificate", go.DeleteCertificate],
+  ] as const) {
+    const answer = held(call);
+    await rightClick(user, await row(called));
+    expect(entries().at(-1)).toBe(label);
+    expect(entry(label).className).toBe("danger");
+    await user.click(entry(label));
+    expect(menu()).toBeNull();
+    expect(call).toHaveBeenCalledExactlyOnceWith("payments-prod", called);
+    await rightClick(user, await row(called));
+    expect(entries().at(-1)).toBe("Asking Azure…");
+    expect(entry("Asking Azure…").getAttribute("aria-disabled")).toBe("true");
+    await user.click(entry("Asking Azure…"));
+    expect(call).toHaveBeenCalledOnce();
+    await user.keyboard("{Escape}");
+    await answer(true);
+    await waitFor(() => expect(rows()).not.toContain(called));
+  }
+  expect(rows()).toHaveLength(3);
+});
+
+// A key, a secret and a certificate can have the same name.
+test("deleting a key leaves the secret that has its name where it is, with its details", async () => {
+  contents["payments-prod"].push(item(Kind.Key, "tls"), item(Kind.Secret, "tls"));
+  const user = await open("payments-prod");
+  for (const [answered, left] of [
+    [trouble(Reason.NoRole), 2],
+    [true, 1],
+  ] as const) {
+    await only(user, "Keys");
+    await user.click(await row("tls"));
+    const answer = held(go.DeleteKey);
+    await user.click(await details("tls").findByRole("button", { name: "Delete key" }));
+    // Meanwhile the user looks at the secret. Nothing about that one waits for Azure.
+    await only(user, "Secrets");
+    await user.click(await row("tls"));
+    expect((await details("tls").findByRole("button", { name: "Delete secret" })).getAttribute("aria-disabled")).not.toBe("true");
+    expect(details("tls").queryByRole("button", { name: "Asking Azure…" })).toBeNull();
+    await only(user, "All");
+    expect(named("tls")).toBe(2);
+    go.Items.mockImplementation(never);
+    await answer(answered);
+    await later(100);
+    expect(named("tls")).toBe(left);
+    expect(details("tls").getByRole("button", { name: "Copy value" })).toBeTruthy();
+    expect(details("tls").getByRole("button", { name: "Delete secret" })).toBeTruthy();
+    expect(details("tls").queryByRole("alert")).toBeNull(); // nor does it hear what went wrong with the key
+    expect(screen.getByRole("row", { selected: true }).textContent).toContain("tls");
+  }
+  expect(said("The key tls was deleted. For a while it can be brought back.")).toBeTruthy();
+  expect(go.DeleteKey.mock.calls).toEqual([["payments-prod", "tls"], ["payments-prod", "tls"]]);
+  expect(go.DeleteSecret).not.toHaveBeenCalled();
+});
+
+// The address of the secret is still what the window was asked for.
+test("deleting a key does not close the secret of its name that an address has led to", async () => {
+  contents["payments-prod"].push(item(Kind.Key, "tls"), item(Kind.Secret, "tls"));
+  const user = await open("payments-prod");
+  await only(user, "Keys");
+  await user.click(await row("tls"));
+  const answer = held(go.DeleteKey);
+  await user.click(await details("tls").findByRole("button", { name: "Delete key" }));
+  await paste(user, "secrets/tls");
+  await details("tls").findByRole("button", { name: "Copy value" });
+  await answer(true);
+  await waitFor(() => expect(named("tls")).toBe(1));
+  await later(100);
+  expect(details("tls").getByRole("button", { name: "Copy value" })).toBeTruthy();
+  expect(screen.queryByText(/There is no/)).toBeNull();
+});
+
+// Its address is still what the window was asked for. The address of a certificate's key leads to the certificate.
+test("a key and a certificate that were opened by an address are not missed once they are deleted", async () => {
+  contents["payments-prod"].push(item(Kind.Key, "pay", { managed: true }), item(Kind.Secret, "pay", { managed: true }));
+  const user = start();
+  for (const [path, called, label, left] of [
+    ["keys/signing", "signing", "Delete key", 4],
+    ["keys/pay", "pay", "Delete certificate", 3],
+  ] as const) {
+    await paste(user, path);
+    await user.click(await details(called).findByRole("button", { name: label }));
+    await waitFor(() => expect(rows()).toHaveLength(left));
+    expect(screen.getByText(new RegExp(`${called} was deleted`))).toBeTruthy();
+    await later(100);
+    expect(screen.queryByText(/There is no/)).toBeNull();
+    expect(screen.queryByRole("region")).toBeNull();
+  }
+});
+
+test("a key and a certificate that were not deleted stay, and say why where a secret does", async () => {
+  const user = await open("payments-prod");
+  for (const [called, label, call, kind, officer] of [
+    ["signing", "Delete key", go.DeleteKey, "key", "Key Vault Crypto Officer"],
+    ["pay", "Delete certificate", go.DeleteCertificate, "certificate", "Key Vault Certificates Officer"],
+  ] as const) {
+    await user.click(await row(called));
+    const button = () => details(called).findByRole("button", { name: label });
+    call.mockResolvedValueOnce(false); // a no
+    await user.click(await button());
+    expect(await button()).toBeTruthy();
+    expect(details(called).queryByRole("alert")).toBeNull();
+    for (const [problem, text, looks] of [
+      [trouble(Reason.NoRole), new RegExp(`^You may not change ${kind}s here.*${officer}`), false],
+      [trouble(Reason.NoPolicy), new RegExp(`the permission Delete for ${kind}s\\.`), false],
+      // Go looks once more before it deletes, and says in its own words what it has found.
+      [trouble(Reason.Other, { message: `${called} has changed meanwhile, so it was not deleted. Look at it once more` }), /^That did not work\s*\w+ has changed meanwhile, so it was not deleted\. Look at it once more$/, false],
+      // Nobody knows how far it got, so the window looks, and sends nothing again.
+      [trouble(Reason.Unsure), new RegExp(`^It is not clear whether that worked\\s*The ${kind} may be gone\\. If it is still in the list in a minute, try again\\.`), true],
+    ] as const) {
+      const read = reads();
+      call.mockClear().mockRejectedValueOnce(problem);
+      await user.click(await button());
+      const alert = await details(called).findByRole("alert");
+      expect(alert.textContent).toMatch(text);
+      expect(alert.previousElementSibling!.textContent).toBe(label); // under its button
+      await later(100);
+      expect(reads() - read, `${text}`).toBe(looks ? 1 : 0);
+      expect(call).toHaveBeenCalledOnce();
+    }
+    expect(rows()).toHaveLength(5);
+    expect(screen.queryByText(/was deleted/)).toBeNull();
+    // It is about this one, and about now.
+    await user.click(await row("db-password"));
+    await user.click(await row(called));
+    expect(details(called).queryByRole("alert")).toBeNull();
+  }
+});
+
+// It can have worked all the same.
+test("a deletion of a key without a clear answer shows what the vault has then", async () => {
+  const user = await open("payments-prod", "signing");
+  go.DeleteKey.mockImplementationOnce(async (vault) => {
+    contents[vault] = contents[vault].filter((i) => i.name !== "signing");
+    throw trouble(Reason.Unsure, { intercepted: true });
+  });
+  await user.click(await details("signing").findByRole("button", { name: "Delete key" }));
+  await waitFor(() => expect(rows()).not.toContain("signing"));
+  expect(go.DeleteKey).toHaveBeenCalledOnce();
+});
+
+// Go has one question at a time, and a key that is on its way out gets no version.
+test("one change of a key is on its way at a time, and one deletion in a vault", async () => {
+  const user = await open("payments-prod", "signing");
+  const button = (name: string) => details("signing").getByRole("button", { name });
+  const off = (name: string) => button(name).getAttribute("aria-disabled") === "true";
+  let made!: (key: null) => void;
+  go.NewKeyVersion.mockImplementationOnce(() => new Promise((resolve) => (made = resolve)) as never);
+  await user.click(button("New version"));
+  expect(off("Delete key")).toBe(true);
+  await user.click(button("Delete key"));
+  await rightClick(user, await row("signing"));
+  expect(entries()).toEqual(["Copy name", "Copy address", "Asking Azure…", "Open in the Azure portal", "Delete key"]);
+  expect(entry("Delete key").getAttribute("aria-disabled")).toBe("true");
+  await user.click(entry("Delete key"));
+  await user.keyboard("{Escape}");
+  expect(go.DeleteKey).not.toHaveBeenCalled();
+  await act(async () => made(null));
+  expect([off("New version"), off("Delete key")]).toEqual([false, false]);
+  // The other way round.
+  const answer = held(go.DeleteKey);
+  await user.click(button("Delete key"));
+  expect(off("New version")).toBe(true);
+  await user.click(button("New version"));
+  await rightClick(user, await row("signing"));
+  expect(entries()).toEqual(["Copy name", "Copy address", "New version", "Open in the Azure portal", "Asking Azure…"]);
+  expect(entry("New version").getAttribute("aria-disabled")).toBe("true");
+  await user.click(entry("New version"));
+  await user.keyboard("{Escape}");
+  expect(go.NewKeyVersion).toHaveBeenCalledOnce();
+  // Nor is anything else deleted meanwhile, as with two secrets.
+  await user.click(await row("pay"));
+  await user.click(await details("pay").findByRole("button", { name: "Delete certificate" }));
+  await user.click(await row("db-password"));
+  await user.click(await details("db-password").findByRole("button", { name: "Delete secret" }));
+  expect(go.DeleteCertificate).not.toHaveBeenCalled();
+  expect(go.DeleteSecret).not.toHaveBeenCalled();
+  await answer(false);
+  expect(rows()).toHaveLength(5);
+});
+
+// Azure looks after them, and Go refuses before it asks. Their rows only show where their certificate does not.
+test("the key and the secret of a certificate are offered no deletion, and say whose they are", async () => {
+  contents["payments-prod"] = [item(Kind.Key, "site", { managed: true }), item(Kind.Secret, "site", { managed: true }), item(Kind.Key, "signing"), item(Kind.Secret, "db-password")];
+  const user = await open("payments-prod");
+  for (const [kind, label] of [
+    ["Keys", "Delete key"],
+    ["Secrets", "Delete secret"],
+  ] as const) {
+    await only(user, kind);
+    await user.click(await row("site"));
+    await waitFor(() => expect(versions()).toHaveLength(2));
+    expect(details("site").getByText(`This ${kind === "Keys" ? "key" : "secret"} belongs to the certificate site. Azure looks after it.`)).toBeTruthy();
+    expect(details("site").queryByRole("button", { name: label })).toBeNull();
+    await rightClick(user, await row("site"));
+    expect(entries().at(-1)).toBe("Open in the Azure portal");
+    await user.keyboard("{Escape}");
+    // What people look after says nothing of the kind.
+    const own = kind === "Keys" ? "signing" : "db-password";
+    await user.click(await row(own));
+    expect(await details(own).findByRole("button", { name: label })).toBeTruthy();
+    expect(details(own).queryByText(/belongs to the certificate/)).toBeNull();
+  }
 });

@@ -1006,8 +1006,8 @@ test("what is not a secret that people look after has less in its menu", async (
   const user = await open("payments-prod");
   const less = ["Copy name", "Copy address", "Open in the Azure portal"];
   for (const [name, offered] of [
-    ["signing", ["Copy name", "Copy address", "New version", "Open in the Azure portal"]],
-    ["pay", less],
+    ["signing", ["Copy name", "Copy address", "New version", "Open in the Azure portal", "Delete key"]],
+    ["pay", [...less, "Delete certificate"]],
     ["left-behind", ["Copy valueCtrl+Shift+C", "Show value", ...less]], // Azure looks after this one, for a certificate
   ] as const) {
     await rightClick(user, await row(name));

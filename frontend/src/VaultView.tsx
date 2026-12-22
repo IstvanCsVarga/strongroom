@@ -255,21 +255,24 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     present(key.name, Kind.Key);
     setNews({ text: `The key ${key.name} was created.` });
   };
-  // Go asks the user before it deletes anything.
-  const remove = (secret: string) => {
+  // Go asks the user before it deletes anything. A key and a certificate say what they are: a secret can have their name.
+  const remove = (gone: Item) => {
     if (removal && !removal.problem) return;
-    setRemoval({ name: secret });
-    service.DeleteSecret(name, secret).then(
+    const { kind, name: thing } = gone;
+    setRemoval({ of: id(gone) });
+    const call = kind === Kind.Key ? service.DeleteKey : kind === Kind.Certificate ? service.DeleteCertificate : service.DeleteSecret;
+    call(name, thing).then(
       (yes) => {
         setRemoval(null);
         if (!yes) return;
-        setNews({ text: `${secret} was deleted. For a while it can be brought back.`, bin: true });
-        removed([secret]);
-        seek((old) => (old?.name.toLowerCase() === secret.toLowerCase() ? null : old)); // it is not missing
+        setNews({ text: `${kind === Kind.Secret ? thing : `The ${kind} ${thing}`} was deleted${kind === Kind.Certificate ? ", with its key and its secret" : ""}. For a while it can be brought back.`, bin: true });
+        removed([thing], kind);
+        // It is not missing. The address of a certificate's key or secret has led to the certificate.
+        seek((old) => (old && (old.kind === kind || kind === Kind.Certificate) && old.name.toLowerCase() === thing.toLowerCase() ? null : old));
       },
       (e) => {
         const problem = explain(e);
-        setRemoval({ name: secret, problem });
+        setRemoval({ of: id(gone), problem });
         if (problem.reason === Reason.Unsure) refresh();
       },
     );
@@ -567,7 +570,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
                   )
                 )}
               </Table>
-              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} turned={turned} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} renew={() => renew(item.name)} renewing={item.kind === Kind.Key && renewing?.name === item.name ? renewing : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
+              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} turned={turned} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item)} removal={removal?.of === id(item) ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} renew={() => renew(item.name)} renewing={item.kind === Kind.Key && renewing?.name === item.name ? renewing : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
             </div>
             {/* Below the list and across it, so that the rows stay where they are. What is selected is certain, also in a list that is not
                 complete. It is in one element with the list, so the keyboard goes on in the list when the bar goes away with it. */}

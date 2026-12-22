@@ -34,8 +34,8 @@ type Props = {
   close: () => void;
 };
 
-/** Removal is a deletion that the user has asked for, or what went wrong with one. */
-export type Removal = { name: string; problem?: Problem };
+/** Removal is a deletion that the user has asked for, or what went wrong with one. of is what items.id says of the item. */
+export type Removal = { of: string; problem?: Problem };
 
 /** Restoring is an older version that is to become the current one, or what went wrong with that. */
 export type Restoring = { name: string; version: string; problem?: Problem };
@@ -84,8 +84,10 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
   const ownKey = item.kind === Kind.Key && !item.managed;
   const making = renewing && !renewing.problem;
   // An older version that is open makes way for the new one, unless the user has turned to another one meanwhile.
-  const renewKey = () => void renew().then((done) => done && choose((now) => (now?.version === version ? null : now)));
+  const renewKey = () => waiting || void renew().then((done) => done && choose((now) => (now?.version === version ? null : now)));
   const deleting = removal && !removal.problem;
+  // One change of an item is on its way at a time: a key that is on its way out gets no version.
+  const waiting = making || deleting;
   // A right click on the item offers what this panel does: the same functions, in
   // the same states. What is about the value comes from where the value is, once
   // that has said what it offers. The menu is drawn here all the same: the value
@@ -110,9 +112,10 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
               { label: "Copy to a vault…", run: copy },
             ]
           : [],
-        ownKey ? [{ label: making ? "Asking Azure…" : "New version", off: making, run: renewKey }] : [],
+        ownKey ? [{ label: making ? "Asking Azure…" : "New version", off: waiting, run: renewKey }] : [],
         [{ label: "Open in the Azure portal", run: openPortal }],
-        own ? [{ label: deleting ? "Asking Azure…" : "Delete secret", danger: true, off: deleting, run: remove }] : [],
+        // Azure looks after the key and the secret of a certificate, and deletes them with it.
+        item.managed ? [] : [{ label: deleting ? "Asking Azure…" : `Delete ${item.kind}`, danger: true, off: waiting, run: remove }],
       ]}
       close={menu.close}
     />
@@ -215,7 +218,7 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
           <div className="titled">
             <h3 id="versions">Versions</h3>
             {ownKey && (
-              <button aria-disabled={making} onClick={renewKey}>
+              <button aria-disabled={waiting} onClick={renewKey}>
                 {making ? "Asking Azure…" : "New version"}
               </button>
             )}
@@ -255,15 +258,17 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
           )}
         </>
       )}
-      {own && (
+      {item.managed ? (
+        <p className="hint">{`This ${item.kind} belongs to the certificate ${item.name}. Azure looks after it.`}</p>
+      ) : (
         <div className="buttons whole">
-          <button onClick={copy}>Copy to a vault…</button>
-          <button className="delete" aria-disabled={deleting} onClick={remove}>
-            {deleting ? "Asking Azure…" : "Delete secret"}
+          {own && <button onClick={copy}>Copy to a vault…</button>}
+          <button className="delete" aria-disabled={waiting} onClick={() => waiting || remove()}>
+            {deleting ? "Asking Azure…" : `Delete ${item.kind}`}
           </button>
         </div>
       )}
-      {removal?.problem && <Trouble problem={removal.problem} vault={vault} change="delete" />}
+      {removal?.problem && <Trouble problem={removal.problem} vault={vault} change="delete" kind={item.kind} />}
     </>,
   );
 }

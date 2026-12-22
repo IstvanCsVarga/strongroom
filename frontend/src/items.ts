@@ -73,9 +73,10 @@ export function useItems(vault: string, connection: number) {
       if (item) set[item.kind]((old) => ({ ...old, items: [...old.items.filter((i) => i.name !== item.name), item] }));
       refresh();
     },
-    /** removed takes secrets out of the list that Azure has just deleted, and reads everything again. */
-    removed: (names: string[]) => {
-      setSecrets((old) => ({ ...old, items: old.items.filter((i) => !names.includes(i.name)) }));
+    /** removed takes out of the lists what Azure has just deleted, and reads everything again. */
+    removed: (names: string[], kind = Kind.Secret) => {
+      // Azure deletes the key and the secret of a certificate with it. Their lists can come later than its own.
+      for (const its of kind === Kind.Certificate ? kinds : [kind]) set[its]((old) => ({ ...old, items: old.items.filter((i) => !names.includes(i.name)) }));
       refresh();
     },
   };

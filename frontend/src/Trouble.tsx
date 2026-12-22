@@ -83,7 +83,7 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
                 save: "The secret may have been saved. Cancel to see what the vault has now, or try again.",
                 import: "The secret may have been created. To make sure and to go on, import the file once more: what is there by then stays as it is.",
                 copy: `The secret may have been created in ${vault || "the other vault"}. To make sure and to go on, copy once more: what is there by then stays as it is.`,
-                delete: "The secret may be gone. If it is still in the list in a minute, try again.",
+                delete: `The ${what} may be gone. If it is still in the list in a minute, try again.`,
                 "delete several": "That secret may be gone. Strongroom does not try again by itself. If it is still in the list in a minute, delete it again.",
                 "switch several": "That secret may be switched by now. Strongroom does not try again by itself: the list shows whether it is.",
                 recover: `The ${what} may be back. Close this to see what the vault has now, or try again.`,
