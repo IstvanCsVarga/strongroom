@@ -940,6 +940,13 @@ button.quiet:hover {
 .details .delete {
   color: var(--danger);
 }
+.details .address {
+  gap: 6px;
+}
+.details .address button {
+  height: 24px;
+  padding: 0 8px;
+}
 .titled {
   display: flex;
   align-items: center;

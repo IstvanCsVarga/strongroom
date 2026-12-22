@@ -123,6 +123,29 @@ func (c *connection) listed(vault string) (azure.Vault, bool) {
 	return azure.Vault{}, false
 }
 
+// learn keeps what there is to search in items that a list of the vault has
+// had, or that Azure has just made. Whoever calls it holds c.mu.
+func (c *connection) learn(vault string, items ...azure.Item) {
+	if c.texts[vault] == nil {
+		c.texts[vault] = map[string][]string{}
+	}
+	for _, i := range items {
+		texts := []string{i.Name, i.ContentType}
+		for k, v := range i.Tags {
+			texts = append(texts, k, v)
+		}
+		c.texts[vault][string(i.Kind)+"/"+i.Name] = texts
+	}
+}
+
+// knows tells whether the vault has such an item, as far as Azure has said.
+func (c *connection) knows(vault string, kind azure.Kind, name string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.texts[strings.ToLower(vault)][string(kind)+"/"+name]
+	return ok
+}
+
 func (c *connection) keepPassword(password azure.Value) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -194,16 +217,7 @@ func (c *connection) items(ctx context.Context, vault string, kind azure.Kind, n
 	if err != nil {
 		return Page{}, err
 	}
-	if c.texts[vault] == nil {
-		c.texts[vault] = map[string][]string{}
-	}
-	for _, i := range items {
-		texts := []string{i.Name, i.ContentType}
-		for k, v := range i.Tags {
-			texts = append(texts, k, v)
-		}
-		c.texts[vault][string(i.Kind)+"/"+i.Name] = texts
-	}
+	c.learn(vault, items...)
 	if l.list.More() {
 		c.count++
 		l.next = strconv.Itoa(c.count)
