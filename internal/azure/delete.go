@@ -114,19 +114,22 @@ func (c *Client) DeleteSecret(ctx context.Context, vault, name string, seen Dele
 // it is now. It is for one of several secrets that a list of the vault has
 // had, and that the user was asked about as they were in listed. One that has
 // changed since stays, which is a NotChanged. Nobody can give up on one of
-// them, so it has two minutes, as a secret that is saved has. It does not wait
-// until Azure has finished: Settled does that for all of them at once.
+// them, so the look at it has two minutes and its deletion has two, as what a
+// secret that is saved reads and the saving have. It does not wait until Azure
+// has finished: Settled does that for all of them at once.
 func (c *Client) DeleteListed(ctx context.Context, vault string, listed Item) error {
-	ctx, cancel := context.WithTimeout(ctx, patience)
+	looking, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
-	versions, err := c.deletable(ctx, vault, listed.Name)
+	versions, err := c.deletable(looking, vault, listed.Name)
 	if err != nil {
-		return late(ctx, err)
+		return late(looking, err)
 	}
 	if err := unlike(listed, versions[0]); err != nil {
 		return err
 	}
-	return c.remove(ctx, vault, listed.Name)
+	change, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	return c.remove(change, vault, listed.Name)
 }
 
 // remove sends a deletion, once.

@@ -1249,6 +1249,50 @@ func TestAChangeWhoseAnswerNeverEnds(t *testing.T) {
 	}
 }
 
+// slowly is an Azure that takes its time over each answer.
+type slowly struct {
+	*fakeazure.Azure
+	takes func(*http.Request) time.Duration
+}
+
+func (s slowly) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := s.Azure.RoundTrip(r)
+	select {
+	case <-time.After(s.takes(r)):
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	}
+	return resp, err
+}
+
+// The look at one of several secrets has two minutes, and so has its change.
+// If the two shared them, a look that was slow would leave the change what is
+// left, and Strongroom itself would cut off a change that Azure is making, so
+// that nobody knew what has come of it.
+func TestASlowLookLeavesTheChangeItsTime(t *testing.T) {
+	for name, change := range map[string]func(context.Context, *Client) error{
+		"DeleteListed": func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", inList("a")) },
+		"Enable":       func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", inList("a"), false) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				v := vault("myvault")
+				v.Secrets = []*fakeazure.Object{secret("a")}
+				az := slowly{fakeazure.New(v), func(r *http.Request) time.Duration {
+					if writes(r) {
+						return 20 * time.Second
+					}
+					return 55 * time.Second // twice: the vault is asked first which token it takes
+				}}
+				start := time.Now()
+				if err := change(t.Context(), New(&fakeCredential{}, egress.New(az))); err != nil {
+					t.Errorf("got %+v after %v", Explain(err), time.Since(start))
+				}
+			})
+		})
+	}
+}
+
 // A copy and an import also wait for what they read before they change
 // anything: the value that is to go to the other vault, and whether its name is
 // free there. Whoever changes several secrets looks at each one first. Such an
