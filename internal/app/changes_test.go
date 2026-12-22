@@ -465,6 +465,44 @@ func TestAYesThatCameTooLate(t *testing.T) {
 	}
 }
 
+// Nobody is asked anything for a call that is over: no window waits for its
+// answer, a yes to it counts for nothing, and its question is in the way of
+// what the user does next.
+func TestACallThatIsOverAsksNothing(t *testing.T) {
+	for name, c := range changes {
+		f := signedIn(t)
+		// What needs nothing of Azure before it asks comes as far as its question.
+		if _, err := f.Vaults(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		ctx, giveUp := context.WithCancel(t.Context())
+		giveUp()
+		if done, _ := c.do(f, ctx); done || len(f.questions) != 0 || len(f.changes()) != 0 {
+			t.Errorf("%s: got %v, asked %+v and sent %v", name, done, f.questions, f.changes())
+		}
+	}
+	// The window may open a vault that Azure lists. A call that is given up
+	// while another one reads that list does not wait for it, so it does not
+	// know whether the vault is in it, and that is nothing to ask the user.
+	f := start(t, "")
+	asked, let := make(chan struct{}), make(chan struct{})
+	f.o.HTTP = egress.New(slow{f.azure, "ResourceGraph", sync.OnceFunc(func() { close(asked) }), let})
+	f.Start(t.Context())
+	first := make(chan error, 1)
+	go func() { _, err := f.Vaults(t.Context()); first <- err }()
+	<-asked
+	ctx, giveUp := context.WithCancel(t.Context())
+	giveUp()
+	yes, _ := f.AllowVault(ctx, "payments-prod")
+	close(let)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if yes || len(f.questions) != 0 || len(f.o.Store.Get().Opened) != 0 {
+		t.Errorf("whether the window may open a vault: got %v, asked %+v and keeps %v", yes, f.questions, f.o.Store.Get().Opened)
+	}
+}
+
 // A script could open so many dialogs that somebody clicks the wrong one.
 func TestOneQuestionAtATime(t *testing.T) {
 	f := signedIn(t)

@@ -57,9 +57,10 @@ func (s *Service) openPath(title string, ext ...string) (path string, err error)
 }
 
 // confirmed asks the user. A yes only counts if the page still waits for it and
-// nobody has signed out meanwhile.
+// nobody has signed out meanwhile. A call that is over already asks nothing:
+// no yes to it would count.
 func (s *Service) confirmed(ctx context.Context, c *connection, q Question) (yes bool, err error) {
-	if s.o.Confirm == nil {
+	if s.o.Confirm == nil || ctx.Err() != nil {
 		return false, nil
 	}
 	err = s.alone(func() error { yes = s.o.Confirm(q); return nil })
