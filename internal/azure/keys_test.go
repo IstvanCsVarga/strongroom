@@ -188,6 +188,10 @@ func TestAYesAboutSomethingElse(t *testing.T) {
 			return item(c.UpdateSecret(ctx, "myvault", "a", version, on, Properties{}))
 		}, "secrets/a", true},
 		"Enable": {func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", inList("a"), false) }, "secrets/a", true},
+		"DeleteSecret": {func(ctx context.Context, c *Client) error {
+			return c.DeleteSecret(ctx, "myvault", "a", Deletable{1, 90})
+		}, "secrets/a", false},
+		"DeleteListed": {func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", inList("a")) }, "secrets/a", false},
 	}
 	for name, asked := range map[string]string{"DeleteKey": "keys/k", "DeleteCertificate": "certificates/cert", "CreateKey": "keys/new", "NewKeyVersion": "keys/k"} {
 		all[name] = yesTo{keyChanges[name].do, asked, false}

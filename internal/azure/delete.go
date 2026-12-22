@@ -144,7 +144,8 @@ func (c *Client) DeleteListed(ctx context.Context, vault string, listed Item) er
 	return c.remove(change, vault, listed.Name)
 }
 
-// remove sends a deletion, once.
+// remove sends a deletion, once. Azure's yes to it names the secret that it
+// has deleted, as about says.
 func (c *Client) remove(ctx context.Context, vault, name string) error {
 	v, err := c.open(vault)
 	if err != nil {
@@ -155,7 +156,7 @@ func (c *Client) remove(ctx context.Context, vault, name string) error {
 	if err != nil {
 		return unsure(change, err)
 	}
-	return named(string(value(deleted.ID)))
+	return about(vault, Secret, name, string(value(deleted.ID)))
 }
 
 // Settled waits until Azure has finished deleting these secrets, but not
