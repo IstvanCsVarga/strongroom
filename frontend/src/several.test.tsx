@@ -4,7 +4,7 @@ import { expect, test } from "vitest";
 import { Kind, Reason } from "./api";
 import type { Report } from "./ChangeDialog";
 import { cancelled, contents, go, item, trouble } from "./test/go";
-import { open } from "./test/setup";
+import { later as after, open } from "./test/setup";
 
 const grid = () => screen.getByRole("grid", { name: "Contents of payments-prod" });
 const row = (name: string) => screen.findByRole("row", { name: new RegExp(`^${name}\\b`) });
@@ -595,4 +595,30 @@ test("the menu of several rows goes when they are not the same rows any more, an
   fireEvent.click(screen.getByRole("tab", { name: "payments-prod" }));
   expect(within(bar()!).getByText("2 selected")).toBeTruthy();
   expect(menu()).toBeNull();
+});
+
+// Azure can take a while until new roles work everywhere, and a list that it has let through once can be refused again.
+test("the bar goes with the list while the vault waits for Azure, and comes back with it", async () => {
+  go.Items.mockRejectedValue(trouble(Reason.NoRole));
+  const user = await open("payments-prod");
+  await user.click(await screen.findByRole("button", { name: "Give yourself access" }));
+  await screen.findByText(/You have the roles now/);
+  const whole = async (name: string, kind: Kind) => ({ items: contents[name].filter((i) => i.kind === kind), next: "" });
+  go.Items.mockReset().mockImplementation(whole);
+  await after(10_100);
+  await pick(user, "api-token", "db-password");
+  expect(within(bar()!).getByText("2 selected")).toBeTruthy();
+  // Each list gets as far as its first page, so the rows are still known.
+  go.Items.mockImplementation(async (name, kind, next) => {
+    if (next) throw trouble(Reason.NoRole);
+    return { ...(await whole(name, kind)), next: "2" };
+  });
+  await user.keyboard("{F5}");
+  expect(await screen.findByText(/You have the roles now/)).toBeTruthy();
+  expect(screen.queryByRole("grid")).toBeNull();
+  expect(bar()).toBeNull();
+  go.Items.mockImplementation(whole);
+  await after(10_100);
+  expect(selected()).toEqual(["api-token", "db-password"]);
+  expect(within(bar()!).getByText("2 selected")).toBeTruthy();
 });

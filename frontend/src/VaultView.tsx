@@ -508,8 +508,9 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
             {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
           </div>
         )}
-        {/* Across the list and below it, so that the rows stay where they are. What is selected is certain, also in a list that is not complete. */}
-        {active && several && !shut && !refused && (
+        {/* Across the list and below it, so that the rows stay where they are. What is selected is certain, also in a list that
+            is not complete. Not without the list: nobody does something to rows that they cannot see. What Azure refuses has no rows. */}
+        {active && several && !shut && (
           <Selection
             items={picks}
             saving={exporting}
