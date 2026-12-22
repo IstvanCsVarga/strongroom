@@ -1,4 +1,8 @@
-import { createContext, useContext, useId, useLayoutEffect, useRef, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
+import { character, mac } from "./hooks";
+
+/** texts says whether something is a field with text of its own to select. A box to tick and a date have none. */
+const texts = (it: EventTarget | null) => it instanceof HTMLTextAreaElement || (it instanceof HTMLInputElement && !["checkbox", "radio", "datetime-local"].includes(it.type));
 
 /**
  * Behind are the vaults that have opened behind a dialog and wait in their tabs.
@@ -15,6 +19,16 @@ export function Dialog({ title, close, stay = false, children }: { title: string
   useLayoutEffect(() => {
     dialog.current!.showModal();
     return () => dialog.current?.close(); // gives the focus back to where it was
+  }, []);
+  // The key that selects everything is a field's, for its own text. Anywhere else the browser would mark all the
+  // text of the dialog with it. That is also so where nothing has the keyboard, as after a click on that text, so
+  // the window is listened to and not the dialog.
+  useEffect(() => {
+    const all = (e: KeyboardEvent) => {
+      if ((mac ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey && character(e) === "a" && !texts(e.target)) e.preventDefault();
+    };
+    window.addEventListener("keydown", all);
+    return () => window.removeEventListener("keydown", all);
   }, []);
   return (
     <dialog

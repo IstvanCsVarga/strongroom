@@ -791,7 +791,8 @@ button.quiet:hover {
   background: var(--bg);
   color: var(--text);
 }
-/* A vault that has opened behind a dialog, until somebody looks at it. The dot
+/* A vault that has opened behind a dialog, or that has said what has come of
+   something while another one was in view, until somebody looks at it. The dot
    is in the room before the name, so nothing moves when it comes or goes. It is
    all border, which high contrast keeps. */
 .tab[data-unseen="true"] {
