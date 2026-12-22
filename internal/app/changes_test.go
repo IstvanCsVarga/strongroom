@@ -240,6 +240,42 @@ func TestVaultsWithoutTheList(t *testing.T) {
 	}
 }
 
+// An answer that is not all of Azure's list of vaults is no list: Strongroom
+// does not say of a vault that Azure does not list it, which nobody knows
+// then, and a change that needs the list ends without a question.
+func TestAnAnswerThatIsNoListOfVaults(t *testing.T) {
+	for name, body := range map[string]string{
+		"an empty object":          `{}`,
+		"cut short, and no way on": `{"totalRecords":250,"count":1,"resultTruncated":"true","data":[{"name":"payments-dev"}]}`,
+	} {
+		f := signedIn(t)
+		f.azure.Change(func() {
+			f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if !strings.Contains(r.URL.Path, "ResourceGraph") {
+					return false
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+				return true
+			}
+		})
+		if vaults, err := f.Vaults(t.Context()); vaults != nil || err == nil {
+			t.Errorf("%s: the window got %d vaults and %v", name, len(vaults), err)
+		}
+		done, err := f.DeleteSecret(t.Context(), "payments-prod", "api-key-00")
+		if done || err == nil || !strings.HasSuffix(err.Error(), ", so the change was not sent") || len(f.questions) != 0 || len(f.changes()) != 0 {
+			t.Errorf("%s: a deletion: got %v and %v, asked %+v, sent %v", name, done, err, f.questions, f.changes())
+		}
+		f.answer = func(Question) bool { return false }
+		if ok, err := f.AllowVault(t.Context(), "payments-prod"); ok || err != nil {
+			t.Errorf("%s: got %v, %v", name, ok, err)
+		}
+		if len(f.questions) != 1 || !strings.Contains(f.questions[0].Text, "cannot tell") || strings.Contains(f.questions[0].Text, "does not list") {
+			t.Errorf("%s: asked %+v", name, f.questions)
+		}
+	}
+}
+
 // Open tabs all load again after a sign-in, and so does the list itself.
 func TestTheListIsNotAskedForTwice(t *testing.T) {
 	f := signedIn(t)
