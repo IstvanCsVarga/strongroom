@@ -19,15 +19,21 @@ export type Choice = {
   vaults: number;
   /** of is one of those vaults. */
   of: Vault;
-  /** twin is for a resource group whose name another subscription has as well. */
-  twin?: boolean;
+  /**
+   * apart tells it from another one of its name: for a subscription the start of its ID, and for a resource
+   * group the subscription that it is in.
+   */
+  apart?: string;
 };
 
 /** key tells a choice from all others, also from one of the same name in another group. */
 export const key = (c: Choice) => `${c.by}/${c.id}`;
 
 /** called is how a choice is named where nothing else is beside it. */
-const called = (c: Choice) => (c.twin ? `${c.name} in ${c.of.subscription}` : c.name);
+const called = (c: Choice) => (!c.apart ? c.name : c.by === "Subscription" ? `${c.name} ${c.apart}` : `${c.name} in ${c.apart}`);
+
+/** twins gives each choice whose name another one has as well what tells the two apart. */
+const twins = (all: Choice[], apart: (c: Choice) => string) => all.map((c) => (all.some((other) => other !== c && other.name === c.name) ? { ...c, apart: apart(c) } : c));
 
 /** lines are the choices of one kind that these vaults have, in the order of the list: by name, and subscriptions without one last. */
 function lines(kind: By, vaults: Vault[], name: (v: Vault) => string) {
@@ -48,10 +54,12 @@ function lines(kind: By, vaults: Vault[], name: (v: Vault) => string) {
  */
 export function offer(vaults: Vault[], chosen: string[]) {
   const on = (all: Choice[]) => all.filter((c) => chosen.includes(key(c)));
-  const subscriptions = lines("Subscription", vaults, (v) => v.subscription);
+  // Azure lets two subscriptions have one name. A GUID is long, and its first part is enough to tell them apart.
+  const subscriptions = twins(lines("Subscription", vaults, (v) => v.subscription), (c) => c.id.slice(0, 8));
   const theirs = on(subscriptions).map((c) => c.id);
   const groups = lines("Resource group", theirs.length ? vaults.filter((v) => theirs.includes(v.subscriptionId)) : vaults, (v) => v.resourceGroup);
-  const all = [...subscriptions, ...groups.map((g) => ({ ...g, twin: groups.some((other) => other !== g && other.name === g.name) })), ...lines("Region", vaults, (v) => v.location)];
+  const within = (g: Choice) => called(subscriptions.find((c) => c.id === g.of.subscriptionId)!);
+  const all = [...subscriptions, ...twins(groups, within), ...lines("Region", vaults, (v) => v.location)];
   return { all, on: on(all) };
 }
 
@@ -164,10 +172,10 @@ function Panel({ all, on, choose, button, close }: Props & { button: RefObject<H
                 <label key={c.id} title={c.by === "Subscription" ? `${c.name}, subscription ${c.id}` : called(c)}>
                   <input type="checkbox" checked={on.includes(c)} onChange={() => choose(on.includes(c) ? without(on, c) : [...on, c])} />
                   <bdi>{c.name}</bdi>{" "}
-                  {c.twin && (
+                  {c.apart && (
                     <>
                       <small>
-                        <bdi>{c.of.subscription}</bdi>
+                        <bdi>{c.apart}</bdi>
                       </small>{" "}
                     </>
                   )}
@@ -190,11 +198,11 @@ export function Chosen({ on, choose }: Pick<Props, "on" | "choose">) {
       {on.map((c) => (
         <span key={key(c)} title={called(c)}>
           <bdi>{c.name}</bdi>
-          {c.twin && (
+          {c.apart && (
             <>
               {" "}
               <small>
-                <bdi>{c.of.subscription}</bdi>
+                <bdi>{c.apart}</bdi>
               </small>
             </>
           )}

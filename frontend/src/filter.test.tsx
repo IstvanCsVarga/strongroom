@@ -207,6 +207,35 @@ test("a resource group whose name two subscriptions have is a choice in each, an
   expect(listed()).toEqual([["Production", ["payroll-prod"]]]);
 });
 
+// Azure lets two subscriptions have one name. Only their IDs tell them apart then, and the start of one is enough.
+test("subscriptions of the same name say the start of their IDs, also behind their resource groups", async () => {
+  const [first, second] = ["0b1f6471-1bf0-4dda-aec3-cb9272f09590", "9f3c2a10-5d4e-4b6a-8c7d-1e2f3a4b5c6d"];
+  const user = await begin([
+    { ...at("a-one", "Visual Studio Enterprise", "rg-shared", "westeurope"), subscriptionId: first },
+    { ...at("b-two", "Visual Studio Enterprise", "rg-shared", "westeurope"), subscriptionId: second },
+    { ...at("c-three", "Visual Studio Enterprise", "rg-own", "westeurope"), subscriptionId: second },
+    { ...at("d-four", "Production", "rg-shared", "westeurope"), subscriptionId: "01234567-0000-4000-8000-123456789abc" },
+  ]);
+  await user.click(button());
+  expect(lines("Subscription")).toEqual(["Production 1 vault", "Visual Studio Enterprise 0b1f6471 1 vault", "Visual Studio Enterprise 9f3c2a10 2 vaults"]);
+  expect(lines("Resource group")).toEqual([
+    "rg-own 1 vault",
+    "rg-shared Production 1 vault",
+    "rg-shared Visual Studio Enterprise 0b1f6471 1 vault",
+    "rg-shared Visual Studio Enterprise 9f3c2a10 1 vault",
+  ]);
+  await user.click(line("Visual Studio Enterprise 9f3c2a10"));
+  expect(listed()).toEqual([["Visual Studio Enterprise", ["b-two", "c-three"]]]);
+  expect(chosen()!.textContent).toBe("Visual Studio Enterprise 9f3c2a10");
+  expect(labels()).toEqual(["Remove the filter Visual Studio Enterprise 9f3c2a10"]);
+  await user.click(line("Visual Studio Enterprise 9f3c2a10"));
+  await user.click(line("rg-shared Visual Studio Enterprise 0b1f6471"));
+  await user.click(line("rg-shared Production"));
+  expect(listed()).toEqual([["Production", ["d-four"]], ["Visual Studio Enterprise", ["a-one"]]]);
+  expect(within(chosen()!).getAllByText(/./).map((e) => e.textContent)).toEqual(["rg-shared", "Production", "rg-shared", "Visual Studio Enterprise 0b1f6471", "Clear"]);
+  expect(labels()).toEqual(["Remove the filter rg-shared in Production", "Remove the filter rg-shared in Visual Studio Enterprise 0b1f6471", "Clear"]);
+});
+
 test("the pinned vaults follow the filter", async () => {
   go.Settings.mockResolvedValue({ ...settings, pins: ["web-prod", "sandbox", "build-agents"] });
   const user = await begin();
@@ -530,10 +559,10 @@ test("a name from Azure is text in the filter and never markup, and keeps its ow
   ]);
   await user.click(button());
   // Two subscriptions, their resource groups with the subscription behind each, and a region.
-  expect(within(panel()!).getAllByText(evil).map((e) => e.tagName)).toEqual(Array(7).fill("BDI"));
+  expect(within(panel()!).getAllByText(evil, { exact: false }).map((e) => e.tagName)).toEqual(Array(7).fill("BDI"));
   for (const box of within(panel()!).getAllByRole("checkbox").slice(2)) await user.click(box);
-  expect(within(chosen()!).getAllByText(evil).map((e) => e.tagName)).toEqual(Array(5).fill("BDI"));
-  expect(labels()).toEqual([`Remove the filter ${evil} in ${evil}`, `Remove the filter ${evil} in ${evil}`, `Remove the filter ${evil}`, "Clear"]);
+  expect(within(chosen()!).getAllByText(evil, { exact: false }).map((e) => e.tagName)).toEqual(Array(5).fill("BDI"));
+  expect(labels()).toEqual([`Remove the filter ${evil} in ${evil} 1`, `Remove the filter ${evil} in ${evil} 2`, `Remove the filter ${evil}`, "Clear"]);
   expect(document.querySelector("img, b")).toBeNull();
   expect(document.title).not.toBe("owned");
 });
