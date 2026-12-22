@@ -23,6 +23,7 @@
 - **Work on several secrets at once.** Select rows with a click while you hold ⌘ or Shift, on Windows and Linux Ctrl or Shift, then copy them to another vault, save them to a file, switch them on or off, or delete them. Strongroom asks once for all of them. One question before it switches or deletes is for at most 50 secrets, and names each of them. Afterwards it names every secret that it has changed, the one where it stopped, those that it has not tried, and those that it has left as they are because they have changed since the question or have two versions from the same second. Of those that were switched so already, belong to a certificate, could not be brought back or are not in the vault, it says how many there are, with the first twelve names.
 - **See everything that is deleted in a vault.** One list has its deleted secrets, keys and certificates, with the day on which Azure removes each for good. Bring one back, or purge it if it holds a name that you need: Strongroom cannot undo that, and a vault with purge protection does not allow it.
 - **Learn why a vault refuses you.** If you manage it, you can give yourself access, or let your address through its firewall, right there.
+- **Keep to the rules of your company.** An administrator can set for a whole computer which app Strongroom signs in as, that it does not look for new versions or does not install them, how long a copied secret stays at most, and that no secret goes into a file. The settings show what is set by your organization. [How to set such rules](docs/ADMINISTRATORS.md).
 
 Your company does not have to register an app for it, though [it can](docs/TROUBLESHOOTING.md#signing-in), and you do not need the Azure CLI.
 
@@ -33,7 +34,7 @@ Get the file for your computer from the [releases page](https://github.com/Istva
 | Computer | File |
 |---|---|
 | macOS 13 or newer, Apple silicon or Intel | `Strongroom-*.dmg` |
-| Windows 10 or 11, x64 or ARM | `Strongroom-*-setup.exe` |
+| Windows 10 or 11, x64 or ARM | `Strongroom-*-setup.exe`, or from the [Microsoft Store](https://apps.microsoft.com/detail/9MWN6S0T16NX) |
 | Ubuntu 24.04, Debian 13, or newer | `strongroom_*_amd64.deb`, on ARM `strongroom_*_arm64.deb` |
 | Fedora | `strongroom_*_amd64.rpm`, on ARM `strongroom_*_arm64.rpm` |
 
@@ -59,7 +60,9 @@ If you download a new version yourself, macOS wants this again. After every upda
 
 ### Windows
 
-Run the installer. It needs no administrator, and installs Strongroom only for you. If your PC does not have WebView2 yet, it gets that from Microsoft. It is not signed yet, so Windows may say that it protected your PC. Then choose **More info** and **Run anyway**.
+The easiest way is the [Microsoft Store](https://apps.microsoft.com/detail/9MWN6S0T16NX), where Strongroom is called "Strongroom for Azure Key Vault". Microsoft has tried and signed that copy, so Windows does not warn about it, and the Store installs its new versions.
+
+Or run the installer from the releases page. It needs no administrator, and installs Strongroom only for you. If your PC does not have WebView2 yet, it gets that from Microsoft. It is not signed yet, so Windows may say that it protected your PC. Then choose **More info** and **Run anyway**.
 
 ### Linux
 
