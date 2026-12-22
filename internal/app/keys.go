@@ -64,10 +64,11 @@ func (s *Service) remove(ctx context.Context, vault string, kind azure.Kind, nam
 }
 
 // CreateKey makes a key, if the user says yes: an RSA key of a size or an EC
-// key on a curve, with a date on which it expires if spec has one. It returns
-// nil if the user says no. The window is not taken at its word: nobody is
-// asked about a key that Strongroom does not make. A name that has a key gets
-// no new version this way.
+// key on a curve, with a date on which it expires if spec has one. The
+// question says what the key can be used for, which is what Azure is asked
+// for. It returns nil if the user says no. The window is not taken at its
+// word: nobody is asked about a key that Strongroom does not make. A name
+// that has a key gets no new version this way.
 func (s *Service) CreateKey(ctx context.Context, vault string, spec azure.KeySpec) (*azure.Item, error) {
 	c, err := s.with(ctx, vault)
 	if err != nil {
@@ -76,7 +77,7 @@ func (s *Service) CreateKey(ctx context.Context, vault string, spec azure.KeySpe
 	if err := azure.CheckKey(spec); err != nil {
 		return nil, s.fail(c, err)
 	}
-	q := Question{Title: "Create the key " + spec.Name + "?", Text: "In " + vault + ", as " + sized(spec) + ".", Action: "Create"}
+	q := Question{Title: "Create the key " + spec.Name + "?", Text: "In " + vault + ", as " + sized(spec) + ". It is switched on at once and can be used for: " + strings.Join(azure.Operations(spec.Kind), ", ") + ".", Action: "Create"}
 	if spec.Expires != nil {
 		q.Text += "\nIt expires on " + spec.Expires.Local().Format(moment) + "."
 	}

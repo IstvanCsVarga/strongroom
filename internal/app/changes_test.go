@@ -306,7 +306,7 @@ var (
 		"a new key": {func(f *fixture, ctx context.Context) (bool, error) {
 			i, err := f.CreateKey(ctx, "payments-prod", azure.KeySpec{Name: "new-key", Kind: "RSA", Size: 3072})
 			return i != nil, err
-		}, []string{"payments-prod", "Create the key new-key", "an RSA key of 3072 bits"}, 1},
+		}, []string{"payments-prod", "Create the key new-key", "an RSA key of 3072 bits", "switched on at once", "encrypt, decrypt, sign, verify, wrapKey, unwrapKey"}, 1},
 		"a new version of a key": {func(f *fixture, ctx context.Context) (bool, error) {
 			i, err := f.NewKeyVersion(ctx, "payments-prod", "signing")
 			return i != nil, err

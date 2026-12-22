@@ -203,14 +203,19 @@ func TestCreateKey(t *testing.T) {
 		t.Fatalf("got %+v, %v", ec, err)
 	}
 	if want := []Question{
-		{"Create the key new-key?", "In payments-prod, as an RSA key of 3072 bits.\nIt expires on " + later.Local().Format(moment) + ".", "Create"},
-		{"Create the key on-a-curve?", "In payments-prod, as an EC key on the curve P-384.", "Create"},
+		{"Create the key new-key?", "In payments-prod, as an RSA key of 3072 bits. It is switched on at once and can be used for: encrypt, decrypt, sign, verify, wrapKey, unwrapKey.\nIt expires on " + later.Local().Format(moment) + ".", "Create"},
+		{"Create the key on-a-curve?", "In payments-prod, as an EC key on the curve P-384. It is switched on at once and can be used for: sign, verify.", "Create"},
 	}; !reflect.DeepEqual(f.questions, want) {
 		t.Errorf("asked %+v", f.questions)
 	}
-	for name, kind := range map[string]string{"new-key": "RSA 3072", "on-a-curve": "EC P-384"} {
-		if info, err := f.KeyDetails(ctx, vault, name, ""); err != nil || info.Type != kind {
+	// What the question says is what the key can do, and no more.
+	for n, name := range []string{"new-key", "on-a-curve"} {
+		info, err := f.KeyDetails(ctx, vault, name, "")
+		if err != nil || info.Type != []string{"RSA 3072", "EC P-384"}[n] {
 			t.Errorf("%s: got %+v, %v", name, info, err)
+		}
+		if q := f.questions[n].Text; !strings.Contains(q, "used for: "+strings.Join(info.Operations, ", ")+".") {
+			t.Errorf("%s can be used for %v, and the question was %q", name, info.Operations, q)
 		}
 		// The window can name it before a list has had it.
 		if err := f.CopyName(ctx, vault, azure.Key, name); err != nil {

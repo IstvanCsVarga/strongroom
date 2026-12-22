@@ -460,6 +460,21 @@ func TestCreateKey(t *testing.T) {
 		{KeySpec{Name: "e", Kind: "EC", Curve: "P-384"}, "EC P-384", map[string]any{"kty": "EC", "crv": "P-384"}},
 		{KeySpec{Name: "f", Kind: "EC", Curve: "P-521", Expires: &later}, "EC P-521", map[string]any{"kty": "EC", "crv": "P-521", "attributes": map[string]any{"exp": float64(later.Unix())}}},
 	} {
+		// It says what the key can be used for and that it is switched on, and
+		// does not leave that to Azure: the user was asked about just that.
+		ops := []string{"sign", "verify"}
+		tt.asks["key_ops"] = []any{"sign", "verify"}
+		if tt.spec.Kind == "RSA" {
+			ops = []string{"encrypt", "decrypt", "sign", "verify", "wrapKey", "unwrapKey"}
+			tt.asks["key_ops"] = []any{"encrypt", "decrypt", "sign", "verify", "wrapKey", "unwrapKey"}
+		}
+		if tt.asks["attributes"] == nil {
+			tt.asks["attributes"] = map[string]any{}
+		}
+		tt.asks["attributes"].(map[string]any)["enabled"] = true
+		if got := Operations(tt.spec.Kind); !slices.Equal(got, ops) {
+			t.Errorf("%s: a new key is for %v", tt.kind, got)
+		}
 		v := vault("myvault")
 		v.Keys = []*fakeazure.Object{key("other")}
 		az := fakeazure.New(v)
@@ -481,7 +496,7 @@ func TestCreateKey(t *testing.T) {
 			t.Errorf("%s: asked for %s, %v", tt.kind, *asked, err)
 		}
 		info, err := client.KeyDetails(t.Context(), "myvault", tt.spec.Name, made.Version)
-		if err != nil || info.Type != tt.kind || info.PublicKey == "" {
+		if err != nil || info.Type != tt.kind || info.PublicKey == "" || !slices.Equal(info.Operations, ops) {
 			t.Errorf("%s: the vault has %+v, %v", tt.kind, info, err)
 		}
 		if versions, err := client.Versions(t.Context(), "myvault", Key, tt.spec.Name); err != nil || len(versions) != 1 || versions[0].Version != made.Version {
@@ -737,7 +752,7 @@ func TestNewKeyVersion(t *testing.T) {
 			t.Errorf("%s: sent %v", tt.kind, c)
 		}
 		var asks map[string]any
-		tt.asks["tags"] = map[string]any{"team": "payments", "empty": ""}
+		tt.asks["tags"], tt.asks["attributes"] = map[string]any{"team": "payments", "empty": ""}, map[string]any{"enabled": true}
 		if err := json.Unmarshal(*asked, &asks); err != nil || !reflect.DeepEqual(asks, tt.asks) {
 			t.Errorf("%s: asked for %s, %v", tt.kind, *asked, err)
 		}

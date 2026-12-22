@@ -14,8 +14,8 @@ import (
 )
 
 // KeySpec is a key as somebody wants it made. Strongroom makes the kinds that
-// a vault keeps in software, and leaves the rest to Azure: what the key can be
-// used for, and that it is switched on.
+// a vault keeps in software. A new key is switched on, and can be used for
+// everything that its kind does: see Operations.
 type KeySpec struct {
 	Name    string     `json:"name"`
 	Kind    string     `json:"kind"`    // RSA or EC
@@ -94,11 +94,22 @@ func (c *Client) CreateKey(ctx context.Context, vault string, spec KeySpec) (Ite
 			return Item{}, &finding{Exists, fmt.Sprintf("%s already has a key named %s. Open that key to give it a new version", vault, spec.Name)}
 		}
 	}
-	return c.makeKey(ctx, vault, spec.Name, parameters(spec, nil, nil))
+	return c.makeKey(ctx, vault, spec.Name, parameters(spec, Operations(spec.Kind), nil))
+}
+
+// Operations is what a new key of a kind can be used for: everything that
+// such a key does in a vault. Strongroom names it to Azure and to the user,
+// so that neither is left to guess.
+func Operations(kind string) []string {
+	if kind == "RSA" {
+		return []string{"encrypt", "decrypt", "sign", "verify", "wrapKey", "unwrapKey"}
+	}
+	return []string{"sign", "verify"}
 }
 
 // parameters is what Azure is asked for a key that CheckKey lets through, and
-// that can be used for these operations.
+// that can be used for these operations. It says that the key is switched on,
+// as it would be if nothing was said.
 func parameters(spec KeySpec, operations []string, tags map[string]*string) azkeys.CreateKeyParameters {
 	p := azkeys.CreateKeyParameters{Kty: new(azkeys.KeyType(spec.Kind)), Tags: tags}
 	for _, op := range operations {
@@ -109,9 +120,7 @@ func parameters(spec KeySpec, operations []string, tags map[string]*string) azke
 	} else {
 		p.Curve = new(azkeys.CurveName(spec.Curve))
 	}
-	if spec.Expires != nil {
-		p.KeyAttributes = &azkeys.KeyAttributes{Expires: spec.Expires}
-	}
+	p.KeyAttributes = &azkeys.KeyAttributes{Enabled: new(true), Expires: spec.Expires}
 	return p
 }
 
