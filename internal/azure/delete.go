@@ -22,16 +22,15 @@ type Recovery struct {
 
 // recovery only counts a clear yes. Azure's levels are Purgeable for what would
 // be gone at once, and several others that all begin like Recoverable.
-func recovery(a *azsecrets.SecretAttributes) Recovery {
-	level := strings.TrimPrefix(value(a.RecoveryLevel), "Customized")
-	if !strings.HasPrefix(level, "Recoverable") {
+func recovery(level *string, days *int32) Recovery {
+	if !strings.HasPrefix(strings.TrimPrefix(value(level), "Customized"), "Recoverable") {
 		return Recovery{}
 	}
-	return Recovery{true, int(value(a.RecoverableDays))}
+	return Recovery{true, int(value(days))}
 }
 
-// Recovery is what a list says of a secret. Azure says it of no key and of no
-// certificate.
+// Recovery is what a list says of a secret or of a key. Strongroom reads it of
+// no certificate there.
 func (i Item) Recovery() Recovery { return i.recovery }
 
 // Deletable is what would go with a secret, and how long it could come back.
@@ -72,17 +71,17 @@ func unlike(listed, now Item) error {
 // delete it: what belongs to a certificate, which is a NotChanged, and what
 // could not come back.
 func (c *Client) Deletable(ctx context.Context, vault, name string) (Deletable, error) {
-	versions, err := c.deletable(ctx, vault, name)
+	versions, err := c.deletable(ctx, vault, Secret, name)
 	if err != nil {
 		return Deletable{}, err
 	}
 	return Deletable{len(versions), versions[0].recovery.Days}, nil
 }
 
-// deletable lists the versions of a secret that Strongroom would delete, the
-// newest first. Its errors are those of Deletable.
-func (c *Client) deletable(ctx context.Context, vault, name string) ([]Item, error) {
-	versions, err := c.Versions(ctx, vault, Secret, name)
+// deletable lists the versions of a secret or a key that Strongroom would
+// delete, the newest first. Its errors are those of Deletable.
+func (c *Client) deletable(ctx context.Context, vault string, kind Kind, name string) ([]Item, error) {
+	versions, err := c.Versions(ctx, vault, kind, name)
 	switch {
 	case err != nil:
 		return nil, err
@@ -91,9 +90,14 @@ func (c *Client) deletable(ctx context.Context, vault, name string) ([]Item, err
 	case versions[0].Managed:
 		return nil, &NotChanged{Err: fmt.Errorf("%s belongs to a certificate, and goes when that is deleted", name), Managed: true}
 	case !versions[0].recovery.Possible:
-		return nil, fmt.Errorf("%s does not keep what is deleted, so %s would be gone for good. Strongroom only deletes what can be brought back. Somebody who manages the vault can switch on soft delete", vault, name)
+		return nil, lost(vault, name)
 	}
 	return versions, nil
+}
+
+// lost is the error for what Azure would not keep once it is deleted.
+func lost(vault, name string) error {
+	return fmt.Errorf("%s does not keep what is deleted, so %s would be gone for good. Strongroom only deletes what can be brought back. Somebody who manages the vault can switch on soft delete", vault, name)
 }
 
 // DeleteSecret deletes a secret with all its versions, if it can come back and
@@ -123,7 +127,7 @@ func (c *Client) DeleteSecret(ctx context.Context, vault, name string, seen Dele
 func (c *Client) DeleteListed(ctx context.Context, vault string, listed Item) error {
 	looking, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
-	versions, err := c.deletable(looking, vault, listed.Name)
+	versions, err := c.deletable(looking, vault, Secret, listed.Name)
 	if err != nil {
 		return late(looking, err)
 	}

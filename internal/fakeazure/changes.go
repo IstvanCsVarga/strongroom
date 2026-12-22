@@ -205,6 +205,32 @@ func (a *Azure) deleteSecret(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, answer)
 }
 
+// remove deletes a key with all its versions, as deleteSecret deletes a secret.
+// Microsoft says what the yes to that holds. It does not say in which words the
+// real one refuses to delete the key of a certificate alone.
+func (a *Azure) remove(kind string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		v, o := a.find(r, kind)
+		if o == nil {
+			fail(w, http.StatusNotFound, one(kind)+"NotFound", "A "+strings.ToLower(one(kind))+" with (name/id) "+r.PathValue("name")+" was not found in this key vault.", "")
+			return
+		}
+		last := o.Versions[len(o.Versions)-1]
+		if last.Managed {
+			fail(w, http.StatusForbidden, "Forbidden", "Operation \"delete\" is not allowed on a managed "+strings.ToLower(one(kind))+".", "")
+			return
+		}
+		answer, at := whole(v, kind, o, last), time.Now()
+		*v.live(kind) = slices.DeleteFunc(*v.live(kind), func(other *Object) bool { return other == o })
+		if !v.Forgets {
+			*v.gone(kind) = append(*v.gone(kind), &Deleted{o, at})
+			answer["recoveryId"] = "https://" + v.Name + ".vault.azure.net/deleted" + kind + "/" + o.Name
+			answer["deletedDate"], answer["scheduledPurgeDate"] = at.Unix(), at.AddDate(0, 0, cmp.Or(v.Keeps, days)).Unix()
+		}
+		reply(w, http.StatusOK, answer)
+	}
+}
+
 func (a *Azure) listDeleted(kind string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		v, _ := a.find(r, kind)

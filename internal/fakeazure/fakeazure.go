@@ -164,6 +164,7 @@ func New(vaults ...*Vault) *Azure {
 	a.data.HandleFunc("PUT /secrets/{name}", a.setSecret)
 	a.data.HandleFunc("PATCH /secrets/{name}/{version}", a.updateSecret)
 	a.data.HandleFunc("DELETE /secrets/{name}", a.deleteSecret)
+	a.data.HandleFunc("DELETE /keys/{name}", a.remove("keys"))
 	for _, kind := range []string{"secrets", "keys", "certificates"} {
 		a.data.HandleFunc("GET /"+kind, a.list(kind))
 		a.data.HandleFunc("GET /deleted"+kind, a.listDeleted(kind))
@@ -260,7 +261,7 @@ func (a *Azure) authorize(w http.ResponseWriter, r *http.Request, v *Vault) {
 		refuse = ""
 	}
 	if refuse == "" && v.ReadOnly && r.Method != http.MethodGet {
-		fail(w, http.StatusForbidden, "Forbidden", "Caller is not authorized to perform action on resource.\r\nCaller: "+caller+"\r\nAction: 'Microsoft.KeyVault/vaults/secrets/setSecret/action'\r\nVault: "+at+"\r\n", NoRole)
+		fail(w, http.StatusForbidden, "Forbidden", "Caller is not authorized to perform action on resource.\r\nCaller: "+caller+"\r\nAction: '"+action(r)+"'\r\nVault: "+at+"\r\n", NoRole)
 		return
 	}
 	// Purging is a right of its own, by a role or by an access policy.
@@ -287,6 +288,17 @@ func (a *Azure) authorize(w http.ResponseWriter, r *http.Request, v *Vault) {
 	default:
 		fail(w, http.StatusForbidden, "Forbidden", "Refused: "+v.Refuse, v.Refuse)
 	}
+}
+
+// action is the right that a change needs, as Microsoft's list of what a role
+// can allow names it. The fake only knows those of what it does to keys and
+// certificates, and names the one for saving a secret for everything else.
+func action(r *http.Request) string {
+	kind, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	if r.Method == http.MethodDelete && (kind == "keys" || kind == "certificates") {
+		return "Microsoft.KeyVault/vaults/" + kind + "/delete"
+	}
+	return "Microsoft.KeyVault/vaults/secrets/setSecret/action"
 }
 
 func fail(w http.ResponseWriter, status int, code, message, inner string) {
@@ -374,8 +386,8 @@ func (a *Azure) list(kind string) http.HandlerFunc {
 			}
 			items = append(items, describe(v, kind, o, o.Versions[len(o.Versions)-1], false))
 		}
-		for _, d := range v.Deleted {
-			if kind == "secrets" && time.Since(d.At) < a.Settling {
+		for _, d := range *v.gone(kind) {
+			if time.Since(d.At) < a.Settling {
 				items = append(items, describe(v, kind, d.Object, d.Versions[len(d.Versions)-1], false))
 			}
 		}
@@ -432,28 +444,37 @@ func (a *Azure) get(kind string) http.HandlerFunc {
 			fail(w, http.StatusForbidden, "Forbidden", "Operation get is not allowed on a disabled "+strings.ToLower(singular)+".", singular+"Disabled")
 			return
 		}
-		answer := describe(v, kind, o, ver, true)
-		base := fmt.Sprintf("https://%s.vault.azure.net/", v.Name)
-		switch kind {
-		case "secrets":
+		answer := whole(v, kind, o, ver)
+		switch {
+		case kind == "secrets":
 			answer["value"] = ver.Value
-		case "keys":
-			delete(answer, "kid")
-			point, _ := ver.Key.Bytes() // a 4, then x and y
-			answer["key"] = map[string]any{
-				"kid": base + "keys/" + o.Name + "/" + ver.ID, "kty": "EC", "crv": "P-256", "key_ops": []string{"sign", "verify"},
-				"x": base64.RawURLEncoding.EncodeToString(point[1:33]), "y": base64.RawURLEncoding.EncodeToString(point[33:]),
-			}
-		case "certificates":
-			answer["kid"] = base + "keys/" + o.Name + "/" + ver.ID
-			answer["sid"] = base + "secrets/" + o.Name + "/" + ver.ID
-			answer["cer"] = base64.StdEncoding.EncodeToString(ver.CER)
-			if r.PathValue("version") == "" {
-				answer["policy"] = policyOf(o)
-			}
+		case kind == "certificates" && r.PathValue("version") == "":
+			answer["policy"] = policyOf(o)
 		}
 		reply(w, http.StatusOK, answer)
 	}
+}
+
+// whole is what Key Vault says about a version that it is asked for alone, or
+// that it has changed: a key with its public part, and a certificate as it is,
+// with where its key and its secret are.
+func whole(v *Vault, kind string, o *Object, ver *Version) map[string]any {
+	answer := describe(v, kind, o, ver, true)
+	base := fmt.Sprintf("https://%s.vault.azure.net/", v.Name)
+	switch kind {
+	case "keys":
+		delete(answer, "kid")
+		point, _ := ver.Key.Bytes() // a 4, then x and y
+		answer["key"] = map[string]any{
+			"kid": base + "keys/" + o.Name + "/" + ver.ID, "kty": "EC", "crv": "P-256", "key_ops": []string{"sign", "verify"},
+			"x": base64.RawURLEncoding.EncodeToString(point[1:33]), "y": base64.RawURLEncoding.EncodeToString(point[33:]),
+		}
+	case "certificates":
+		answer["kid"] = base + "keys/" + o.Name + "/" + ver.ID
+		answer["sid"] = base + "secrets/" + o.Name + "/" + ver.ID
+		answer["cer"] = base64.StdEncoding.EncodeToString(ver.CER)
+	}
+	return answer
 }
 
 // policyOf is the one policy that a certificate has for all its versions. It does
