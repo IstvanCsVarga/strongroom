@@ -103,8 +103,13 @@ func (s *Service) CreateCertificate(ctx context.Context, vault string, spec azur
 }
 
 // keepFile is how long a file that was chosen for an import is kept after it
-// was last used.
-const keepFile = 5 * time.Minute
+// was last used. The window can use it without the user: an import with a
+// wrong password asks nobody. So keepFileAtMost is how long it is kept after
+// it was chosen, however often it is used.
+const (
+	keepFile       = 5 * time.Minute
+	keepFileAtMost = 15 * time.Minute
+)
 
 // chosenFile is a file with a certificate that the user has chosen for an
 // import. It holds a private key, so a session keeps one of them, for the
@@ -116,6 +121,7 @@ type chosenFile struct {
 	name  string // what the file is called, or empty if that cannot be shown
 	raw   []byte // what is in the file, while it is kept. Only with the mu of its connection
 	drop  *time.Timer
+	until time.Time // when it is kept no longer, whatever uses it
 }
 
 // keep takes f in place of the file that c has kept until now, if any. With
@@ -128,6 +134,7 @@ func (c *connection) keep(f *chosenFile) {
 		c.file.raw = nil
 	}
 	if c.file = f; f != nil {
+		f.until = time.Now().Add(keepFileAtMost)
 		f.drop = time.AfterFunc(keepFile, func() { c.drop(f) })
 	}
 }
@@ -143,14 +150,15 @@ func (c *connection) drop(f *chosenFile) {
 }
 
 // kept is the file that was chosen for the vault and what is in it, if c
-// still has it. Using it gives it its time again.
+// still has it. Using it gives it its time again, up to the end that it has
+// had since it was chosen.
 func (c *connection) kept(vault string) (*chosenFile, []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.file == nil || c.file.vault != strings.ToLower(vault) {
 		return nil, nil
 	}
-	c.file.drop.Reset(keepFile)
+	c.file.drop.Reset(min(keepFile, time.Until(c.file.until)))
 	return c.file, c.file.raw
 }
 
@@ -169,9 +177,9 @@ type CertificateFile struct {
 // once more. The window never has the file: it hears what the file is called
 // and what it needs, and nothing that it could ask for another file with.
 //
-// One file is kept at a time, for this vault and this session, and for a few
-// minutes after it was last used. A new choice takes its place, also one that
-// Strongroom cannot use.
+// One file is kept at a time, for this vault and this session, for a few
+// minutes after it was last used, and for no longer than a quarter of an hour
+// in all. A new choice takes its place, also one that Strongroom cannot use.
 func (s *Service) ChooseCertificateFile(ctx context.Context, vault string) (*CertificateFile, error) {
 	c, err := s.with(ctx, vault)
 	if err != nil || s.o.OpenPath == nil {

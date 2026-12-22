@@ -904,6 +904,73 @@ func TestAChosenFileIsNotKeptForLong(t *testing.T) {
 	})
 }
 
+// The window can use a chosen file without the user: an import with a wrong
+// password asks nobody, and it counts as a use. So the time of a file also
+// has an end that no use moves. Fifteen minutes after it was chosen it is
+// gone, whatever has happened, also for a question that is open then.
+func TestAChosenFileHasAnEndThatNoUseMoves(t *testing.T) {
+	const vault = "payments-prod"
+	synctest.Test(t, func(t *testing.T) {
+		f := signedIn(t)
+		ctx := t.Context()
+		key, cert := signedFile(t, nil)
+		c, _ := f.current()
+		choose := func() *chosenFile {
+			t.Helper()
+			f.picks(t, "site.pfx", asPFX(t, key, cert, "hunter2"))
+			if _, err := f.ChooseCertificateFile(ctx, vault); err != nil || f.kept() == nil {
+				t.Fatalf("got %v, and the file is %v", err, f.kept())
+			}
+			return f.kept()
+		}
+		held := func(file *chosenFile) bool {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			return c.file != nil || file.raw != nil
+		}
+		wrong := func() azure.Reason {
+			_, err := f.ImportCertificate(ctx, vault, "imported", "hunter3")
+			return reason(err)
+		}
+
+		file := choose()
+		for range 3 { // until twelve minutes after it was chosen
+			time.Sleep(4 * time.Minute)
+			if wrong() != azure.WrongPassword {
+				t.Fatal("the file is gone although it was used")
+			}
+		}
+		time.Sleep(3*time.Minute - time.Second)
+		if wrong() != azure.WrongPassword {
+			t.Error("the file is gone before fifteen minutes are over")
+		}
+		time.Sleep(2 * time.Second)
+		if held(file) || wrong() != azure.NoFile {
+			t.Error("the file is still there fifteen minutes after it was chosen")
+		}
+		if len(f.questions) != 0 {
+			t.Errorf("asked %+v", f.questions)
+		}
+
+		// A question that is open when the end comes is about a file that
+		// Strongroom has no more.
+		file = choose()
+		for range 3 {
+			time.Sleep(4 * time.Minute)
+			wrong()
+		}
+		time.Sleep(2 * time.Minute)
+		f.answer = func(Question) bool {
+			time.Sleep(2 * time.Minute)
+			return true
+		}
+		got, err := f.ImportCertificate(ctx, vault, "imported", "hunter2")
+		if got != nil || reason(err) != azure.NoFile || len(f.questions) != 1 || len(f.changes()) != 0 || held(file) {
+			t.Errorf("got %+v, %v after %d questions, and sent %v", got, err, len(f.questions), f.changes())
+		}
+	})
+}
+
 // The question about an import can stay open for as long as the user likes,
 // and a file is kept for five minutes and for its session. A yes is for the
 // file that is still kept. If its time is over when the yes comes, nothing is
