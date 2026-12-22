@@ -387,7 +387,7 @@ func TestWhyACertificateWasNotMade(t *testing.T) {
 		"an error":           {`{` + id + `,"status":"failed","error":{"code":"BadParameter","message":"The subject is not valid."},"status_details":"It failed."}`, "The subject is not valid."},
 		"only the details":   {`{` + id + `,"status":"failed","status_details":"The issuer is not there."}`, "The issuer is not there."},
 		"an error of no use": {`{` + id + `,"status":"failed","error":{"code":"X"},"status_details":"It failed."}`, "It failed."},
-		"not a word":         {`{` + id + `,"status":"failed"}`, "Azure does not say why"},
+		"not a word":         {`{` + id + `,"status":"failed"}`, ""},
 		"several lines":      {`{` + id + `,"status":"failed","error":{"code":"X","message":" one\r\n\ttwo  three\n"}}`, "one two three"},
 		"markup":             {`{` + id + `,"status":"failed","error":{"code":"X","message":"<b onclick=\"x()\">no</b>"}}`, `<b onclick="x()">no</b>`},
 		"what nobody sees":   {`{` + id + `,"status":"failed","error":{"code":"X","message":"a\u202eb\u200bc\ufe0fd\u2800e\u0000f\u001bg"}}`, "abcdefg"},

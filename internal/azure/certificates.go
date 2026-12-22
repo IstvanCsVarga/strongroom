@@ -131,7 +131,7 @@ const (
 type Creation struct {
 	State Making
 	Item  Item   // for Made
-	Why   string // for Failed: Azure's words, as plain leaves them
+	Why   string // for Failed: Azure's words, as plain leaves them, if it has any
 }
 
 // CreateCertificate asks Azure for a new certificate that signs itself, and
@@ -274,7 +274,8 @@ func (v *vaultClient) follow(ctx context.Context, vault, name string) (Creation,
 }
 
 // why is what Azure says about a certificate that it could not make: the
-// message of its error, or else the details of the state.
+// message of its error, or else the details of the state. It is empty if
+// Azure says neither.
 func why(op azcertificates.CertificateOperation) string {
 	var said struct {
 		Message string `json:"message"`
@@ -287,7 +288,7 @@ func why(op azcertificates.CertificateOperation) string {
 			return text
 		}
 	}
-	return "Azure does not say why"
+	return ""
 }
 
 // plain is a text that somebody else has written, for a sentence of

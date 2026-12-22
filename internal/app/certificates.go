@@ -75,7 +75,10 @@ func (s *Service) CreateCertificate(ctx context.Context, vault string, spec azur
 		c.learn(strings.ToLower(vault), got.Item)
 		c.mu.Unlock()
 	case azure.Failed:
-		made.Message = "Azure could not make the certificate " + spec.Name + ". It says: " + got.Why
+		made.Message = "Azure could not make the certificate " + spec.Name + ", and does not say why."
+		if got.Why != "" {
+			made.Message = "Azure could not make the certificate " + spec.Name + ". It says: " + got.Why
+		}
 	case azure.Cancelled:
 		made.Message = "Somebody has stopped Azure while it made the certificate " + spec.Name + ", so it is not there."
 	default:

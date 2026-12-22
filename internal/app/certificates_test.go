@@ -121,11 +121,12 @@ func TestCreateCertificateSaysWhatBecameOfIt(t *testing.T) {
 		want    azure.Making
 		message string
 	}{
-		"it is there":       {"", "", azure.Made, "Azure has made the certificate new-cert."},
-		"it fails":          {fakeazure.Fails, "", azure.Failed, "Azure could not make the certificate new-cert. It says: The issuer could not sign the certificate."},
-		"it fails at large": {fakeazure.Fails, "<b>no</b>\r\n\u202eon\u200b " + strings.Repeat("x", 1000), azure.Failed, "Azure could not make the certificate new-cert. It says: <b>no</b> on " + strings.Repeat("x", 287) + "…"},
-		"somebody stops it": {fakeazure.Stopped, "", azure.Cancelled, "Somebody has stopped Azure while it made the certificate new-cert, so it is not there."},
-		"it does not end":   {fakeazure.Stalls, "", azure.InProgress, "Azure is still making the certificate new-cert. Look at the certificates of payments-prod again in a while."},
+		"it is there":         {"", "", azure.Made, "Azure has made the certificate new-cert."},
+		"it fails":            {fakeazure.Fails, "", azure.Failed, "Azure could not make the certificate new-cert. It says: The issuer could not sign the certificate."},
+		"it fails at large":   {fakeazure.Fails, "<b>no</b>\r\n\u202eon\u200b " + strings.Repeat("x", 1000), azure.Failed, "Azure could not make the certificate new-cert. It says: <b>no</b> on " + strings.Repeat("x", 287) + "…"},
+		"it fails in silence": {fakeazure.Fails, " \u200b", azure.Failed, "Azure could not make the certificate new-cert, and does not say why."},
+		"somebody stops it":   {fakeazure.Stopped, "", azure.Cancelled, "Somebody has stopped Azure while it made the certificate new-cert, so it is not there."},
+		"it does not end":     {fakeazure.Stalls, "", azure.InProgress, "Azure is still making the certificate new-cert. Look at the certificates of payments-prod again in a while."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
