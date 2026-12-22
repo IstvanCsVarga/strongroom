@@ -1768,6 +1768,14 @@ dialog:has(.comparison) {
     outline: 2px solid currentColor;
     outline-offset: -2px;
   }
+  /* The line of an edge is a background as well. Without one, nothing shows which edge the pointer is on, or has
+     hold of. */
+  .edge:hover::after,
+  .edge:focus-visible::after,
+  .edge[data-dragged]::after {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
