@@ -103,7 +103,9 @@ func (s *Service) ActivateRole(ctx context.Context, vault, handle string, minute
 	c.mu.Unlock()
 	switch {
 	case !found || o.vault != strings.ToLower(v.Name):
-		return nil, s.fail(c, fmt.Errorf("Strongroom has not found this role for %s. Look for the roles again", v.Name))
+		// With a reason of its own: the window looks for the roles again for it,
+		// and does not have to know this sentence.
+		return nil, failure{&Problem{Reason: azure.UnknownRole, Message: fmt.Sprintf("Strongroom has not found this role for %s. Look for the roles again", v.Name)}}
 	case minutes < shortest || minutes > longest:
 		return nil, s.fail(c, errors.New("a role can be active for 30 minutes to 8 hours"))
 	case why != "" && !azure.Shown(why, 500):

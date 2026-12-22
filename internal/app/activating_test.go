@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"net/http"
@@ -283,11 +284,20 @@ func TestActivateRoleOnlyTakesWhatGoHasRead(t *testing.T) {
 	old := f.offered(t, "payments-prod")[0].Handle
 	mine := f.offered(t, "payments-prod")[0].Handle
 	theirs := f.offered(t, "payments-stg")[0].Handle
+	// Go says so with a reason of its own. The window looks for the roles again
+	// for that reason, and does not have to read Go's sentence for it.
 	refused := func(vault, handle string) {
 		t.Helper()
 		got, err := f.ActivateRole(t.Context(), vault, handle, 60, "x")
-		if got != nil || reason(err) != azure.Other || !strings.Contains(err.Error(), "Look for the roles") {
+		if got != nil || reason(err) != azure.UnknownRole || !strings.Contains(err.Error(), "Look for the roles") {
 			t.Errorf("%s with %q: got %+v, %v", vault, handle, got, err)
+		}
+		var told failure
+		if !errors.As(err, &told) {
+			return
+		}
+		if text, _ := json.Marshal(told.Problem); !strings.HasPrefix(string(text), `{"reason":"unknown-role","message":"Strongroom has not found this role for `) {
+			t.Errorf("the window gets %s", text)
 		}
 	}
 	for _, made := range []string{
@@ -333,7 +343,8 @@ func TestActivateRoleChecksWhatTheWindowSends(t *testing.T) {
 	f.eligible(e)
 	handle := f.offered(t, "payments-prod")[0].Handle
 	for _, minutes := range []int{0, -1, -60, 1, 29, 481, 600, 1440, math.MaxInt, math.MinInt} {
-		if got, err := f.ActivateRole(t.Context(), "payments-prod", handle, minutes, "x"); got != nil || err == nil || !strings.Contains(err.Error(), "30 minutes") {
+		// Go knows the role, so its no has no reason that has the window look for the roles again.
+		if got, err := f.ActivateRole(t.Context(), "payments-prod", handle, minutes, "x"); got != nil || reason(err) != azure.Other || !strings.Contains(err.Error(), "30 minutes") {
 			t.Errorf("%d minutes: got %+v, %v", minutes, got, err)
 		}
 	}
@@ -342,7 +353,7 @@ func TestActivateRoleChecksWhatTheWindowSends(t *testing.T) {
 		// What nobody sees, although Go calls it printable, and spaces alone.
 		"\u3164", "\u2800", "a\u034f", "a\ufe0f", "on call\U000e0158\U000e0165\U000e015e\U000e0164\U000e0155\U000e0162\U000e0122", " ", strings.Repeat(" ", 500),
 	} {
-		if got, err := f.ActivateRole(t.Context(), "payments-prod", handle, 60, why); got != nil || err == nil || !strings.Contains(err.Error(), "reason") {
+		if got, err := f.ActivateRole(t.Context(), "payments-prod", handle, 60, why); got != nil || reason(err) != azure.Other || !strings.Contains(err.Error(), "reason") {
 			t.Errorf("%q: got %+v, %v", why, got, err)
 		}
 	}
@@ -550,7 +561,7 @@ func TestActivateRoleOneAtATime(t *testing.T) {
 	var offered []EligibleRole
 	again := func(when string) {
 		for _, r := range offered {
-			if got, err := f.ActivateRole(t.Context(), "payments-prod", r.Handle, 60, "x"); got != nil || err == nil || !strings.Contains(err.Error(), "another role") {
+			if got, err := f.ActivateRole(t.Context(), "payments-prod", r.Handle, 60, "x"); got != nil || reason(err) != azure.Other || !strings.Contains(err.Error(), "another role") {
 				t.Errorf("%s, %s: got %+v, %v", when, r.Name, got, err)
 			}
 		}
