@@ -85,7 +85,10 @@ func (s *Service) AllowVault(ctx context.Context, vault string) (bool, error) {
 	if err := azure.CheckVault(vault); err != nil {
 		return false, s.fail(c, err)
 	}
-	listed, err := s.allowed(ctx, c, vault)
+	// The window does not give up on this, and whoever reads Azure's list of
+	// vaults keeps every other call of the session from it. So each page of
+	// that list has two minutes here, as before a change.
+	listed, err := s.allowed(azure.ForChange(ctx), c, vault)
 	if listed {
 		return true, nil
 	}

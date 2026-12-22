@@ -240,6 +240,59 @@ func TestVaultsWithoutTheList(t *testing.T) {
 	}
 }
 
+// Whether the window may open a vault can take Azure's list of vaults, and the
+// window does not give up on that question. An answer to it that stalls would
+// keep the call for good, and with it the list from every other call of the
+// session, because Azure is asked for it by one call at a time. So each page
+// of that list has two minutes here as well. After them the user is asked
+// about a vault that nobody could look up, and the session reads its list
+// again for whoever wants it next.
+func TestTheListForOpeningAVaultHasAnEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := start(t, "")
+		lists := 0
+		f.o.HTTP = egress.New(stalling{f.azure, func(r *http.Request) bool {
+			if strings.Contains(r.URL.Path, "ResourceGraph") {
+				lists++
+			}
+			return lists == 1 // only the first answer stalls
+		}})
+		if s := f.Start(t.Context()); !s.SignedIn {
+			t.Fatalf("not signed in: %+v", s)
+		}
+		f.answer = func(Question) bool { return false }
+		ctx, giveUp := context.WithCancel(t.Context())
+		defer giveUp()
+		from, ended := time.Now(), make(chan struct{})
+		go func() {
+			if ok, err := f.AllowVault(ctx, "payments-prod"); ok || err != nil {
+				t.Errorf("got %v, %v", ok, err)
+			}
+			close(ended)
+		}()
+		select {
+		case <-ended:
+			if took := time.Since(from).Truncate(time.Second); took != 2*time.Minute {
+				t.Errorf("it ended after %v, want 2 minutes", took)
+			}
+		case <-time.After(24 * time.Hour):
+			t.Error("it has not ended after a day")
+		}
+		if len(f.questions) != 1 || !strings.Contains(f.questions[0].Text, "cannot tell") {
+			t.Errorf("asked %+v", f.questions)
+		}
+		// The window's own list waits for no call that has stalled.
+		window, stop := context.WithTimeout(t.Context(), time.Hour)
+		defer stop()
+		from = time.Now()
+		if vaults, err := f.Vaults(window); err != nil || len(vaults) != 2 || time.Since(from) > time.Minute {
+			t.Errorf("the window's list: got %d vaults and %v after %v", len(vaults), err, time.Since(from))
+		}
+		giveUp()
+		<-ended
+	})
+}
+
 // An answer that is not all of Azure's list of vaults is no list: Strongroom
 // does not say of a vault that Azure does not list it, which nobody knows
 // then, and a change that needs the list ends without a question.
