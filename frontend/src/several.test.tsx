@@ -234,12 +234,16 @@ test("several secrets are switched off and on again, and the list shows it", asy
 
 test("a no to the question changes nothing, and nothing is said", async () => {
   const user = await some("api-token", "old-token");
+  // What was said about something earlier is not about this.
+  await user.click(button("Save to a file…"));
+  await waitFor(() => expect(news()).toMatch(/2 secrets were saved/));
   const reads = go.Items.mock.calls.length;
   for (const [name, call] of [["Delete…", go.DeleteSecrets], ["Switch off", go.EnableSecrets], ["Switch on", go.EnableSecrets]] as const) {
     (call as typeof go.DeleteSecrets).mockResolvedValueOnce(null);
     await user.click(button(name));
     await waitFor(() => expect(call).toHaveBeenCalled());
     await waitFor(() => expect(screen.queryByRole("dialog"), name).toBeNull());
+    expect(news(), name).not.toMatch(/saved/);
     call.mockClear();
   }
   expect(rows()).toHaveLength(5);
@@ -389,6 +393,30 @@ test("people hear what was switched, and what was switched so already or cannot 
   await user.click(button("Switch off"));
   await waitFor(() => expect(said()).toHaveLength(3));
   expect(said()).toEqual(["No secrets were switched off.", "2 were off already and stay as they are: a, b.", "1 belongs to a certificate and stays as it is: c."]);
+});
+
+// The line above the list has room for what was done, and not for what was not.
+test.each([
+  [{ already: ["b"] }, "1 was off already and stays as it is: b."],
+  [{ managed: ["b"] }, "1 belongs to a certificate and stays as it is: b."],
+  [{ unkept: ["b"] }, "1 could not be brought back and stays as it is: b."],
+  [{ meanwhile: ["b"] }, "1 has changed since the question and stays as it is: b."],
+  [{ tied: ["b"] }, "1 has two versions from the same second, so it is not clear which is the current one, and stays as it is: b."],
+  [{ missing: ["b"] }, "1 is not in payments-prod any more: b."],
+  [{ rest: ["b"] }, "1 was not tried: b."],
+] as [Partial<Report>, string][])("the dialog stays for one secret that was left as it is: %j", async (left, line) => {
+  const user = await some("api-token", "db-password");
+  go.EnableSecrets.mockResolvedValueOnce(told({ done: ["a"], ...left }));
+  await user.click(button("Switch off"));
+  await waitFor(() => expect(said()).toContain(line));
+  expect(said()[0]).toBe("1 secret was switched off: a.");
+  await user.click(box().getByRole("button", { name: "Done" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(news()).not.toMatch(/was switched/);
+  // And for a report that names no secret at all, which Go does not make.
+  go.EnableSecrets.mockResolvedValueOnce(told({}));
+  await user.click(button("Switch off"));
+  await waitFor(() => expect(said()).toEqual(["No secrets were switched off."]));
 });
 
 test("people hear why Azure has refused one of several, and that a session was left", async () => {
@@ -547,6 +575,13 @@ test("a right click on a row that is not one of the selected ones selects it alo
   expect(bar()).toBeNull();
   expect(screen.getByRole("menu", { name: "old-token" })).toBeTruthy();
   expect(entries().at(-1)).toBe("Delete secret");
+  // Also the row that was taken out of them last, which the keyboard is still on.
+  await pick(user, "api-token", "db-password", "old-token", "old-token");
+  expect(selected()).toEqual(["api-token", "db-password"]);
+  expect(grid().getAttribute("aria-activedescendant")).toBe((await row("old-token")).id);
+  await rightClick(user, await row("old-token"));
+  expect(selected()).toEqual(["old-token"]);
+  expect(screen.getByRole("menu", { name: "old-token" })).toBeTruthy();
 });
 
 test.each(["{Shift>}{F10}{/Shift}", "{ContextMenu}"])("%s opens the menu of several selected rows, and Escape closes it before it clears them", async (key) => {

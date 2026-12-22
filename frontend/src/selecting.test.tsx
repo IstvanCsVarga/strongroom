@@ -229,6 +229,28 @@ test("Ctrl and A are for the list only while it has the keyboard, and for a fiel
   expect(details("signing")).toBeTruthy();
 });
 
+// It is still the selected one when it comes back to a list that it has left, which rows that were several are not.
+test("one row that Shift, or Ctrl and A, select alone is selected as one row is", async () => {
+  const user = await open("payments-prod", "db-password");
+  await holding(user, "Shift", async () => user.click(await row("db-password")));
+  expect(selected()).toEqual(["db-password"]);
+  await user.click(screen.getByRole("button", { name: /^Keys/ }));
+  expect(rows()).toEqual(["signing"]);
+  expect(selected()).toEqual([]);
+  await user.click(screen.getByRole("button", { name: /^All/ }));
+  expect(selected()).toEqual(["db-password"]);
+  // A list with one row has nothing to select several of.
+  await user.click(screen.getByRole("button", { name: /^Keys/ }));
+  act(() => grid().focus());
+  await user.keyboard("{Control>}a{/Control}");
+  expect(selected()).toEqual(["signing"]);
+  await user.click(screen.getByRole("button", { name: /^Secrets/ }));
+  expect(selected()).toEqual([]);
+  await user.click(screen.getByRole("button", { name: /^Keys/ }));
+  expect(selected()).toEqual(["signing"]);
+  expect(details("signing")).toBeTruthy();
+});
+
 test("Escape leaves several rows with one press, and only then the search", async () => {
   const user = await open("payments-prod");
   await user.type(search(), "token");
