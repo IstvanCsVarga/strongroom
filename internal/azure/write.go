@@ -291,7 +291,7 @@ func (c *Client) set(ctx context.Context, vault, name, value string, p Propertie
 	if err != nil {
 		return Item{}, unsure(change, err)
 	}
-	return changed(made.Secret)
+	return changed(vault, name, made.Secret)
 }
 
 // UpdateSecret changes one version. Only what differs between from and to is
@@ -334,7 +334,7 @@ func (c *Client) UpdateSecret(ctx context.Context, vault, name, version string, 
 	if err != nil {
 		return Item{}, unsure(change, err)
 	}
-	i, err := changed(got.Secret)
+	i, err := changed(vault, name, got.Secret)
 	if err != nil {
 		return Item{}, err
 	}
@@ -511,10 +511,12 @@ func unsure(ctx context.Context, err error) error {
 	return &finding{Unsure, message}
 }
 
-// changed leaves out the value, which Azure sends back with a new version.
-func changed(s azsecrets.Secret) (Item, error) {
+// changed is Azure's yes to a change of a secret, without the value, which it
+// sends back with a new version. Its error is that of about: the yes has to
+// name the secret that the change was for.
+func changed(vault, name string, s azsecrets.Secret) (Item, error) {
 	i := secretItem(&azsecrets.SecretProperties{ID: s.ID, ContentType: s.ContentType, Attributes: s.Attributes, Tags: s.Tags, Managed: s.Managed})
-	return i, named(i.Name)
+	return i, about(vault, Secret, name, string(value(s.ID)))
 }
 
 // named is for what Azure's yes to a change says that the change was about.

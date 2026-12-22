@@ -251,9 +251,9 @@ func (c *Client) makeKey(ctx context.Context, vault, name string, p azkeys.Creat
 	return keyItem(&azkeys.KeyProperties{KID: kid, Attributes: made.Attributes, Tags: made.Tags, Managed: made.Managed}), nil
 }
 
-// about is for the ID in Azure's yes to a change of a key or a certificate. It
-// names a thing of that kind in the vault, by the name that the change was
-// for, whatever its capitals. A yes with another ID is a yes to something that
+// about is for the ID in Azure's yes to a change of a secret, a key or a
+// certificate. It names a thing of that kind in the vault, by the name that
+// the change was for, whatever its capitals. A yes with another ID is a yes to something that
 // nobody has asked for, and one without an ID is as named says. The change may
 // have been made or not.
 func about(vault string, kind Kind, name, id string) error {
