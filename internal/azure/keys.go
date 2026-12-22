@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
@@ -214,8 +216,29 @@ func (c *Client) makeKey(ctx context.Context, vault, name string, p azkeys.Creat
 	if err != nil {
 		return Item{}, unsure(change, err)
 	}
-	i := keyItem(&azkeys.KeyProperties{KID: value(made.Key).KID, Attributes: made.Attributes, Tags: made.Tags, Managed: made.Managed})
-	return i, named(i.Name)
+	kid := value(made.Key).KID
+	if err := about(vault, Key, name, string(value(kid))); err != nil {
+		return Item{}, err
+	}
+	return keyItem(&azkeys.KeyProperties{KID: kid, Attributes: made.Attributes, Tags: made.Tags, Managed: made.Managed}), nil
+}
+
+// about is for the ID in Azure's yes to a change of a key or a certificate. It
+// names a thing of that kind in the vault, by the name that the change was
+// for, whatever its capitals. A yes with another ID is a yes to something that
+// nobody has asked for, and one without an ID is as named says. The change may
+// have been made or not.
+func about(vault string, kind Kind, name, id string) error {
+	if err := named(id); err != nil {
+		return err
+	}
+	at, _ := vaultURL(vault)
+	if u, err := url.Parse(id); err == nil && strings.EqualFold(u.Scheme+"://"+u.Hostname(), at) {
+		if parts := strings.Split(u.Path, "/"); len(parts) > 2 && parts[1] == string(kind)+"s" && strings.EqualFold(parts[2], name) {
+			return nil
+		}
+	}
+	return &finding{Unsure, "the answer was a yes that is not about " + name}
 }
 
 // Removable is a Deletable key or certificate, and which one it is: the one
@@ -316,7 +339,7 @@ func (c *Client) delete(ctx context.Context, vault string, kind Kind, name strin
 	if err != nil {
 		return unsure(change, err)
 	}
-	if err := named(id); err != nil {
+	if err := about(vault, kind, name, id); err != nil {
 		return err
 	}
 	waiting, stop := context.WithTimeout(ctx, patience)

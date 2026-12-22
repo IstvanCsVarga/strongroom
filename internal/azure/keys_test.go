@@ -148,6 +148,59 @@ func TestKeyChangesSayWhyNot(t *testing.T) {
 	}
 }
 
+// Azure says with every yes which key or certificate it is about. A yes that
+// names another one, or one in another vault, is not a yes to what was asked.
+// Something on the way may have answered, and nobody knows what Azure has done.
+// A deletion is not waited for then either, and does not count as done because
+// the thing never shows up among the deleted ones.
+func TestAYesAboutSomethingElse(t *testing.T) {
+	const id = "/11111111111111111111111111111111"
+	asked := map[string]string{"DeleteKey": "keys/k", "DeleteCertificate": "certificates/cert", "CreateKey": "keys/new", "NewKeyVersion": "keys/k"}
+	for name, change := range keyChanges {
+		kind, called, _ := strings.Cut(asked[name], "/")
+		for how, tt := range map[string]struct {
+			id  string
+			yes bool
+		}{
+			"another name":            {"https://myvault.vault.azure.net/" + kind + "/other" + id, false},
+			"a name that begins so":   {"https://myvault.vault.azure.net/" + kind + "/" + called + "2" + id, false},
+			"another vault":           {"https://other.vault.azure.net/" + asked[name] + id, false},
+			"a vault that begins so":  {"https://myvault.vault.azure.net.example/" + asked[name] + id, false},
+			"another host in front":   {"https://myvault.vault.azure.net@other.example/" + asked[name] + id, false},
+			"another kind":            {"https://myvault.vault.azure.net/secrets/" + called + id, false},
+			"a deleted one":           {"https://myvault.vault.azure.net/deleted" + asked[name], false},
+			"no address":              {"x", false},
+			"an address nobody reads": {"https://myvault.vault.azure.net/" + asked[name] + "\n" + id, false},
+			"other capitals":          {"https://MyVault.vault.azure.net/" + kind + "/" + strings.ToUpper(called) + id, true},
+			"with the port of HTTPS":  {"https://myvault.vault.azure.net:443/" + asked[name] + id, true},
+		} {
+			t.Run(name+", "+how, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					az := fakeazure.New(stocked())
+					sent := 0
+					az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+						if !writes(r) {
+							return false
+						}
+						sent++
+						_ = json.NewEncoder(w).Encode(map[string]any{"key": map[string]string{"kid": tt.id, "kty": "EC"}, "id": tt.id})
+						return true
+					}
+					client, _ := connect(az)
+					start := time.Now()
+					err := change.do(t.Context(), client)
+					if p := Explain(err); tt.yes != (p == nil) || p != nil && (p.Reason != Unsure || strings.Contains(err.Error(), "other") || time.Since(start) > time.Second) {
+						t.Errorf("got %+v after %v", p, time.Since(start))
+					}
+					if sent != 1 {
+						t.Errorf("sent %d changes", sent)
+					}
+				})
+			})
+		}
+	}
+}
+
 // A key is deleted as a secret is: with all its versions, and so that it can
 // come back. So is a certificate, and its key and its secret go with it.
 func TestDeleteKeysAndCertificates(t *testing.T) {
