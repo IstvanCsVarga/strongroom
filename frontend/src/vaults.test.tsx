@@ -1154,6 +1154,151 @@ test("closing a tab goes to its neighbour and stops its calls", async () => {
   expect(screen.queryByRole("tab")).toBeNull();
 });
 
+/** slow opens a pinned vault and asks for a vault, payments-prod if nothing else is given, before Azure has listed the vaults. It returns the user, and what has the list arrive. */
+const slow = async (ask = "payments") => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["build-agents"] });
+  const listed = go.Vaults.getMockImplementation()!;
+  let arrive!: () => void;
+  go.Vaults.mockImplementation(() => new Promise((resolve) => (arrive = () => resolve(listed()))));
+  const user = start();
+  await user.click(await screen.findByRole("button", { name: "build-agents" }));
+  await user.type(screen.getByRole("searchbox", { name: "Find a vault" }), `${ask}{Enter}`);
+  await later(100);
+  return { user, arrive: () => act(async () => arrive()) };
+};
+
+/** secret starts a new secret in the pinned vault and returns its dialog. */
+const secret = async (user: ReturnType<typeof start>) => {
+  await user.click(await screen.findByRole("button", { name: "New secret" }));
+  const box = () => within(screen.getByRole("dialog", { name: "New secret in build-agents" }));
+  await user.type(box().getByLabelText("Name"), "smtp-login");
+  await user.type(box().getByLabelText("Value"), "hunter2");
+  return box;
+};
+
+// The list of vaults can take seconds, and by then somebody may be typing in
+// the vault that is open. A dialog only lives while its vault is in view.
+test("a vault that opens late leaves alone what is typed into a dialog", async () => {
+  const { user, arrive } = await slow();
+  const box = await secret(user);
+  await arrive();
+  const tab = await screen.findByRole("tab", { name: "payments-prod, not looked at yet" });
+  expect(["Name", "Value"].map((label) => box().getByLabelText<HTMLInputElement>(label).value)).toEqual(["smtp-login", "hunter2"]);
+  // It has its tab, and waits there.
+  expect(tab.getAttribute("aria-selected")).toBe("false");
+  expect(screen.getByRole("tab", { name: "build-agents" }).getAttribute("aria-selected")).toBe("true");
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  await user.click(tab);
+  await waitFor(() => expect(rows()).toHaveLength(5));
+});
+
+// The page would give up its call. That cuts Go's work, and nobody hears whether Azure has made the change.
+test("a vault that opens late does not cut a change that is on its way", async () => {
+  const { user, arrive } = await slow();
+  const box = await secret(user);
+  let answer!: () => void;
+  go.SaveSecret.mockImplementationOnce(() => new Promise((resolve) => (answer = () => resolve(item(Kind.Secret, "smtp-login")))));
+  await user.click(box().getByRole("button", { name: "Create" }));
+  await arrive();
+  await screen.findByRole("tab", { name: "payments-prod, not looked at yet" });
+  expect(cancelled).not.toContain("SaveSecret");
+  expect(box().getByRole("status").textContent).toBe("Saving…");
+  contents["build-agents"] = [item(Kind.Secret, "smtp-login")];
+  await act(async () => answer());
+  // The user is still where the secret went, and sees it.
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect((await screen.findByRole("row", { name: /^smtp-login/ })).getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByText("smtp-login was saved")).toBeTruthy();
+});
+
+// So can a vault that Azure does not list, which opens when Go has heard a yes.
+test.each([
+  ["a new secret", "New secret", "New secret in payments-prod"],
+  ["a new version", "New version", "New version of db-password"],
+  ["an edit", "Edit", "Edit db-password"],
+  ["the list of deleted items", "Deleted items", "Deleted items in payments-prod"],
+  ["how the vault is protected", "How payments-prod is protected", "How payments-prod is protected"],
+  ["the choice of columns", "Choose columns", "Columns"],
+])("%s stays open when another vault opens meanwhile", async (_, button, title) => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["build-agents"] });
+  let allow!: (yes: boolean) => void;
+  go.AllowVault.mockImplementationOnce(() => new Promise((resolve) => (allow = resolve)));
+  const user = await open("payments-prod", "db-password");
+  await user.click(screen.getByRole("button", { name: "build-agents" }));
+  const opens = await screen.findByRole("button", { name: button });
+  await waitFor(() => expect(opens.getAttribute("aria-disabled")).not.toBe("true")); // an edit has to know the version
+  await user.click(opens);
+  expect(screen.getByRole("dialog", { name: title })).toBeTruthy();
+  await act(async () => allow(true));
+  expect(screen.getByRole("dialog", { name: title })).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "build-agents, not looked at yet" }).getAttribute("aria-selected")).toBe("false");
+  // Each of them says what has happened behind it.
+  expect(within(screen.getByRole("dialog", { name: title })).getByText("build-agents is open in its tab.")).toBeTruthy();
+});
+
+// A dialog covers the rest of the window, and a screen reader hears nothing
+// from what is covered. So the dialog says it, and the tab shows it.
+test("a vault that opens late says so in the open dialog, and its tab is marked until somebody looks", async () => {
+  const { user, arrive } = await slow();
+  const box = await secret(user);
+  expect(box().queryByText(/is open in its tab/)).toBeNull();
+  const moved = vi.spyOn(Element.prototype, "scrollIntoView").mockClear(); // an earlier test may have left its own, with its calls
+  onTestFinished(() => moved.mockRestore());
+  await arrive();
+  const said = await box().findByText("payments-prod is open in its tab.");
+  expect(said.closest("[aria-live]")?.getAttribute("aria-live")).toBe("polite");
+  const tab = screen.getByRole("tab", { name: "payments-prod, not looked at yet" });
+  expect(tab.parentElement!.dataset.unseen).toBe("true");
+  // Only that one, and nothing has moved under the dialog.
+  expect(screen.getByRole("tab", { name: "build-agents" }).parentElement!.dataset.unseen).toBe("false");
+  expect(moved).not.toHaveBeenCalled();
+  expect(box().getByLabelText("Value")).toBe(document.activeElement);
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  expect(tab.parentElement!.dataset.unseen).toBe("true"); // nobody has looked yet
+  await user.click(tab);
+  expect(screen.getByRole("tab", { name: "payments-prod", selected: true })).toBe(tab);
+  expect(tab.parentElement!.dataset.unseen).toBe("false");
+  // The next dialog has nothing to say about it.
+  await user.click(await screen.findByRole("button", { name: "New secret" }));
+  expect(within(screen.getByRole("dialog")).queryByText(/is open in its tab/)).toBeNull();
+});
+
+// The search can have been for the vault that is in view, with the dialog.
+test("the vault with the dialog is not said to wait in its tab", async () => {
+  const { user, arrive } = await slow("build");
+  const box = await secret(user);
+  await arrive();
+  await waitFor(() => expect(screen.getByRole("searchbox", { name: "Find a vault" })).toHaveProperty("value", "")); // it has opened what it found
+  expect(screen.getByRole("tab", { name: "build-agents", selected: true }).parentElement!.dataset.unseen).toBe("false");
+  expect(box().queryByText(/is open in its tab/)).toBeNull();
+});
+
+// An address is not forgotten while its vault waits.
+test("a vault that opens late still leads to the item of its address", async () => {
+  const { user, arrive } = await slow(address("secrets/db-password"));
+  const box = await secret(user);
+  await arrive();
+  const tab = await screen.findByRole("tab", { name: "payments-prod, not looked at yet" });
+  expect(screen.queryByRole("region", { name: "db-password" })).toBeNull(); // not under the dialog
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  await user.click(tab);
+  expect(await screen.findByRole("region", { name: "db-password" })).toBeTruthy();
+  expect(screen.getByRole("row", { selected: true }).textContent).toContain("db-password");
+});
+
+// Closed without a look, it is not open any more, and no dialog says that it is.
+test("a vault that opened late and was closed unseen is not said to be open any more", async () => {
+  const { user, arrive } = await slow();
+  const box = await secret(user);
+  await arrive();
+  await box().findByText("payments-prod is open in its tab.");
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  await user.click(screen.getByTitle("Close payments-prod"));
+  expect(screen.getAllByRole("tab")).toHaveLength(1);
+  await user.click(await screen.findByRole("button", { name: "New secret" }));
+  expect(within(screen.getByRole("dialog")).queryByText(/is open in its tab/)).toBeNull();
+});
+
 test("a vault in another tenant names it and offers the way in", async () => {
   go.Items.mockRejectedValue(trouble(Reason.WrongTenant, { tenant: fabrikam, signIn: "shared" }));
   const user = await open("web-prod");

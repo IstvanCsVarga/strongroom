@@ -464,7 +464,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
         {active && guarded && <ProtectionDialog vault={name} close={() => guard(false)} />}
         {active && writing && <SecretDialog vault={name} {...writing} saved={save} many={many} close={() => write(null)} />}
       </section>
-      {/* Another tab can become the active one while Go creates secrets, when a vault opens late. These two are not in what is hidden then: they stay until Go has said what it has done. */}
+      {/* While Go creates secrets, only these two can stop it and say what it has done. They are not in what is hidden with the tab, so they stay whatever becomes of that. The workspace keeps a vault that opens late from taking over meanwhile. */}
       {importing && <ImportDialog vault={name} changed={refresh} close={() => setImporting(false)} />}
       {copying && <CopyDialog vault={name} {...copying} vaults={vaults} changed={copied} close={() => copy(null)} />}
       {/* Nor is this one, which can have a copy on its way too, and values that somebody has agreed to have read. */}

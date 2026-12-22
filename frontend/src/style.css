@@ -610,6 +610,20 @@ button.quiet:hover {
   background: var(--bg);
   color: var(--text);
 }
+/* A vault that has opened behind a dialog, until somebody looks at it. The dot
+   is in the room before the name, so nothing moves when it comes or goes. It is
+   all border, which high contrast keeps. */
+.tab[data-unseen="true"] {
+  position: relative;
+}
+.tab[data-unseen="true"]::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: calc(50% - 3px);
+  border: 3px solid var(--text); /* not the accent: this can neither be done nor is it selected */
+  border-radius: 50%;
+}
 
 /* Messages */
 .trouble {

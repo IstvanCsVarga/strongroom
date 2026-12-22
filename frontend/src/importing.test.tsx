@@ -168,7 +168,7 @@ test("an import that runs stays in sight when another vault opens meanwhile", as
   go.ImportSecrets.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)) as never);
   await user.click(choose());
   await act(async () => allow(true));
-  expect(screen.getByRole("tab", { name: "build-agents" })).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "build-agents, not looked at yet" })).toBeTruthy();
   expect(box().getByRole("status").textContent).toBe("Importing…");
   expect(box().getByRole("button", { name: "Stop" })).toBeTruthy();
   expect(cancelled).not.toContain("ImportSecrets");
@@ -194,7 +194,7 @@ test("an import that runs stays in sight when a search opens its vault late", as
   const running = () => within(screen.getByRole("dialog", { name: "Import secrets into build-agents" }));
   await user.click(running().getByRole("button", { name: "Choose a file…" }));
   await act(async () => list());
-  expect((await screen.findByRole("tab", { name: "payments-prod" })).getAttribute("aria-selected")).toBe("true");
+  expect((await screen.findByRole("tab", { name: "payments-prod, not looked at yet" })).getAttribute("aria-selected")).toBe("false"); // it waits there
   expect(running().getByRole("status").textContent).toBe("Importing…");
   expect(running().getByRole("button", { name: "Stop" })).toBeTruthy();
 });
