@@ -182,13 +182,16 @@ func (c *Client) current(ctx context.Context, vault, name string) (Renewable, ma
 // is made as a new key is, under the name that is taken, and the versions
 // before it stay. Nothing is sent unless the key is still as in seen, which
 // the user was asked about: the same version is the current one, and Azure
-// says that nothing about it has changed since. Its errors before that are
-// those of Renewable.
+// says that nothing about it has changed since. That look has an end, as the
+// one before a new key has: after it nothing is sent. Its errors before that
+// are those of Renewable.
 func (c *Client) NewKeyVersion(ctx context.Context, vault, name string, seen Renewable) (Item, error) {
-	now, tags, err := c.current(ctx, vault, name)
+	looking, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	now, tags, err := c.current(looking, vault, name)
 	switch {
 	case err != nil:
-		return Item{}, err
+		return Item{}, late(looking, err)
 	case now.Like != seen.Like || now.version != seen.version || !now.updated.Equal(seen.updated) || !slices.Equal(now.Operations, seen.Operations):
 		return Item{}, fmt.Errorf("%s has changed meanwhile, so it got no new version. Look at it once more", name)
 	}
@@ -278,13 +281,16 @@ func (c *Client) DeleteCertificate(ctx context.Context, vault, name string, seen
 // delete sends the deletion of a key or of a certificate, once, and waits until
 // Azure has finished it, as Settled does for secrets: until the thing is among
 // the deleted ones, or the look at them gets an answer that will stay the same.
+// The look before it has an end: after that nothing is sent.
 func (c *Client) delete(ctx context.Context, vault string, kind Kind, name string, seen Removable) error {
 	look := c.DeletableKey
 	if kind == Certificate {
 		look = c.DeletableCertificate
 	}
-	if now, err := look(ctx, vault, name); err != nil {
-		return err
+	looking, end := context.WithTimeout(ctx, patience)
+	defer end()
+	if now, err := look(looking, vault, name); err != nil {
+		return late(looking, err)
 	} else if now != seen {
 		return fmt.Errorf("%s has changed meanwhile, so it was not deleted. Look at it once more", name)
 	}

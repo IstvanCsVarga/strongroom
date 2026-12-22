@@ -1651,7 +1651,8 @@ func TestASlowLookLeavesTheChangeItsTime(t *testing.T) {
 // answer can stall like the one to a change, and nobody can stop a copy before
 // its next secret. So each of these reads has the same end. Nothing was changed
 // when it comes, so nobody has to wonder what Azure has done: it did not
-// answer.
+// answer. The look at a key or a certificate after the user's yes is such a
+// read as well: whoever has said yes does not wait for good either.
 func TestAReadForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 	item := func(_ Item, err error) error { return err }
 	copied := func(ctx context.Context, c *Client) error {
@@ -1672,11 +1673,20 @@ func TestAReadForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 		"CreateKey, the name":        {keyChanges["CreateKey"].do, func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/keys/new/versions") }, true},
 		"DeleteListed, the versions": {func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", inList("a")) }, looks, true},
 		"Enable, the versions":       {func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", inList("a"), false) }, looks, true},
+		"NewKeyVersion, the key":     {keyChanges["NewKeyVersion"].do, func(r *http.Request) bool { return r.URL.Path == "/keys/k/" }, true},
+		"DeleteKey, the versions":    {keyChanges["DeleteKey"].do, func(r *http.Request) bool { return r.URL.Path == "/keys/k/versions" }, true},
+		"DeleteCertificate, the versions": {keyChanges["DeleteCertificate"].do, func(r *http.Request) bool {
+			return r.URL.Path == "/certificates/cert/versions"
+		}, true},
+		"DeleteCertificate, the certificate": {keyChanges["DeleteCertificate"].do, func(r *http.Request) bool {
+			return r.URL.Path == "/certificates/cert/"
+		}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				v := vault("myvault")
 				v.Secrets = []*fakeazure.Object{secret("a")}
+				before := len(stock(v).Secrets)
 				asked := 0
 				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
 				az.stuck = func(r *http.Request) bool {
@@ -1706,7 +1716,7 @@ func TestAReadForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 					<-ended
 				}
 				// It was asked once, and nothing was sent that changes anything.
-				if asked != 1 || len(az.wrote) != 0 || len(v.Secrets) != 1 {
+				if asked != 1 || len(az.wrote) != 0 || len(v.Secrets) != before {
 					t.Errorf("asked %d times, sent %v, and the vault has %d secrets", asked, az.wrote, len(v.Secrets))
 				}
 			})
