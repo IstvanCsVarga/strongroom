@@ -38,6 +38,9 @@ const opens = (r: EligibleRole) => r.reads ?? [];
 /** unknown tells Go's no to a role that it has not read for this vault, or not in this session. Reading the roles again helps then, and for nothing else. */
 const unknown = (p: Problem) => p.reason === Reason.UnknownRole;
 
+/** slow is what it means that Azure's management is busy, which answers a request and a look for the roles. The vault is not. */
+const slow = { title: "Azure asks you to slow down", text: "Azure is getting too many requests. Wait a few seconds, then try again." };
+
 /** says is what a problem means for a request. Azure's management answers it, not the vault, so nothing is said that only a vault could say. */
 const says = (p: Problem) =>
   ({
@@ -47,7 +50,7 @@ const says = (p: Problem) =>
     },
     [Reason.NotAllowed]: { title: "Azure does not let you activate this role", text: "Ask whoever gave it to you." },
     [Reason.NotFound]: { title: "It is not there any more", text: "Somebody may have taken the role away, or removed what it is for. Cancel, then try the vault again." },
-    [Reason.Throttled]: { title: "Azure asks you to slow down", text: "Azure is getting too many requests. Wait a few seconds, then try again." },
+    [Reason.Throttled]: slow,
   })[p.reason as string];
 
 /**
@@ -210,6 +213,7 @@ export function ActivateDialog({ vault, found, hold, active, close }: Props) {
           <div ref={reveal}>
             <Trouble
               problem={found.problem}
+              says={found.problem.reason === Reason.Throttled ? slow : undefined}
               retry={() => {
                 submit.current!.focus(); // this button goes away with what it is about, and would take the keyboard along
                 found.reload();

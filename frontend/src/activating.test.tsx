@@ -1116,6 +1116,13 @@ test("what comes of a request is brought into view, and so is what went wrong", 
   expect(shown()).toEqual(["Looking for the roles again…", lookedAgain]);
 });
 
+// Azure's management answers a look for the roles as well.
+test("a look for the roles that Azure slows down is explained for Azure, and not for the vault", async () => {
+  const { fail } = await forgotten();
+  await fail(trouble(Reason.Throttled));
+  expect(box().getByRole("alert").textContent).toBe("Azure asks you to slow downAzure is getting too many requests. Wait a few seconds, then try again.Try againDetailsazure says throttled");
+});
+
 // Go only activates a role for a vault that Azure lists, and the window knows what Azure lists from the list of vaults.
 test("if the list of vaults cannot be read any more while the dialog is open, the dialog says that there is no role", async () => {
   const user = await asked();
