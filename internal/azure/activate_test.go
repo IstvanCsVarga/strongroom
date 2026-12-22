@@ -745,6 +745,10 @@ func TestRolesThatRead(t *testing.T) {
 		{[]string{"Microsoft.KeyVault/vaults/*"}, []string{"Microsoft.KeyVault/vaults/secrets/*"}, "key certificate"},
 		{[]string{"Microsoft.KeyVault/vaults/*"}, []string{"Microsoft.KeyVault/vaults/keys/*", "Microsoft.KeyVault/vaults/certificates/read"}, "secret"},
 		{[]string{"*/read"}, nil, "key certificate"},
+		// With two stars, what is between them counts where it comes first.
+		{[]string{"Microsoft.KeyVault/*/*/read"}, nil, "key certificate"},
+		{[]string{"*/*/*/read*"}, nil, all},
+		{[]string{"Microsoft.KeyVault/*/secrets/*/read"}, nil, ""},
 		{nil, nil, ""},
 		{[]string{""}, nil, ""},
 		{[]string{"Microsoft.Storage/*"}, nil, ""},
