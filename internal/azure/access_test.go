@@ -411,6 +411,62 @@ func TestAllowAddressNeedsAYesAboutTheFirewall(t *testing.T) {
 	}
 }
 
+// A role and a rule of the firewall go by what Azure says of the vault first:
+// whether it uses roles, and which rules its firewall has, all of which go
+// back with the new one. That answer names the vault, as Azure's yes to the
+// change does. One that names another vault, or none, is not Azure's or not
+// about this vault, and its firewall can be another vault's. Nothing is sent
+// after it.
+func TestChangesOfAccessNeedTheSettingsOfTheirVault(t *testing.T) {
+	const own = "/subscriptions/00000000-0000-0000-0000-00000000000a/resourceGroups/RG-Shared/providers/Microsoft.KeyVault/vaults/myvault"
+	const says = "what came back for the settings of myvault is not about that vault, so nothing was changed"
+	theirs := network(rule("198.51.100.0/24"))
+	for name, tt := range map[string]struct {
+		id    string
+		clear bool
+	}{
+		"the vault":                          {own, true},
+		"the same in other letters":          {strings.ToUpper(own), true},
+		"another vault":                      {strings.Replace(own, "myvault", "other", 1), false},
+		"a vault whose name begins the same": {own + "2", false},
+		"a vault of that name elsewhere":     {strings.Replace(own, "RG-Shared", "rg-other", 1), false},
+		"something of the vault":             {own + "/accessPolicies/", false},
+		"nothing":                            {"", false},
+	} {
+		for what, change := range map[string]struct {
+			send func(*Client, Vault) error
+			sent int // requests that change something, after a clear answer
+		}{
+			"a role":     {func(c *Client, v Vault) error { return c.GrantReading(t.Context(), v, user) }, 2},
+			"an address": {func(c *Client, v Vault) error { return c.AllowAddress(t.Context(), v, fakeazure.Address) }, 1},
+		} {
+			v := vault("myvault")
+			v.RBAC, v.Network = new(true), network(rule("192.0.2.1/32"))
+			client, az, known := listed(t, v)
+			az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/vaults/myvault") {
+					return false
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": tt.id, "name": "myvault", "properties": map[string]any{"enableRbacAuthorization": true, "networkAcls": theirs}})
+				return true
+			}
+			err := change.send(client, known)
+			if tt.clear {
+				if c := changes(az); err != nil || len(c) != change.sent {
+					t.Errorf("%s, %s: got %v after %v", name, what, err, c)
+				}
+				continue
+			}
+			if p := Explain(err); p == nil || p.Reason != Other || p.Message != says {
+				t.Errorf("%s, %s: got %+v", name, what, p)
+			}
+			if c := changes(az); len(c) != 0 || len(v.Roles) != 0 || !reflect.DeepEqual(v.Network, network(rule("192.0.2.1/32"))) {
+				t.Errorf("%s, %s: sent %v, and the vault has the roles %v and the firewall %v", name, what, c, v.Roles, v.Network)
+			}
+		}
+	}
+}
+
 // Azure takes a few minutes, and an impatient user should not fill the list.
 func TestAllowAddressOnlyOnce(t *testing.T) {
 	for _, existing := range []string{"203.0.113.7/32", "203.0.113.7", "203.0.113.0/24"} {
