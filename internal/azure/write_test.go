@@ -161,6 +161,63 @@ func TestCreateSecretNeedsToKnow(t *testing.T) {
 	}
 }
 
+// Azure answers with a list, which is empty where the name has no secret, and
+// every entry of it says which secret it is about. An answer without a list,
+// or with an entry that nobody can read, does not say that the name is free:
+// it is not Azure's, or not all of it. A new secret would become a version of
+// the secret that has the name, and everything that reads that one would get
+// the new value. A copy looks at the vault that it goes to in the same way.
+func TestCreateSecretNeedsAListToKnowThatTheNameIsFree(t *testing.T) {
+	creates := map[string]func(*Client) error{
+		"a new secret": func(c *Client) error {
+			_, err := c.CreateSecret(t.Context(), "myvault", "a", "new", Properties{Enabled: true})
+			return err
+		},
+		"a copy": func(c *Client) error {
+			_, err := c.CopySecret(t.Context(), "myvault", "from", "myvault", "a")
+			return err
+		},
+	}
+	for how, create := range creates {
+		for _, body := range []string{``, `{}`, `null`, `[]`, `{"value":null}`, `{"value":{}}`, `{"value":[null]}`, `{"value":[{}]}`, `{"value":[{"attributes":{"enabled":true}}]}`, `{"value":[{"id":"a"}]}`, `{"nextLink":null}`} {
+			v := vault("myvault")
+			v.Secrets = []*fakeazure.Object{secret("a"), secret("from")}
+			az := fakeazure.New(v)
+			az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Header.Get("Authorization") == "" || r.URL.Path != "/secrets/a/versions" {
+					return false
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+				return true
+			}
+			client, _ := connect(az)
+			if p := Explain(create(client)); p == nil || p.Reason == Exists || p.Reason == Unsure {
+				t.Errorf("%s, %s: got %+v", how, body, p)
+			}
+			if c := changes(az); len(c) != 0 || len(v.Secrets[0].Versions) != 1 {
+				t.Errorf("%s, %s: sent %v", how, body, c)
+			}
+		}
+
+		// An empty list is Azure's word that the name is free.
+		v := vault("myvault")
+		v.Secrets = []*fakeazure.Object{secret("from")}
+		az := fakeazure.New(v)
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" || r.URL.Path != "/secrets/a/versions" {
+				return false
+			}
+			_, _ = w.Write([]byte(`{"value":[],"nextLink":null}`))
+			return true
+		}
+		client, _ := connect(az)
+		if err := create(client); err != nil || len(changes(az)) != 1 {
+			t.Errorf("%s, an empty list: got %v, sent %v", how, err, changes(az))
+		}
+	}
+}
+
 func TestCreateSecretWithADeletedName(t *testing.T) {
 	v := vault("myvault")
 	v.Deleted = []*fakeazure.Deleted{{Object: secret("a")}}

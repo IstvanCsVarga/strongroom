@@ -29,12 +29,24 @@ type Properties struct {
 }
 
 // CreateSecret makes a new secret. If the name is taken, it changes nothing:
-// Key Vault itself would add a version to the secret that is there.
+// Key Vault itself would add a version to the secret that is there. As for a
+// new key, an answer about the versions of the name that has no list, or an
+// entry that says nothing, does not tell that the name is free, so nothing is
+// sent then.
 func (c *Client) CreateSecret(ctx context.Context, vault, name, value string, p Properties) (Item, error) {
-	versions, err := c.versions(vault, Secret, name)
+	v, err := c.open(vault)
 	if err != nil {
 		return Item{}, err
 	}
+	if err := CheckItem(name, ""); err != nil {
+		return Item{}, err
+	}
+	unread := false
+	versions := list("/secrets/"+name+"/versions", v.secrets.NewListSecretPropertiesVersionsPager(name, nil), func(p azsecrets.ListSecretPropertiesVersionsResponse) []Item {
+		items := convert(p.Value, secretItem)
+		unread = p.Value == nil || len(items) != len(p.Value)
+		return items
+	})
 	reading, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
 	for versions.More() {
@@ -44,6 +56,9 @@ func (c *Client) CreateSecret(ctx context.Context, vault, name, value string, p 
 		}
 		if err != nil {
 			return Item{}, late(reading, err)
+		}
+		if unread {
+			return Item{}, &finding{Intercepted, "what came back for the versions of " + name + " is not a list as Azure sends it, so the secret was not made"}
 		}
 		if len(page) > 0 {
 			return Item{}, &finding{Exists, fmt.Sprintf("%s already has a secret named %s", vault, name)}
