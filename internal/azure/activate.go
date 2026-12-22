@@ -165,20 +165,19 @@ func (v Vault) reach(scope string) (place Place, name, path string, ok bool) {
 
 // roleOf checks what Azure calls a role, which is where the management API has
 // it: a GUID, for the whole tenant or for a place that reach knows. It returns
-// that path, and the GUID in small letters.
-func (v Vault) roleOf(id string) (path, name string, ok bool) {
+// the GUID in small letters.
+func (v Vault) roleOf(id string) (name string, ok bool) {
 	const at = "/providers/Microsoft.Authorization/roleDefinitions/"
 	i := strings.LastIndex(id, "/") + 1
 	if i < len(at) || !strings.EqualFold(id[i-len(at):i], at) || !guid.MatchString(id[i:]) {
-		return "", "", false
+		return "", false
 	}
-	above := id[:i-len(at)]
-	if above != "" {
-		if _, _, above, ok = v.reach(above); !ok {
-			return "", "", false
+	if above := id[:i-len(at)]; above != "" {
+		if _, _, _, ok := v.reach(above); !ok {
+			return "", false
 		}
 	}
-	return above + at + id[i:], strings.ToLower(id[i:]), true
+	return strings.ToLower(id[i:]), true
 }
 
 // schedule is one of the user's roles as Azure lists them: one that they may
@@ -290,7 +289,7 @@ func (c *Client) eligible(ctx context.Context, v Vault) (roles []Eligible, why, 
 	// A role is the same one wherever Azure has written it down.
 	type key struct{ role, scope string }
 	keyOf := func(s schedule) (key, bool) {
-		_, role, ok := v.roleOf(s.Properties.Role)
+		role, ok := v.roleOf(s.Properties.Role)
 		return key{role, strings.ToLower(s.Properties.Scope)}, ok
 	}
 	seen := map[key]bool{}
@@ -299,12 +298,16 @@ func (c *Client) eligible(ctx context.Context, v Vault) (roles []Eligible, why, 
 			seen[k] = true
 		}
 	}
+	// What a role allows is read at the vault, which is below every place that a
+	// role can be for. Azure shows it to whoever may read there. Where its list
+	// has the role, it may not: somebody can be eligible for a role on a
+	// subscription and may read nothing of the subscription itself.
+	definitions := v.Path() + "/providers/Microsoft.Authorization/roleDefinitions/"
 	known := map[string]*definition{} // nil for a role that Azure does not show
 	for _, s := range may {
 		p := s.Properties
 		place, name, scope, inReach := v.reach(p.Scope)
-		role, _, isRole := v.roleOf(p.Role)
-		k, _ := keyOf(s)
+		k, isRole := keyOf(s)
 		id := p.Schedule[strings.LastIndex(p.Schedule, "/")+1:]
 		if !inReach || !isRole || !guid.MatchString(id) || seen[k] {
 			continue
@@ -313,7 +316,7 @@ func (c *Client) eligible(ctx context.Context, v Vault) (roles []Eligible, why, 
 		d, asked := known[k.role]
 		if !asked && len(known) < maxRoles {
 			d = new(definition)
-			if _, no, err := nothing(c.manage(ctx, http.MethodGet, role, "2022-04-01", nil, d)); err != nil {
+			if _, no, err := nothing(c.manage(ctx, http.MethodGet, definitions+k.role, "2022-04-01", nil, d)); err != nil {
 				return nil, nil, err
 			} else if no != nil {
 				d, why = nil, cmp.Or(why, no)

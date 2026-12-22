@@ -74,6 +74,9 @@ type Azure struct {
 	// RolePage is how many roles an answer holds that lists what the user has or
 	// may switch on. All of them if it is zero.
 	RolePage int
+	// ReadsFrom is the scope from which on down the user may read what a role
+	// is, such as "/subscriptions/1/resourceGroups/rg". Everywhere if it is empty.
+	ReadsFrom string
 	// NoLicence means that the tenant has no licence for roles that are given
 	// for a time, so that Azure answers no question about them.
 	NoLicence bool

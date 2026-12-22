@@ -109,10 +109,13 @@ func scopeOf(r *http.Request) string {
 func (a *Azure) roleDefinition(w http.ResponseWriter, r *http.Request) {
 	id := strings.ToLower(r.PathValue("id"))
 	role := a.Roles[id]
+	// Azure shows a role to whoever may read at the scope that the request names.
+	at, from := scopeOf(r), a.ReadsFrom
+	above := len(at) < len(from) || !strings.EqualFold(at[:len(from)], from) || len(at) > len(from) && at[len(from)] != '/'
 	switch {
 	case role == nil:
 		fail(w, http.StatusNotFound, "RoleDefinitionDoesNotExist", "The specified role definition with ID '"+id+"' does not exist.", "")
-	case role.Hidden:
+	case role.Hidden || from != "" && above:
 		fail(w, http.StatusForbidden, "AuthorizationFailed", "The client '"+User+"' with object id '"+ObjectID+"' does not have authorization to perform action 'Microsoft.Authorization/roleDefinitions/read' over scope '"+r.URL.Path+"' or the scope is invalid. If access was recently granted, please refresh your credentials.", "")
 	default:
 		reply(w, http.StatusOK, map[string]any{

@@ -369,12 +369,39 @@ func TestEligibleReadsWithCare(t *testing.T) {
 			if len(found) == 1 && found[0].Until != nil {
 				t.Errorf("until %v", found[0].Until)
 			}
+			// What the role allows is read at the vault, wherever Azure's list has the role.
 			for _, path := range asked {
-				if !strings.EqualFold(path, tt.role) {
+				if path != known.Path()+"/providers/Microsoft.Authorization/roleDefinitions/"+fakeazure.SecretsUser {
 					t.Errorf("asked for %s", path)
 				}
 			}
 		})
+	}
+}
+
+// Somebody can be eligible for a role on a subscription or a management group
+// and may read only lower, such as in the vault's resource group. Azure shows
+// them what a role is where they may read. So Strongroom asks at the vault
+// itself, which is below every place that a role can be for, and not where
+// Azure's list has the role.
+func TestEligibleReadsWhatARoleIsAtTheVault(t *testing.T) {
+	v := refused(eligible(fakeazure.SecretsUser, inSubscription), eligible(fakeazure.Administrator, inManagement), eligible(custom, inGroup))
+	for name, from := range map[string]string{"the resource group": inGroup, "the vault": v.ID(), "everywhere": ""} {
+		client, az, known := listed(t, v)
+		az.Roles[custom] = &fakeazure.Role{Name: "Reader of Contoso", DataActions: []string{"Microsoft.KeyVault/vaults/*/read"}}
+		az.ReadsFrom = from
+		found, why, err := client.Eligible(t.Context(), known)
+		want := []string{"Reader of Contoso, resource-group, RG-Shared", "Key Vault Secrets User, subscription, Production", "Key Vault Administrator, management-group, contoso"}
+		if got := roles(found); err != nil || why != nil || !slices.Equal(got, want) {
+			t.Errorf("may read from %s: got %q, %v, %v", name, got, why, err)
+		}
+	}
+	// A user who may not read there either finds no role, and hears why.
+	client, az, known := listed(t, v)
+	az.ReadsFrom = v.ID() + "/secrets/a"
+	found, why, err := client.Eligible(t.Context(), known)
+	if p := Explain(why); err != nil || p == nil || p.Reason != NotAllowed || len(found) != 0 {
+		t.Errorf("got %q, %+v, %v", roles(found), p, err)
 	}
 }
 
