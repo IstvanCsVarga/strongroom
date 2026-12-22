@@ -382,6 +382,8 @@ func TestAnAccessPolicyNeedsAClearLook(t *testing.T) {
 		"another vault":                     `{"id":"x","name":"other","properties":{` + tenant + `}}`,
 		"no tenant":                         `{` + named + `,"properties":{}}`,
 		"a tenant that is no GUID":          `{` + named + `,"properties":{"tenantId":"contoso.com"}}`,
+		"no list of policies":               `{` + named + `,"properties":{` + tenant + `}}`,
+		"null for the list of policies":     `{` + named + `,"properties":{` + tenant + `,"accessPolicies":null}}`,
 		"policies in another form":          `{` + named + `,"properties":{` + tenant + `,"accessPolicies":{"objectId":"x"}}}`,
 		"permissions in another form":       mine(`{"secrets":"get"}`),
 		"a kind that nobody knows":          mine(`{"vaults":["get"]}`),

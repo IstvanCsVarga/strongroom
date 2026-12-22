@@ -131,8 +131,12 @@ func (c *Client) OwnPolicy(ctx context.Context, v Vault, who auth.Account, wants
 	case !guid.MatchString(p.Tenant):
 		return OwnPolicy{}, fmt.Errorf("Azure did not say which tenant %s belongs to, and an access policy has to name it", v.Name)
 	}
+	// Azure sends the list with every vault, if only an empty one. Without it
+	// nobody knows what the user has, and what is sent could take its place.
 	if err := decode(p.Policies, &entries); err != nil {
 		return OwnPolicy{}, fmt.Errorf("could not read the access policies of %s: %w", v.Name, err)
+	} else if entries == nil {
+		return OwnPolicy{}, fmt.Errorf("Azure did not send the access policies of %s", v.Name)
 	}
 	own := OwnPolicy{wants: wants, tenant: p.Tenant, send: map[string][]string{"secrets": {}, "keys": {}, "certificates": {}}}
 	for _, e := range entries {
