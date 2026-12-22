@@ -340,6 +340,8 @@ func described(file azure.Importable) string {
 	switch {
 	case len(shown) > 0 && hidden > 0:
 		names += fmt.Sprintf(" and %d that cannot be shown here", hidden)
+	case hidden == 1:
+		names = "1 name that cannot be shown here"
 	case hidden > 0:
 		names = fmt.Sprintf("%d names that cannot be shown here", hidden)
 	}

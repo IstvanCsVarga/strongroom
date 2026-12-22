@@ -657,6 +657,8 @@ func TestTheQuestionAboutAFileShowsOnlyWhatCanBeShown(t *testing.T) {
 		"no subject, and names of that kind": {"site.pem", func(c *x509.Certificate) {
 			c.Subject, c.ExtraExtensions = pkix.Name{}, alternativeNames(t, "", 2)
 		}, 0, []string{"The file gives the certificate no subject, and says that it is for 2 names that cannot be shown here."}, []string{"no names"}},
+		"one name of that kind":       {"site.pem", func(c *x509.Certificate) { c.ExtraExtensions = alternativeNames(t, "", 1) }, 0, []string{`is for "CN=shop.contoso.com", and for 1 name that cannot be shown here.`}, []string{"names"}},
+		"one long name":               {"site.pem", func(c *x509.Certificate) { c.DNSNames, c.EmailAddresses = nil, []string{longMail} }, 0, []string{`is for "CN=shop.contoso.com", and for 1 name that cannot be shown here.`}, []string{"names", longMail}},
 		"neither a subject nor names": {"site.pem", func(c *x509.Certificate) { c.Subject, c.DNSNames = pkix.Name{}, nil }, 0, []string{"\nThe file gives the certificate no subject and no names."}, []string{"cannot be shown", "is for"}},
 		// The names have 600 characters of the question, as they stand in it.
 		"names that just fit": {"site.pem", func(c *x509.Certificate) { c.DNSNames, c.EmailAddresses = nil, addresses(3, 198) }, 0, []string{"and for the names " + listed(addresses(3, 198)) + "."}, []string{"more"}},
