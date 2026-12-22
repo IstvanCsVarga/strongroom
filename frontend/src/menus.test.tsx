@@ -662,6 +662,25 @@ test.each(["{Shift>}{F10}{/Shift}", "{ContextMenu}"])("%s opens the menu of the 
   expect(details("db-password")).toBeNull();
 });
 
+// As in a menu of the system. The keys beside an entry are those that do the same when no menu is open.
+test("the shortcuts that a menu shows are for when it is closed", async () => {
+  const user = await open("payments-prod");
+  await rightClick(user, await row("db-password"));
+  expect(entries()[0]).toBe("Copy valueCtrl+Shift+C");
+  await user.keyboard("{Control>}{Shift>}C{/Shift}{/Control}");
+  expect(go.Copy).not.toHaveBeenCalled();
+  expect(focused()).toBe(entry("Copy value"));
+  await user.keyboard("{Escape}{Control>}{Shift>}C{/Shift}{/Control}");
+  expect(go.Copy).toHaveBeenCalledExactlyOnceWith("payments-prod", "db-password", "", "");
+  await rightClick(user, tab("payments-prod"));
+  expect(entries()).toEqual(["CloseCtrl+W"]);
+  await user.keyboard("{Control>}w{/Control}");
+  expect(tabs()).toEqual(["payments-prod (open)"]);
+  expect(focused()).toBe(entry("Close"));
+  await user.keyboard("{Escape}{Control>}w{/Control}");
+  expect(tabs()).toEqual([]);
+});
+
 test("the menu of an item is about the version that its details show", async () => {
   const user = await open("payments-prod", "db-password");
   await user.click(within(await screen.findByRole("group", { name: "Versions" })).getAllByRole("button")[1]);

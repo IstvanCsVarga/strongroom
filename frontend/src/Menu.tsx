@@ -116,7 +116,10 @@ export function Menu({ label, at, entries, close }: Props) {
   }, []);
 
   const keys = (e: KeyboardEvent) => {
-    e.stopPropagation(); // while it is open, no key is for what is behind it
+    // While it is open, no key is for what is behind it, as in a menu of the
+    // system. That goes for the shortcuts beside its entries too: they are the
+    // keys that do the same when no menu is open.
+    e.stopPropagation();
     const all = lines();
     const from = all.indexOf(e.target as HTMLElement);
     const to = { ArrowDown: from + 1, ArrowUp: from - 1, Home: 0, End: -1 }[e.key];
