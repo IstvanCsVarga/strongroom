@@ -155,6 +155,27 @@ test("a drag that the system ends is over, and kept as far as it came", async ()
   expect(sidebar()).toBe("300px");
 });
 
+// The end of a drag can get lost, as when the button is let go while another window has come to the front. The
+// edge only hears that the pointer is not its own any more, and must not follow one that has no button down.
+test("a drag whose end is never heard is over when the edge loses the pointer", async () => {
+  keeps();
+  start();
+  const edge = await vaults();
+  press(edge, 256);
+  move(edge, 300);
+  fireEvent.lostPointerCapture(edge, { pointerId: 7 });
+  expect(go.SetPaneWidth).toHaveBeenCalledExactlyOnceWith("sidebar", 300);
+  expect(edge.hasAttribute("data-dragged")).toBe(false);
+  move(edge, 400); // the pointer only passes
+  expect(sidebar()).toBe("300px");
+  // After a drag that ends as usual, the edge hears it as well. That is not a second end.
+  press(edge, 300);
+  move(edge, 320);
+  release(edge, 320);
+  fireEvent.lostPointerCapture(edge, { pointerId: 7 });
+  expect(go.SetPaneWidth.mock.calls).toEqual([["sidebar", 300], ["sidebar", 320]]);
+});
+
 // Text that the pointer passes would be selected, and the keyboard would leave the list for the edge.
 test("a press on an edge selects no text and takes the keyboard from nothing", async () => {
   start();

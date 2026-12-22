@@ -69,6 +69,7 @@ export function Edge({ label, value, min, max, left, follow, keep }: Props) {
       }}
       onPointerUp={end}
       onPointerCancel={end}
+      onLostPointerCapture={end} // the end of a drag can get lost, and the edge would follow a pointer with no button down
       onDoubleClick={() => keep(0)}
       onKeyDown={keys}
     />
