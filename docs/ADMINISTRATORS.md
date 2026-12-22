@@ -52,7 +52,7 @@ The settings tell the user which names Strongroom did not understand, without th
 
 Strongroom reads the values of the key `HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Strongroom`, which is the computer's. Only administrators can write there. It never reads the same key under `HKEY_CURRENT_USER`, which is the user's. So a group policy only counts under **Computer Configuration**, and not under **User Configuration**.
 
-A text is a string value (`REG_SZ`), and a number is a DWORD (`REG_DWORD`). This file sets all of them:
+A text is a string value (`REG_SZ`), and a number is a DWORD (`REG_DWORD`). This file sets all of them. Its two IDs are made up. Put those of your app in their place, or nobody can sign in with the browser:
 
 ```reg
 Windows Registry Editor Version 5.00
@@ -71,7 +71,7 @@ Windows Registry Editor Version 5.00
 
 Strongroom reads the preferences that a configuration profile sets for `io.github.istvancsvarga.strongroom`, and only those that macOS calls forced. What a user sets with `defaults write io.github.istvancsvarga.strongroom` is not a rule.
 
-A text is a string, a number is an integer, and `FilesWithSecrets` is `<false/>`. This profile sets all of them. Put identifiers and UUIDs of your own in place of the four that are made up here:
+A text is a string, a number is an integer, and `FilesWithSecrets` is `<false/>`. This profile sets all of them. Every ID in it is made up. Put those of your app in place of `AppID` and `AppTenant`, or nobody can sign in with the browser, and identifiers and UUIDs of your own in place of the four of the profile:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -121,7 +121,7 @@ A text is a string, a number is an integer, and `FilesWithSecrets` is `<false/>`
 
 ## Linux
 
-Strongroom reads the file `/etc/strongroom/policy.json`, which is one JSON object. A text is a string, a number is a number, and `FilesWithSecrets` is `false`:
+Strongroom reads the file `/etc/strongroom/policy.json`, which is one JSON object. A text is a string, a number is a number, and `FilesWithSecrets` is `false`. The two IDs here are made up. Put those of your app in their place, or nobody can sign in with the browser:
 
 ```json
 {
