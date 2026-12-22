@@ -1092,6 +1092,31 @@ test.each([
   }
 });
 
+const another = "The role that was chosen is not offered any more. Check which one is chosen, then activate it.";
+
+// The role that is chosen is what Go's question will be about. Nobody may find another one there unawares.
+test("when the chosen role is not offered any more after the vault was read again, the dialog says that another one is chosen", async () => {
+  const { user, end } = await meanwhile[0][1]();
+  await user.click(await offer());
+  expect(chosen()).toEqual(["Key Vault Administrator"]);
+  await user.type(reason(), "on call");
+  const crypto = role("Key Vault Crypto User", { handle: "Kk55Ll", reads: [Kind.Key] });
+  const officer = role("Key Vault Crypto Officer", { handle: "Oo44Pp", place: Place.InSubscription, where: wide.where, reads: [Kind.Key] });
+  go.EligibleRoles.mockResolvedValue({ roles: [crypto, officer], problem: null });
+  await end();
+  await waitFor(() => expect(said()).toBe(another));
+  expect(chosen()).toEqual(["Key Vault Crypto User"]);
+  expect([time().value, reason().value]).toEqual(["60", "on call"]);
+  expect(send().getAttribute("aria-disabled")).toBe("false");
+  // Once the user has chosen, it is their choice.
+  await user.click(pick("Key Vault Crypto Officer"));
+  expect(said()).toBe("");
+  await user.click(pick("Key Vault Crypto User"));
+  expect(said()).toBe("");
+  await user.click(send());
+  expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Kk55Ll", 60, "on call"]);
+});
+
 test("a time that Azure does not give is said at the time, where the keyboard goes", async () => {
   const user = await asked();
   await user.click(pick("Key Vault Administrator"));
@@ -1357,6 +1382,7 @@ test("nor does the chosen role change under somebody who has not sent anything y
   await waitFor(() => expect(go.EligibleRoles).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(send().getAttribute("aria-disabled")).toBe("false"));
   expect(chosen()).toEqual(["Key Vault Administrator"]);
+  expect(said()).toBe(""); // it is the role that was chosen, so there is nothing to check
   await user.click(send());
   expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Cc22Dd", 60, ""]);
 });

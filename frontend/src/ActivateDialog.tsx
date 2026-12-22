@@ -85,8 +85,13 @@ export function ActivateDialog({ vault, found, secrets, unasked, hold, active, c
   const role =
     roles.find((r) => r.handle === wanted?.handle) ?? roles.find((r) => r.name === wanted?.name && r.where === wanted?.where) ?? (secrets ? roles.find((r) => r.values) : undefined) ?? roles[0];
   // The one that is chosen stays the chosen one when the roles are read again, whoever has chosen it: another one
-  // may come first then.
-  if (role && role !== wanted) want(role);
+  // may come first then. If it is not among them any more, another one is chosen, and the dialog says so: Go's
+  // question will be about that one.
+  const [moved, setMoved] = useState(false);
+  if (role && role !== wanted) {
+    want(role);
+    if (wanted && (role.name !== wanted.name || role.where !== wanted.where)) setMoved(true);
+  }
   const [minutes, setMinutes] = useState(60);
   const [why, setWhy] = useState("");
   const [busy, setBusy] = useState(false);
@@ -115,6 +120,7 @@ export function ActivateDialog({ vault, found, secrets, unasked, hold, active, c
     setTrouble(null);
     setSaid(null);
     setAgain("");
+    setMoved(false);
   };
   const open = !busy && !found.busy && again !== "asked" && !!role; // there is something to choose
   // Azure has the request for what is chosen. Another one is for another role or time, or with another reason.
@@ -249,6 +255,10 @@ export function ActivateDialog({ vault, found, secrets, unasked, hold, active, c
             // Go has found none, or Azure does not list the vault. Where Go has not looked, the dialog says why.
             <p key={unasked ?? "none"} ref={reveal}>
               {unasked ?? `There is no role to activate for ${vault} any more.`}
+            </p>
+          ) : moved ? (
+            <p key="moved" ref={reveal}>
+              The role that was chosen is not offered any more. Check which one is chosen, then activate it.
             </p>
           ) : (
             again &&
