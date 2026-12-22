@@ -105,9 +105,17 @@ const maxVaultPages = 1000
 // minutes. The list has maxVaultPages pages at most.
 //
 // Whoever gets the list goes by the vaults that it has and by those that it
-// does not have. So it is all of the list or an error: a page without a list
-// is no empty one, and a page that Azure has cut short without saying how to
-// go on is not the rest.
+// does not have. So it is all of the list or an error. A page without a list
+// is no empty one. At the end of the list, where Azure names no next page, the
+// number of rows decides: Azure says with each page how many rows there are
+// in all, and the list is a part if fewer have come in all its pages, counted
+// as Azure sent them. Azure also says of a page whether it was cut short, and
+// by Microsoft's text on paging it can say so of one that has all there is. So
+// that word decides only where the number is missing: the list is whole then
+// if the word is "false", and an answer with neither is not Azure's.
+//
+// A row whose name cannot be a vault's is left out, and an empty list is the
+// list of somebody who has no vault.
 func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 	graph, err := armresourcegraph.NewClient(c.cred, c.armOptions())
 	if err != nil {
@@ -118,7 +126,7 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 	if ctx.Value(forChangeKey{}) != nil {
 		forChange = ", so the change was not sent"
 	}
-	vaults := []Vault{}
+	vaults, sent := []Vault{}, int64(0) // sent counts the rows as they came
 	options := &armresourcegraph.QueryRequestOptions{ResultFormat: new(armresourcegraph.ResultFormatObjectArray)}
 	for pages := 1; ; pages++ {
 		page, err := inTime(ctx, func(ctx context.Context) (armresourcegraph.ClientResourcesResponse, error) {
@@ -127,8 +135,9 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 		if err != nil {
 			return nil, err
 		}
+		noList := &finding{Intercepted, "what came back for the list of your vaults is not a list as Azure sends it" + forChange}
 		if page.Data == nil {
-			return nil, &finding{Intercepted, "what came back for the list of your vaults is not a list as Azure sends it" + forChange}
+			return nil, noList
 		}
 		raw, err := json.Marshal(page.Data)
 		if err != nil {
@@ -138,6 +147,7 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 		if err := json.Unmarshal(raw, &rows); err != nil {
 			return nil, fmt.Errorf("could not read the list of vaults: %w", err)
 		}
+		sent += int64(len(rows))
 		for _, v := range rows {
 			if _, err := vaultURL(v.Name); err != nil {
 				continue
@@ -146,8 +156,11 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 			vaults = append(vaults, v)
 		}
 		if page.SkipToken == nil || *page.SkipToken == "" {
-			if value(page.ResultTruncated) == armresourcegraph.ResultTruncatedTrue {
+			switch total, cut := page.TotalRecords, value(page.ResultTruncated); {
+			case total != nil && sent < *total, total == nil && cut == armresourcegraph.ResultTruncatedTrue:
 				return nil, errors.New("Azure sent only a part of the list of your vaults, and no way to read the rest" + forChange)
+			case total == nil && cut != armresourcegraph.ResultTruncatedFalse:
+				return nil, noList
 			}
 			break
 		}
