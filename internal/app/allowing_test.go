@@ -95,6 +95,28 @@ func TestAllowMeSaysWhatThePolicyAllows(t *testing.T) {
 	}
 }
 
+// What the entry had is not called new. An entry that may delete secrets and
+// not bring them back gets the rest of that level from a tick for deleting,
+// and the question names that rest in Azure's word for it.
+func TestAllowMeCallsNewOnlyWhatIsNew(t *testing.T) {
+	f := signedIn(t)
+	dev := f.refusing(&fakeazure.Policy{ObjectID: fakeazure.ObjectID, Permissions: map[string][]string{"secrets": {"get", "list", "delete"}}})
+	got, err := f.AllowMe(t.Context(), "payments-dev", ticks(azure.Want{Kind: azure.Secret, Level: azure.Delete}))
+	if err != nil || got == nil || !got.Changed {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	want := "ada@contoso.com has an access policy on this vault. After the change it allows:\n" +
+		"Secrets: read, delete.\n" +
+		"New in it:\nSecrets: what Azure calls \"recover\".\n" +
+		"Whoever manages the vault can see the policy, and can change or remove it."
+	if len(f.questions) != 1 || f.questions[0].Text != want {
+		t.Errorf("asked %+v", f.questions)
+	}
+	if now := dev.Policies[0].Permissions["secrets"]; !slices.Equal(now, []string{"get", "list", "delete", "recover"}) {
+		t.Errorf("now %v", now)
+	}
+}
+
 // The window sends ticks, and Go looks itself whether the vault is one that a
 // policy helps with. So the window cannot have Azure's words sent, nor a policy
 // written where roles decide.

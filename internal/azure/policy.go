@@ -48,11 +48,11 @@ var (
 	permissionName = regexp.MustCompile(`^[A-Za-z]{1,32}$`)
 )
 
-// Allowed is what an access policy allows of one kind.
+// Allowed is what an access policy allows of one kind, or what of that is new.
 type Allowed struct {
 	Kind   string   // as Azure calls it: "secrets", "keys", "certificates" or "storage"
-	Levels []Level  // the levels that it has all of
-	Others []string // what else it has, in Azure's words
+	Levels []Level  // the levels that it has all of. Of what is new: those that it had nothing of
+	Others []string // what else it has, in Azure's words. Of what is new: what a level lacked that it had a part of
 }
 
 // OwnPolicy is the user's own entry in the access policies of a vault, with
@@ -167,16 +167,17 @@ func (c *Client) OwnPolicy(ctx context.Context, v Vault, who auth.Account, wants
 		}
 	}
 	slices.Sort(own.had)
-	fresh := map[string][]Level{}
+	// A level is new if the entry had nothing of it. If it had a part, the rest
+	// is new, and is told in Azure's words.
+	fresh, lacked := map[string][]Level{}, map[string][]string{}
 	for _, w := range wants {
-		kind := string(w.Kind) + "s"
-		for _, name := range ticks[w.Kind][w.Level] {
-			if !allows(own.send[kind], name) {
-				own.send[kind] = append(own.send[kind], name)
-				if !slices.Contains(fresh[kind], w.Level) {
-					fresh[kind] = append(fresh[kind], w.Level)
-				}
-			}
+		kind, all := string(w.Kind)+"s", ticks[w.Kind][w.Level]
+		missing := slices.DeleteFunc(slices.Clone(all), func(name string) bool { return allows(own.send[kind], name) })
+		own.send[kind] = append(own.send[kind], missing...)
+		if len(missing) == len(all) {
+			fresh[kind] = append(fresh[kind], w.Level)
+		} else {
+			lacked[kind] = append(lacked[kind], missing...)
 		}
 	}
 	// Strongroom lists what a vault has before it creates, deletes or brings
@@ -187,8 +188,8 @@ func (c *Client) OwnPolicy(ctx context.Context, v Vault, who auth.Account, wants
 		}
 	}
 	for _, kind := range policyKinds {
-		if len(fresh[kind]) > 0 {
-			own.New = append(own.New, Allowed{Kind: kind, Levels: fresh[kind]})
+		if len(fresh[kind])+len(lacked[kind]) > 0 {
+			own.New = append(own.New, Allowed{Kind: kind, Levels: fresh[kind], Others: lacked[kind]})
 		}
 		if len(own.send[kind]) == 0 {
 			continue

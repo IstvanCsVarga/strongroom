@@ -316,7 +316,8 @@ func TestAnAccessPolicyNeedsAVaultOfTheSessionsTenant(t *testing.T) {
 // Microsoft does not say whether more for somebody who has an entry is added
 // to it or takes its place. So Strongroom sends what the entry has together
 // with what is new, and the entry is the same either way. The look says what
-// the entry allows then, and what of that is new.
+// the entry allows then, and what of that is new. The entry has get for secrets
+// already, so of reading them only list is new.
 func TestAnAccessPolicyKeepsWhatItHas(t *testing.T) {
 	for _, replaces := range []bool{false, true} {
 		mine := &fakeazure.Policy{ObjectID: strings.ToUpper(fakeazure.ObjectID), Permissions: map[string][]string{"secrets": {"Get", "purge", "backup"}, "keys": {"sign"}, "storage": {"get"}}}
@@ -328,7 +329,7 @@ func TestAnAccessPolicyKeepsWhatItHas(t *testing.T) {
 			t.Fatal(err)
 		}
 		after := []Allowed{{"secrets", []Level{Read, Write}, []string{"purge", "backup"}}, {"keys", []Level{Read}, []string{"sign"}}, {"storage", nil, []string{"get"}}}
-		fresh := []Allowed{{"secrets", []Level{Read, Write}, nil}, {"keys", []Level{Read}, nil}}
+		fresh := []Allowed{{"secrets", []Level{Write}, []string{"list"}}, {"keys", []Level{Read}, nil}}
 		if !seen.Had || !reflect.DeepEqual(seen.After, after) || !reflect.DeepEqual(seen.New, fresh) {
 			t.Errorf("got %+v", seen)
 		}
@@ -339,6 +340,34 @@ func TestAnAccessPolicyKeepsWhatItHas(t *testing.T) {
 		if got := allowed(v.Policies[1]); len(v.Policies) != 2 || !reflect.DeepEqual(got, want) {
 			t.Errorf("replaces %v: now %s", replaces, must(json.Marshal(v.Policies)))
 		}
+	}
+}
+
+// A level is told as one only where the entry has all of it. What an entry
+// has of a level that it does not have all of is told in Azure's words. A tick
+// for such a level adds the rest, and only that rest is new: the look does not
+// call new what the entry had.
+func TestAnAccessPolicyWithAPartOfALevel(t *testing.T) {
+	mine := &fakeazure.Policy{ObjectID: fakeazure.ObjectID, Permissions: map[string][]string{
+		"secrets": {"get", "list", "delete"}, "keys": {"list", "recover"}, "certificates": {"create"},
+	}}
+	v := withPolicies(mine)
+	client, _, known := listed(t, v)
+	seen, err := client.OwnPolicy(t.Context(), known, user, []Want{{Secret, Delete}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := []Allowed{{"secrets", []Level{Read, Delete}, nil}, {"keys", nil, []string{"list", "recover"}}, {"certificates", nil, []string{"create"}}}
+	fresh := []Allowed{{"secrets", nil, []string{"recover"}}}
+	if !seen.Had || !reflect.DeepEqual(seen.After, after) || !reflect.DeepEqual(seen.New, fresh) {
+		t.Errorf("got %+v", seen)
+	}
+	if err := client.AllowMore(t.Context(), known, user, seen); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"secrets": "delete get list recover", "keys": "list recover", "certificates": "create"}
+	if got := allowed(v.Policies[0]); len(v.Policies) != 1 || !reflect.DeepEqual(got, want) {
+		t.Errorf("now %s", must(json.Marshal(v.Policies)))
 	}
 }
 
