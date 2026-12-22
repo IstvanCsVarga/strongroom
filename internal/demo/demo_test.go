@@ -394,6 +394,34 @@ func TestFoldingInTheDemo(t *testing.T) {
 	}
 }
 
+// "Which vaults do we have in the north?" Whoever tries the demo can filter the
+// list by region and see it change: development is in another one than the rest.
+func TestRegionsInTheDemo(t *testing.T) {
+	settings, err := store.Open(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := demo.Azure()
+	made.Delay = 0
+	s := app.New(app.Options{Auth: &demo.Auth{}, HTTP: egress.New(made), Store: settings, Demo: true})
+	state := s.Start(t.Context())
+	vaults, err := s.Vaults(t.Context())
+	if err != nil {
+		t.Fatalf("no vaults for %+v: %v", state, err)
+	}
+	in := map[string][]string{}
+	for _, v := range vaults {
+		in[v.Location] = append(in[v.Location], v.Name)
+		if north := v.Subscription == "Contoso Development"; north != (v.Location == "northeurope") {
+			t.Errorf("%s of %s is in %s", v.Name, v.Subscription, v.Location)
+		}
+	}
+	slices.Sort(in["northeurope"])
+	if len(in) != 2 || !slices.Equal(in["northeurope"], []string{"payments-dev", "sandbox", "web-dev"}) || len(in["westeurope"]) != len(vaults)-3 {
+		t.Errorf("the vaults are in %v", in)
+	}
+}
+
 // "A deleted secret has the name that I need." Whoever tries the demo can purge
 // one where a vault lets them, and sees why not where it has purge protection,
 // as production has, and where they may not change anything.

@@ -73,6 +73,9 @@ func Azure() *fakeazure.Azure {
 	yes, no := true, false
 	vault := func(name, subscription, group string, change func(*fakeazure.Vault)) *fakeazure.Vault {
 		v := &fakeazure.Vault{Name: name, Subscription: names[subscription], SubscriptionID: subscription, ResourceGroup: group, Location: "westeurope", RBAC: &yes}
+		if subscription == development {
+			v.Location = "northeurope" // with one region for all, nobody would see the filter by region do anything
+		}
 		if change != nil {
 			change(v)
 		}

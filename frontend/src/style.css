@@ -424,6 +424,136 @@ button.quiet:hover {
 .in-mac-window .sidebar > header {
   padding-top: 52px; /* below the window's own buttons */
 }
+/* The field for the vaults, with the filter beside it */
+.find {
+  position: relative; /* the panel of the filter hangs below it */
+  display: flex;
+  gap: 4px;
+}
+.find .search {
+  flex: 1;
+  min-width: 0;
+}
+.find .filter {
+  width: 28px; /* as high as the field */
+  height: 28px;
+}
+.find .filter[data-on="true"] {
+  background: var(--soft);
+  color: var(--accent);
+}
+.filters {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 3; /* above what sticks to the top and the bottom of the list */
+  max-height: calc(100vh - 48px); /* a small window has no room for all of it */
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  --wails-draggable: no-drag; /* a press on a name is for its checkbox, not for the window */
+}
+.in-mac-window .filters {
+  max-height: calc(100vh - 92px);
+}
+.filters fieldset + fieldset {
+  margin-top: 8px;
+}
+.filters legend {
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+/* A long group scrolls in itself. It shows half a line more than eight, so that it is seen to go on. */
+.filters fieldset div {
+  max-height: 204px;
+  overflow: auto;
+}
+.filters label {
+  position: relative; /* what only screen readers get of it scrolls along, and makes the panel no longer */
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0 4px;
+  border-radius: 4px;
+}
+.filters label:hover {
+  background: var(--hover);
+}
+.filters input {
+  flex: none;
+  margin: 0;
+}
+.filters bdi,
+.filters label small,
+.chosen bdi,
+.chosen small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.filters label small:last-child {
+  flex: none; /* the number of vaults is never cut */
+  margin-left: auto;
+}
+/* What the filter is set to. A long name is cut inside its label, and a label goes to the next line as a whole.
+   Many of them would leave no room for the list of vaults, and push what is below it out of the window. So they
+   scroll: three rows show and half of the next, so that it is seen to go on. The space around them is for the
+   ring of the button that the keyboard is on, which would be cut at the edge. */
+.chosen {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 85px;
+  overflow: auto;
+  margin: 5px -3px -3px;
+  padding: 3px;
+}
+.chosen > span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  height: 20px;
+  padding-left: 8px;
+  border-radius: 4px;
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: 12px;
+  --wails-draggable: no-drag;
+}
+.chosen .quiet {
+  width: 20px;
+  height: 20px;
+}
+.chosen .quiet:hover {
+  background: none; /* it would cover the line around the label */
+}
+.chosen .quiet .icon {
+  width: 12px;
+  height: 12px;
+  stroke-width: 1.7;
+}
+.chosen > button {
+  height: 20px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  font-size: 12px;
+  color: var(--muted);
+}
+.chosen > button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
 .vaults {
   flex: 1;
   min-height: 0;
@@ -543,6 +673,15 @@ button.quiet:hover {
 }
 .vaults .hint {
   padding: 12px 6px;
+}
+.vaults [role="status"] .hint {
+  padding-bottom: 8px;
+  overflow-wrap: anywhere; /* what was typed can be one long word */
+}
+.vaults .clear {
+  display: flex; /* in a line of its own */
+  width: fit-content;
+  margin-left: 6px; /* under the words */
 }
 .sidebar > footer {
   display: flex;

@@ -42,6 +42,7 @@ export const Vault = icon(
   </>,
 );
 export const Search = icon(<path d="M11.25 6.75a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0Zm-1.3 3.2 4 4" />);
+export const Funnel = icon(<path d="M2.25 2.75h11.5l-4.5 5.5v3.5l-2.5 1.5v-5l-4.5-5.5Z" />);
 export const Pin = icon(<path d="M5.75 2.25h4.5M6.5 2.25v4L4.25 8.5v1.25h7.5V8.5L9.5 6.25v-4M8 9.75v4" />);
 export const Pinned = icon(<path d="M5.75 2.25h4.5M6.5 2.25v4L4.25 8.5v1.25h7.5V8.5L9.5 6.25v-4M8 9.75v4" fill="currentColor" />);
 export const Close = icon(<path d="m4.25 4.25 7.5 7.5M11.75 4.25l-7.5 7.5" />);

@@ -125,6 +125,20 @@ func TestAnEdgeShowsInHighContrast(t *testing.T) {
 	}
 }
 
+// What the filter is set to is above the list of vaults, and takes its room
+// from that list. With many choices nothing would be left of the list, and the
+// tenant and the settings below it would be out of the window. So the labels
+// take three rows and a half at most, and scroll beyond that.
+func TestTheLabelsOfTheFilterLeaveRoomForTheList(t *testing.T) {
+	_, rule, found := strings.Cut(pageSource(t, "style.css"), "\n.chosen {\n")
+	rule, _, _ = strings.Cut(rule, "\n}\n")
+	for _, line := range []string{"  max-height: 85px;", "  overflow: auto;"} {
+		if !found || !strings.Contains(rule, line) {
+			t.Errorf("the labels of the filter have no %q", strings.TrimSpace(line))
+		}
+	}
+}
+
 // pageSource reads a file of the page with plain line ends. On Windows git
 // checks them out with others.
 func pageSource(t *testing.T, name string) string {
