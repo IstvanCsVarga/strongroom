@@ -1163,21 +1163,29 @@ func TestAChangeThatWasGivenUpBeforeItWasSent(t *testing.T) {
 	const version = "11111111111111111111111111111111"
 	for name, change := range map[string]struct {
 		do      func(context.Context, *Client, Vault) error
-		manages bool // through Azure's management API, which reads the vault's settings first
+		manages bool   // through Azure's management API, which reads the vault's settings first
+		looks   string // the last thing that it reads in the vault first, if any, which takes a token as well
 	}{
 		"UpdateSecret": {func(ctx context.Context, c *Client, _ Vault) error {
 			_, err := c.UpdateSecret(ctx, "myvault", "a", version, Properties{Enabled: true}, Properties{})
 			return err
-		}, false},
-		"RecoverSecret": {func(ctx context.Context, c *Client, _ Vault) error { return c.Recover(ctx, "myvault", Secret, "old") }, false},
-		"GrantReading":  {func(ctx context.Context, c *Client, v Vault) error { return c.GrantReading(ctx, v, user) }, true},
-		"AllowAddress":  {func(ctx context.Context, c *Client, v Vault) error { return c.AllowAddress(ctx, v, fakeazure.Address) }, true},
+		}, false, ""},
+		"RecoverSecret": {func(ctx context.Context, c *Client, _ Vault) error { return c.Recover(ctx, "myvault", Secret, "old") }, false, ""},
+		"GrantReading":  {func(ctx context.Context, c *Client, v Vault) error { return c.GrantReading(ctx, v, user) }, true, ""},
+		"AllowAddress":  {func(ctx context.Context, c *Client, v Vault) error { return c.AllowAddress(ctx, v, fakeazure.Address) }, true, ""},
+		"DeleteKey":     {func(ctx context.Context, c *Client, _ Vault) error { return keyChanges["DeleteKey"].do(ctx, c) }, false, "/keys/k/versions"},
+		"DeleteCertificate": {func(ctx context.Context, c *Client, _ Vault) error {
+			return keyChanges["DeleteCertificate"].do(ctx, c)
+		}, false, "/certificates/cert/"},
+		"CreateKey":     {func(ctx context.Context, c *Client, _ Vault) error { return keyChanges["CreateKey"].do(ctx, c) }, false, "/keys/new/versions"},
+		"NewKeyVersion": {func(ctx context.Context, c *Client, _ Vault) error { return keyChanges["NewKeyVersion"].do(ctx, c) }, false, "/keys/k/"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := vault("myvault")
 			v.RBAC, v.Network = new(true), network()
 			v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x"})}
 			v.Deleted = []*fakeazure.Deleted{{Object: secret("old")}}
+			stock(v)
 			az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
 			cred := &lapsing{fakeCredential: &fakeCredential{short: true}}
 			client := New(cred, egress.New(az))
@@ -1185,15 +1193,20 @@ func TestAChangeThatWasGivenUpBeforeItWasSent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// The vault has said which token it takes, so the change is the next thing that it hears.
-			if _, err := client.Versions(t.Context(), "myvault", Secret, "a"); err != nil {
-				t.Fatal(err)
+			// The vault has said which token it takes, so the change is the next thing
+			// that it hears. Each kind has a client of its own, which hears that.
+			for _, kind := range []Kind{Secret, Key, Certificate} {
+				if _, err := client.Versions(t.Context(), "myvault", kind, "a"); err != nil {
+					t.Fatal(err)
+				}
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			if change.manages {
-				az.Intercept = func(http.ResponseWriter, *http.Request) bool {
-					cred.end = cancel // the settings are read, and the change is next
+			if change.manages || change.looks != "" {
+				az.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+					if change.manages || r.URL.Path == change.looks {
+						cred.end = cancel // the settings are read, and the change is next
+					}
 					return false
 				}
 			} else {
@@ -1598,6 +1611,7 @@ func TestAReadForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 		"CreateSecret, the name": {func(ctx context.Context, c *Client) error {
 			return item(c.CreateSecret(ctx, "myvault", "b", "hunter2", Properties{Enabled: true}))
 		}, versions, true},
+		"CreateKey, the name":        {keyChanges["CreateKey"].do, func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/keys/new/versions") }, true},
 		"DeleteListed, the versions": {func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", inList("a")) }, looks, true},
 		"Enable, the versions":       {func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", inList("a"), false) }, looks, true},
 	} {
