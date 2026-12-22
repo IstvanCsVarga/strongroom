@@ -21,7 +21,7 @@ import { SecretDialog, type Writing } from "./SecretDialog";
 import { Selection } from "./Selection";
 import { typed } from "./Sidebar";
 import { Table, type TableHandle } from "./Table";
-import { capital, help, roleFor, Trouble } from "./Trouble";
+import { capital, help, roleFor, Trouble, type Closed } from "./Trouble";
 
 /** listed names kinds at the start of a sentence. */
 const listed = (these: Kind[]) => capital(named(these));
@@ -38,6 +38,9 @@ type Wait = { reason: Reason; until: number; says?: string };
 /** promised is what the window says of a change while all in view waits for it. */
 const promised = (wait: Wait) =>
   wait.says ?? (wait.reason === Reason.Firewall ? "The firewall has its new rule. It can take a few minutes until it works." : "You have the roles now. It can take up to ten minutes until they work.");
+
+/** soon is what the refusal of a value means while a role that reads values is active and Azure may not act on it yet. */
+const soon = { title: "Azure does not let you read this value yet", text: "A role that reads values is active, and it can take up to ten minutes until it works. Try again in a little while." };
 
 type Props = {
   name: string;
@@ -231,18 +234,29 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   // and for all of it: whoever turns to a kind that is open and back does not have Go asked again.
   const lacking = !!refused && refused.reason === Reason.NoRole;
   const [looked, setLooked] = useState(""); // the read that Go was asked for
-  const eligible = useLoad(vault && (lacking || looked === again) ? again : "", () => {
+  // A vault that lists its secrets can refuse their values for lack of a role: one such as Key Vault Reader shows
+  // names only. Where the details say that of a value that the user has asked for, Go is asked as well, once for
+  // each read of the vault. The value itself is never asked for again but by the user.
+  const [unread, setUnread] = useState(0); // when the vault has refused the value that the details say so of
+  // A role that reads values takes Azure a while too. A value that is refused until then is refused for that, as
+  // far as anybody knows, so nobody looks for another role. After ten minutes a refusal is one as any other.
+  const [due, setDue] = useState(0); // until when Azure can take to act on a role that reads values
+  const [activating, activate] = useState<"" | "choosing" | "sent">("");
+  // The dialog is for what the vault refuses in view, or for the values alone, where a refusal of one has offered it.
+  const [reader, wantReader] = useState(false);
+  const eligible = useLoad(vault && (lacking || (unread > 0 && unread >= due) || (reader && activating) || looked === again) ? again : "", () => {
     setLooked(again);
     return service.EligibleRoles(name);
   });
   // The dialog for it stays while the vault is read again, and afterwards if the vault refuses as before. It goes
   // when the vault has opened or refuses for another reason: there is nothing to activate a role for then. Once the
   // user has sent a request, it stays whatever becomes of the vault, until they close it: nobody else would say what
-  // Azure has made of the request. If they say no to Go's question, nothing was sent, and it goes as before.
-  const [activating, activate] = useState<"" | "choosing" | "sent">("");
+  // Azure has made of the request. If they say no to Go's question, nothing was sent, and it goes as before. The
+  // dialog for the values stays until the user closes it: nothing asks for the value again, so nothing says that
+  // it is not refused any more.
   useEffect(() => {
-    if (activating === "choosing" && !busy && !lacking) activate("");
-  }, [activating, busy, lacking]);
+    if (activating === "choosing" && !reader && !busy && !lacking) activate("");
+  }, [activating, reader, busy, lacking]);
   // Go says of each role which kinds it opens. Only those are offered that open something of what is refused in
   // view: any other one would be activated for nothing that the user looks at.
   const opening = (eligible.value?.roles ?? []).filter((r) => r.reads?.some((k) => wanted.includes(k)));
@@ -250,16 +264,19 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   // again, nobody knows what that will be. A kind that waits for Azure is not read for that: nobody looks for a
   // role for it until Azure has answered.
   const rereading = wanted.some((k) => lists[k].busy && !late(k));
+  // For the values, only a role counts of which Go says that it reads them. Go finds the roles while the dialog
+  // for them is open, also for a vault that is read again meanwhile.
+  const readers = (eligible.value?.roles ?? []).filter((r) => r.values && r.reads?.includes(Kind.Secret));
   const roles: Loaded<Eligibility> =
-    vault && lacking
-      ? { ...eligible, value: eligible.value && { ...eligible.value, roles: opening } }
+    vault && (reader || lacking)
+      ? { ...eligible, value: eligible.value && { ...eligible.value, roles: reader ? readers : opening } }
       : { busy: rereading, value: rereading ? undefined : noRoles, reload: eligible.reload };
   // Only Go knows that there is no role, and it is asked where a vault that Azure lists refuses for lack of one.
   // For a vault that Azure does not list, it would find none. Elsewhere nobody has looked, and the dialog says why.
   const unasked =
     vault === undefined
       ? "Strongroom could not read your list of vaults, so it has not looked for roles again."
-      : lacking
+      : reader || lacking
         ? undefined
         : missing.length
           ? `Strongroom is waiting for Azure to let you into ${name}, and has not looked for roles again.`
@@ -278,14 +295,39 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     ? {
         label: "Activate a role…",
         text: `You can activate a role that ${most.whole ? `opens ${all ? "this vault" : `its ${named(most.opens)}`}` : `shows the names ${all ? "in this vault" : `of its ${named(most.opens)}`}`} for a time.`,
-        run: () => activate("choosing"),
+        run: () => {
+          wantReader(false);
+          activate("choosing");
+        },
       }
     : undefined;
+  /** has is what the vault has for a value that it has refused at a time for lack of a role. */
+  const has = (at: number): Closed | undefined =>
+    at < due
+      ? { says: soon }
+      : readers.length
+        ? {
+            first: {
+              label: "Activate a role…",
+              text: `You can activate a role that reads the values of secrets in ${name} for a time.`,
+              run: () => {
+                wantReader(true);
+                activate("choosing");
+              },
+            },
+          }
+        : undefined;
   // A role that is active takes Azure a while as well, and Go has said so in its own words. The wait is for what
   // that role opens. Without Go's words, only the vault knows whether a role is active.
-  const activated = (says?: string, opens: Kind[] = []) => {
+  const activated = (says?: string, opens: Kind[] = [], values = false) => {
     activate("");
-    if (says) waitFor({ reason: Reason.NoRole, until: Date.now() + patience, says }, opens);
+    // Where the dialog was for the values, the vault lists its secrets already. What it does not keep back is not
+    // waited for, and nobody hears that it has opened.
+    if (says) waitFor({ reason: Reason.NoRole, until: Date.now() + patience, says }, reader ? opens.filter((k) => lists[k].problem) : opens);
+    if (says && values) setDue(Date.now() + patience);
+    // No value comes by itself, however long anybody waits: a value only goes to the window when the user asks
+    // for it. So the window says what is left to do.
+    if (says && reader) setNews({ text: `${says} Show or copy the value again then. Strongroom does not read it by itself.` });
     refresh();
   };
 
@@ -634,7 +676,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
                   )
                 )}
               </Table>
-              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} turned={turned} vault={name} item={item} again={again} looks={looks(item.kind)} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
+              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} turned={turned} vault={name} item={item} again={again} looks={looks(item.kind)} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} closed={unread ? has(unread) : undefined} unread={setUnread} due={due} close={() => select("")} />}
             </div>
             {/* Below the list and across it, so that the rows stay where they are. What is selected is certain, also in a list that is not
                 complete. It is in one element with the list, so the keyboard goes on in the list when the bar goes away with it. */}
@@ -665,7 +707,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
       {/* Nor is this one, which can have a copy on its way too, and values that somebody has agreed to have read. */}
       {comparing && <CompareDialog vault={name} vaults={vaults} changed={copied} close={() => compare(false)} />}
       {/* Nor this one, which waits for what Azure makes of a request. */}
-      {activating && <ActivateDialog vault={name} found={roles} secrets={wanted.includes(Kind.Secret)} unasked={unasked} hold={(on) => activate(on ? "sent" : "choosing")} active={activated} close={() => activate("")} />}
+      {activating && <ActivateDialog vault={name} found={roles} secrets={wanted.includes(Kind.Secret)} values={reader} unasked={unasked} hold={(on) => activate(on ? "sent" : "choosing")} active={activated} close={() => activate("")} />}
     </>
   );
 }

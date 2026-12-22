@@ -1,6 +1,6 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { CancellablePromise } from "@wailsio/runtime";
-import { Kind, problem, service, until, type Exported, type Item, type Problem } from "./api";
+import { Kind, problem, Reason, service, until, type Exported, type Item, type Problem } from "./api";
 import { AppContext, noFiles } from "./context";
 import { away, ends, moment, validity } from "./format";
 import { shortcut, useKeys, useLoad, visible } from "./hooks";
@@ -8,7 +8,7 @@ import * as Icon from "./icons";
 import { Menu, type At, type Entry } from "./Menu";
 import type { Writing } from "./SecretDialog";
 import { typed } from "./Sidebar";
-import { roleFor, Trouble } from "./Trouble";
+import { roleFor, Trouble, type Closed } from "./Trouble";
 
 const pause = 150; // before loading, for people who hold an arrow key down
 
@@ -29,6 +29,11 @@ type Props = {
   restore: (version: Item) => Promise<boolean>;
   restoring?: Restoring; // if it is about this item
   menu?: { at: At; close: () => void }; // if the menu of this item was asked for, and where
+  /** closed is what the vault has for the value that it has refused here for lack of a role. */
+  closed?: Closed;
+  /** unread tells the vault when it has refused a value so, and with 0 that the details do not say so any more. */
+  unread: (at: number) => void;
+  due: number; // changes when a role that reads values is active: what was refused before says nothing about now
   close: () => void;
 };
 
@@ -39,7 +44,7 @@ export type Removal = { name: string; problem?: Problem };
 export type Restoring = { name: string; version: string; problem?: Problem };
 
 /** Details is the panel about one item. Its value is hidden, and gone with it. */
-export function Details({ vault, item, version: wanted = "", turned, again, looks, made, write, copy, remove, removal, restore, restoring, menu, close }: Props) {
+export function Details({ vault, item, version: wanted = "", turned, again, looks, made, write, copy, remove, removal, restore, restoring, menu, closed, unread, due, close }: Props) {
   const app = useContext(AppContext);
   const versions = useLoad("versions", () => service.Versions(vault, item.kind, item.name), { again, looks, wait: pause });
   const [chosen, choose] = useState<Item | null>(null); // a version, or null for the current one
@@ -140,7 +145,7 @@ export function Details({ vault, item, version: wanted = "", turned, again, look
         </p>
       )}
       {item.kind === Kind.Secret && (
-        <Value key={`${app.session.connection} ${version || current.created}`} vault={vault} name={item.name} version={version} older={older} offer={offer} />
+        <Value key={`${app.session.connection} ${version || current.created}`} vault={vault} name={item.name} version={version} older={older} offer={offer} closed={closed} unread={unread} due={due} />
       )}
       {offered}
       {trouble}
@@ -275,8 +280,8 @@ function selectedIn(e: Element): string {
   return part.toString();
 }
 
-/** Value shows a secret when asked, for a short time. offer takes what the menu of the secret has from here. */
-function Value({ vault, name, version, older, offer }: { vault: string; name: string; version: string; older: boolean; offer: (value: Entry[]) => void }) {
+/** Value shows a secret when asked, for a short time, and never by itself. offer takes what the menu of the secret has from here. */
+function Value({ vault, name, version, older, offer, closed, unread, due }: { vault: string; name: string; version: string; older: boolean; offer: (value: Entry[]) => void } & Pick<Props, "closed" | "unread" | "due">) {
   const app = useContext(AppContext);
   const [value, setValue] = useState<string | null>(null);
   const [trouble, setTrouble] = useState<Problem | null>(null);
@@ -309,6 +314,15 @@ function Value({ vault, name, version, older, offer }: { vault: string; name: st
     const timer = setTimeout(hide, visible);
     return () => clearTimeout(timer);
   }, [value]);
+  // The vault looks for a role that reads values while this says that one is missing.
+  useEffect(() => {
+    if (trouble?.reason !== Reason.NoRole) return;
+    unread(Date.now());
+    return () => unread(0);
+  }, [trouble]);
+  // What Azure has refused before such a role was active says nothing about now. Nobody asks again but the user.
+  // The refusal goes before anything else happens: the dialog of the role gives the keyboard back to its button.
+  useLayoutEffect(() => setTrouble((old) => (old?.reason === Reason.NoRole ? null : old)), [due]);
 
   // The browser would put it on the clipboard unmarked and for good. It asks
   // where the selection starts, so that can be anywhere in the window. And this
@@ -356,7 +370,7 @@ function Value({ vault, name, version, older, offer }: { vault: string; name: st
       )}
       {value && ends(value) && <p className="hint">This value {ends(value)}. Copying keeps that.</p>}
       {value === "" && <p className="hint">This value is empty.</p>}
-      {trouble && <Trouble problem={trouble} vault={vault} />}
+      {trouble && <Trouble problem={trouble} vault={vault} {...(trouble.reason === Reason.NoRole ? closed : undefined)} />}
       <div className="buttons">
         <button className="primary" title={`Copy (${shortcut("mod", "shift", "C")})`} onClick={copy}>
           <Icon.Copy />
