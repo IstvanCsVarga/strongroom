@@ -122,7 +122,7 @@ type Making string
 
 const (
 	Made       Making = "made"        // the certificate is there
-	Failed     Making = "failed"      // Azure could not make it, and says why
+	Failed     Making = "failed"      // Azure could not make it
 	Cancelled  Making = "cancelled"   // somebody has stopped the making of it
 	InProgress Making = "in-progress" // Azure has not said yet how it has ended
 )
