@@ -109,7 +109,9 @@ export function ActivateDialog({ vault, found, hold, active, close }: Props) {
       },
       (e) => {
         setBusy(false);
-        const p = problem(e);
+        // What Go refuses comes with its reason. Anything else is no answer of Go's, so nobody knows whether it has
+        // sent the request.
+        const p = (e as { cause?: unknown } | undefined)?.cause ? problem(e) : { ...problem(e), reason: Reason.Unsure };
         if (unknown(p)) {
           setAgain(true);
           return found.reload();

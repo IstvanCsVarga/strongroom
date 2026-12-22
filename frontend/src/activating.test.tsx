@@ -851,6 +851,22 @@ test("without a clear answer the dialog says that the role may be active, and on
   expect(go.EligibleRoles).toHaveBeenCalledTimes(2); // for what the vault says now
 });
 
+// Go's own no comes with its reason. A call that ends otherwise, as when Go has crashed, may have sent the request.
+test("a request that ends without an answer of Go's is not clear either, and the vault is asked when the dialog closes", async () => {
+  const user = await asked();
+  const tries = go.Items.mock.calls.length;
+  go.ActivateRole.mockRejectedValueOnce(new Error("the call did not come back"));
+  await user.click(send());
+  expect((await box().findByRole("alert")).textContent).toBe(
+    "It is not clear whether that workedThe role may be active. Cancel to see whether the vault opens, which can take Azure some minutes.Detailsthe call did not come back",
+  );
+  expect(go.Items.mock.calls.length).toBe(tries);
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(go.Items.mock.calls.length).toBeGreaterThan(tries); // only the vault knows
+  expect(screen.queryByText(/Waiting for Azure to let you in/)).toBeNull();
+});
+
 test("an unclear answer that something on the network gave says so, and Escape asks the vault as well", async () => {
   const user = await asked();
   const tries = go.Items.mock.calls.length;
