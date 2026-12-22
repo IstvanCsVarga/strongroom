@@ -820,7 +820,7 @@ func TestProblems(t *testing.T) {
 		{"some other refusal", refused("ForbiddenByPolicy"), "myvault", Problem{Reason: Other}, "Refused"},
 		{"no such vault", nil, "gone", Problem{Reason: Unreachable}, "no such host"},
 		{"throttled", answer(429, `{"error":{"code":"Throttled","message":"Too many"}}`), "myvault", Problem{Reason: Throttled}, "Too many"},
-		{"a gateway in trouble", answer(502, `<html><body>Bad gateway</body></html>`), "myvault", Problem{Reason: Other}, "Azure answered 502"},
+		{"a gateway in trouble", answer(502, `<html><body>Bad gateway</body></html>`), "myvault", Problem{Reason: Other}, "something on the way, such as a proxy, answered 502"},
 		{"a proxy in the way", func(az *fakeazure.Azure, _ *fakeazure.Vault) {
 			az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
 				w.Header().Set("Content-Type", "text/html")
@@ -828,7 +828,7 @@ func TestProblems(t *testing.T) {
 				return true
 			}
 		}, "myvault", Problem{Reason: Intercepted}, "instead of myvault.vault.azure.net"},
-		{"empty answer", answer(403, ``), "myvault", Problem{Reason: Other}, "Azure answered 403"},
+		{"empty answer", answer(403, ``), "myvault", Problem{Reason: Other}, "something on the way, such as a proxy, answered 403"},
 		// Only Azure knows what a vault does not have, and it says so in the form of its errors.
 		{"not there", answer(404, `{"error":{"code":"SecretNotFound","message":"A secret with (name/id) a was not found in this key vault."}}`), "myvault", Problem{Reason: NotFound}, "was not found"},
 		{"not there, without words", answer(404, `{"error":{"code":"SecretNotFound"}}`), "myvault", Problem{Reason: NotFound}, "Azure answered 404 Not Found"},
@@ -858,6 +858,63 @@ func TestProblems(t *testing.T) {
 			}
 			if strings.Contains(got.Message, "<html>") || strings.Contains(got.Message, "\r") || strings.Contains(got.Message, "----") {
 				t.Errorf("message is not fit to show: %q", got.Message)
+			}
+		})
+	}
+}
+
+// Azure's errors have a code. An answer without one is not in their form, and
+// nobody knows who has sent it: a proxy, a gateway in trouble, a network that
+// wants a sign-in first. So its message does not say that it was Azure, and
+// has nothing of what came back, which a stranger can have made up. What the
+// window offers goes by the reason. That is never a role that the user lacks
+// or a firewall's no for such an answer, whatever its page says, so nobody is
+// offered a change to a vault for a proxy's no. If Azure itself sends an error
+// without words, the message says that it was Azure.
+func TestAnAnswerThatIsNotInTheFormOfAzuresErrors(t *testing.T) {
+	const page = `<html><body><h1>Access denied by PROXY-7</h1><p>Client address: 203.0.113.7</p><a href="https://example.com/ForbiddenByRbac">Sign in</a></body></html>`
+	const onTheWay = "something on the way, such as a proxy, answered "
+	for name, tt := range map[string]struct {
+		status int
+		kind   string // what the answer says that it is, if it does
+		body   string
+		want   Problem
+	}{
+		"a no without any words":             {403, "", ``, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"a no with a page":                   {403, "", page, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"a no with a page in plain text":     {403, "text/plain", page, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"a no in a form that is not Azure's": {403, "application/json", `{"code":"Forbidden","message":"Blocked by PROXY-7"}`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"a no with a web page":               {403, "text/html", page, Problem{Reason: Intercepted, Message: "something answered instead of myvault.vault.azure.net: a web page came back"}},
+		"a gateway in trouble":               {502, "", page, Problem{Reason: Other, Message: onTheWay + "502 Bad Gateway"}},
+		"a gateway with a web page":          {502, "text/html", page, Problem{Reason: Other, Message: onTheWay + "502 Bad Gateway"}},
+		"a gateway that is busy":             {503, "text/html", page, Problem{Reason: Other, Message: onTheWay + "503 Service Unavailable"}},
+		"a gateway that waits":               {504, "text/html", page, Problem{Reason: Other, Message: onTheWay + "504 Gateway Timeout"}},
+		"a fault without any words":          {500, "", ``, Problem{Reason: Other, Message: onTheWay + "500 Internal Server Error"}},
+		"too much, as a proxy says it":       {429, "text/plain", page, Problem{Reason: Throttled, Message: onTheWay + "429 Too Many Requests"}},
+		"Azure's no without words":           {403, "application/json", `{"error":{"code":"Forbidden"}}`, Problem{Reason: Other, Message: "Azure answered 403 Forbidden"}},
+		"Azure's fault without words":        {503, "application/json", `{"error":{"code":"ServiceUnavailable"}}`, Problem{Reason: Other, Message: "Azure answered 503 Service Unavailable"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			az := fakeazure.New(vault("myvault"))
+			az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Header.Get("Authorization") == "" {
+					return false // the vault says first how to sign in
+				}
+				if tt.kind != "" {
+					w.Header().Set("Content-Type", tt.kind)
+				}
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+				return true
+			}
+			client, _ := connect(az)
+			client.options.Retry.RetryDelay = time.Millisecond
+			var failed error
+			for _, err := range pages(t.Context(), client, "myvault", Secret) {
+				failed = err
+			}
+			if got := Explain(failed); got == nil || *got != tt.want {
+				t.Errorf("got %+v, want %+v", got, tt.want)
 			}
 		})
 	}

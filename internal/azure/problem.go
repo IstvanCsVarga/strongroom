@@ -178,8 +178,9 @@ func explainResponse(refused *azcore.ResponseError) *Problem {
 	p := &Problem{Reason: Other, Message: strings.TrimSpace(strings.ReplaceAll(message.String(), "\r\n", "\n"))}
 	if p.Message == "" {
 		who := "Azure"
-		// As below: a 404 without a code is not in the form of Azure's errors.
-		if refused.StatusCode == http.StatusNotFound && body.Error.Code == "" {
+		// Azure's errors have a code. Nobody knows who has sent an answer without
+		// one, and nothing of it is shown: a stranger can have made it up.
+		if body.Error.Code == "" {
 			who = "something on the way, such as a proxy,"
 		}
 		p.Message = fmt.Sprintf("%s answered %d %s", who, refused.StatusCode, http.StatusText(refused.StatusCode))
