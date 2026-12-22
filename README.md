@@ -26,6 +26,7 @@
 - **See everything that is deleted in a vault.** One list has its deleted secrets, keys and certificates, with the day on which Azure removes each for good. Bring one back, or purge it if it holds a name that you need: Strongroom cannot undo that, and a vault with purge protection does not allow it.
 - **Learn why a vault refuses you.** If you manage it, you can give yourself access, or let your address through its firewall, right there.
 - **Activate a role that you only get for a time.** Where a vault from your list refuses you, and your company has a role for you in Microsoft Entra Privileged Identity Management that opens it or a part of it, choose the role right there, with how long you need it and why. Strongroom shows where the role will be active, and what it opens if that is not all of the vault, before it asks Azure for it.
+- **Open a terminal for a vault.** Your system's own terminal opens in a new window, with the vault's name in `KEY_VAULT_NAME`, its subscription in `AZURE_SUBSCRIPTION_ID` and your tenant in `AZURE_TENANT_ID`. `az` in it is your own, with its own sign-in: Strongroom gives the terminal no sign-in and no secret.
 - **Keep to the rules of your company.** An administrator can set for a whole computer which app Strongroom signs in as, that it does not look for new versions or does not install them, how long a copied secret stays at most, and that no secret goes into a file. The settings show what is set by your organization. [How to set such rules](docs/ADMINISTRATORS.md).
 
 Your company does not have to register an app for it, though [it can](docs/TROUBLESHOOTING.md#signing-in), and you do not need the Azure CLI.
@@ -123,6 +124,7 @@ Use Ctrl instead of ⌘ on Windows and Linux.
 | ⌘A | Select everything that the list shows, while the list has the keyboard |
 | ⌘ or ⇧ with a click, ⇧ with ↑ or ↓ | Select several rows |
 | ⌘W | Close the vault |
+| ⌘T | Open a terminal for the open vault |
 | ⌘, | Settings |
 | ⇧F10 | The menu that a right click opens |
 

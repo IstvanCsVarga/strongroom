@@ -27,6 +27,7 @@ import (
 	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
 	"github.com/IstvanCsVarga/strongroom/internal/search"
 	"github.com/IstvanCsVarga/strongroom/internal/store"
+	"github.com/IstvanCsVarga/strongroom/internal/terminal"
 )
 
 const (
@@ -168,6 +169,9 @@ type fixture struct {
 	choose    func(name string) (string, error)
 	pick      string // the file that the user opens
 	giveUp    func() // as the window does when it closes what it is showing
+
+	terminals  []terminal.Values // what a terminal was to open with. None ever opens
+	noTerminal error             // why none can, if so
 }
 
 // start makes an app that has saved these settings before.
@@ -202,6 +206,13 @@ func start(t *testing.T, saved string) *fixture {
 		Auth: f.login, HTTP: egress.New(f.azure), Store: st, Clipboard: clipboard.New(f.board), Version: "2.0.0",
 		OpenURL:   func(u string) error { f.opened = append(f.opened, u); return nil },
 		ShowTheme: func() { f.themes = append(f.themes, st.Get().Theme) },
+		OpenTerminal: func(v terminal.Values) ([]string, error) {
+			f.terminals = append(f.terminals, v)
+			if f.noTerminal != nil {
+				return nil, f.noTerminal
+			}
+			return terminal.Names(v)
+		},
 		Confirm: func(q Question) bool {
 			f.questions = append(f.questions, q)
 			return f.answer == nil || f.answer(q)
@@ -1626,6 +1637,7 @@ func TestEveryErrorIsMadeForTheWindow(t *testing.T) {
 		return true
 	}
 	f.login.cli, f.login.signIn = errors.New("no"), errors.New("no")
+	f.noTerminal = errors.New("no")
 	f.pick = filepath.Join(f.folder, "missing.csv")
 	v := reflect.ValueOf(f.Service)
 	checked := 0

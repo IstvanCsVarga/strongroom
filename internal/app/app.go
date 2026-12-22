@@ -27,6 +27,7 @@ import (
 	"github.com/IstvanCsVarga/strongroom/internal/clipboard"
 	"github.com/IstvanCsVarga/strongroom/internal/search"
 	"github.com/IstvanCsVarga/strongroom/internal/store"
+	"github.com/IstvanCsVarga/strongroom/internal/terminal"
 	"github.com/IstvanCsVarga/strongroom/internal/update"
 )
 
@@ -53,6 +54,10 @@ type Options struct {
 	// the newer versions itself.
 	FromStore bool
 	Quit      func()
+	// OpenTerminal starts the system's own terminal with these values, and
+	// returns the names of the variables that it has set there. In a demo it
+	// starts nothing, and returns the names that a terminal would have.
+	OpenTerminal func(terminal.Values) ([]string, error)
 	// SavePath lets the user choose where to save a file with the given name.
 	// It is empty if they don't want to.
 	SavePath func(title, name string) (string, error)
@@ -72,6 +77,7 @@ type Service struct {
 	wishes  int               // how often the user wanted it to
 	asked   map[string]signIn // what Azure wants to be asked for, by Problem.SignIn
 	onWay   map[string]string // by vault, kind and name: what is being purged or brought back, of any session, and which of the two
+	started []time.Time       // when a terminal was to open, within the last minute
 
 	copies  atomic.Int64 // how often something was to be copied
 	copying sync.Mutex   // held while writing to the clipboard

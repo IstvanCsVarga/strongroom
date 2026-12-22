@@ -198,6 +198,7 @@ const company: Service = {
   ExportCertificate: async (_, name, _version, withKey) => ({ file: name + (withKey ? ".pfx" : ".crt"), seconds: withKey ? 30 : 0 }),
   CopyPassword: async () => 30,
   OpenPortal: async () => {},
+  OpenTerminal: async () => ["KEY_VAULT_NAME", "AZURE_SUBSCRIPTION_ID", "AZURE_TENANT_ID"],
   Protection: async () => ({ softDelete: Setting.On, days: 90, purgeProtection: true, roles: true, reach: Reach.Private, addresses: 0, subnets: 0, trusted: false }),
   OpenAdvice: async () => {},
 };

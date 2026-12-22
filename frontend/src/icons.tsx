@@ -73,6 +73,12 @@ export const Bin = icon(<path d="M2.75 4.25h10.5M6.25 4.25v-1.5h3.5v1.5M4 4.25l.
 export const Download = icon(<path d="M8 2.5v7.25M4.75 6.75 8 10l3.25-3.25M2.75 10.75v1.5a1 1 0 0 0 1 1h8.5a1 1 0 0 0 1-1v-1.5" />);
 export const Into = icon(<path d="M2.25 8h7.5M6.75 5l3 3-3 3M9.25 2.75h3a1 1 0 0 1 1 1v8.5a1 1 0 0 1-1 1h-3" />);
 export const Sides = icon(<path d="M2.25 5.25h11.5M10.75 2.25l3 3-3 3M13.75 10.75H2.25M5.25 7.75l-3 3 3 3" />);
+export const Terminal = icon(
+  <>
+    <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
+    <path d="m4.75 6 2 2-2 2M8.5 10h2.75" />
+  </>,
+);
 export const Shield = icon(<path d="M8 1.75 13.25 3.75v4c0 3.2-2.2 5.4-5.25 6.5C4.95 13.15 2.75 10.95 2.75 7.75v-4L8 1.75Z" />);
 export const Unknown = icon(<path d="M8 13.25a5.25 5.25 0 1 0 0-10.5 5.25 5.25 0 0 0 0 10.5ZM6.4 6.6a1.7 1.7 0 1 1 2.5 1.5c-.6.35-.9.7-.9 1.3M8 11.3v.05" />);
 export const Check = icon(<path d="m3.25 8.5 3 3 6.5-7" />);

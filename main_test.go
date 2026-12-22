@@ -1,9 +1,15 @@
 package main
 
 import (
+	"cmp"
+	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -20,6 +26,68 @@ func TestServerModeNeedsTheDemo(t *testing.T) {
 	out, err := exec.Command("go", "build", "-buildvcs=false", "-tags", "server", "-o", os.DevNull, ".").CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "the_server_tag_needs_the_demo_tag") {
 		t.Errorf("building with the server tag gave %v and\n%s", err, out)
+	}
+}
+
+// The vaults of the demo are made up. In a terminal for one, the user's own az
+// would ask whoever has that name in the real Azure. And with the server tag,
+// whoever can reach the port uses the page, from any computer: a terminal would
+// open on this one, in front of somebody else. So a demo has nothing that
+// starts a terminal, and a file that asks for it does not compile.
+func TestTheDemoCannotOpenATerminal(t *testing.T) {
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for name, tt := range map[string]struct{ at, says, missing string }{
+		// The window's way to a terminal.
+		"Open": {"internal/terminal/asks/asks.go", "package asks\n\nimport \"github.com/IstvanCsVarga/strongroom/internal/terminal\"\n\nvar _ = terminal.Open\n", "undefined: terminal.Open"},
+		// What runs the program.
+		"start": {"internal/terminal/asks.go", "package terminal\n\nvar _ = start\n", "undefined: start"},
+	} {
+		file, overlay := filepath.Join(dir, name+".go"), filepath.Join(dir, name+".json")
+		replace, err := json.Marshal(map[string]map[string]string{"Replace": {filepath.Join(root, filepath.FromSlash(tt.at)): file}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmp.Or(os.WriteFile(file, []byte(tt.says), 0o600), os.WriteFile(overlay, replace, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		build := func(tags string) (string, error) {
+			out, err := exec.Command("go", "build", "-buildvcs=false", "-tags", tags, "-overlay", overlay, "./"+path.Dir(tt.at)).CombinedOutput()
+			return string(out), err
+		}
+		// Nothing is wrong with the file itself: Strongroom for real vaults has both.
+		if out, err := build(""); err != nil {
+			t.Errorf("%s: without a tag it gave %v and\n%s", name, err, out)
+		}
+		for _, tags := range []string{"demo", "demo production", "server demo"} {
+			if out, err := build(tags); err == nil || !strings.Contains(out, tt.missing) {
+				t.Errorf("%s: with the tags %q it gave %v and\n%s", name, tags, err, out)
+			}
+		}
+	}
+}
+
+// The button for a terminal calls what main gives the service. Without it,
+// the button would end Strongroom.
+func TestTheServiceGetsWhatOpensATerminal(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	given := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		if set, ok := n.(*ast.AssignStmt); ok && len(set.Lhs) == 1 && len(set.Rhs) == 1 {
+			to, _ := set.Lhs[0].(*ast.SelectorExpr)
+			what, _ := set.Rhs[0].(*ast.Ident)
+			given = given || to != nil && what != nil && to.Sel.Name == "OpenTerminal" && what.Name == "openTerminal"
+		}
+		return true
+	})
+	if !given {
+		t.Error("main.go does not give the service openTerminal")
 	}
 }
 
