@@ -529,6 +529,68 @@ test("once a later reading lists a key or a certificate that the list did not ha
   expect(says()).toEqual(["The vault lists the certificate TLS now.", "The vault lists the key k1 now."]);
 });
 
+// A line that says that the vault has a thing is true until a list says otherwise: somebody may delete the thing, and Azure may give up making it.
+test("what the vault has said of a key or a certificate that it has goes when a later reading has none of that name any more", async () => {
+  const user = await open("payments-prod", "db-password");
+  const refresh = () => user.click(screen.getByRole("button", { name: "Refresh" }));
+  // A certificate that the vault lists now, one that it had before, a key that was created, and a key that its list does not have.
+  await begin(user);
+  became(Making.InProgress, "Azure is still making the certificate tls. Look at the certificates of payments-prod again in a while.");
+  await user.click(button("Create…"));
+  await closed();
+  contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Certificate, "tls")];
+  await refresh();
+  const lists = "The vault lists the certificate tls now.";
+  await waitFor(() => expect(says()).toEqual([lists]));
+  go.ImportCertificate.mockImplementationOnce(never);
+  await bring(user, "pay", secret);
+  await user.click(button("Import…"));
+  await user.click(button("Cancel"));
+  await closed();
+  const had = "The vault was read again. It has a certificate called pay, and it had one of that name before.";
+  await waitFor(() => expect(says()).toEqual([lists, had]));
+  const real = go.Items.getMockImplementation()!;
+  const keys = slowly(Kind.Key); // so that the dialog is closed when they are there
+  for (const made of [true, false]) {
+    await key(user, made ? "k1" : "k2");
+    go.CreateKey.mockImplementationOnce(async (vault, spec) => {
+      if (made) contents[vault] = [...contents[vault], item(Kind.Key, spec.name)];
+      throw trouble(Reason.Unsure);
+    });
+    await user.click(button("Create"));
+    await box().findByRole("alert");
+    await user.click(button("Cancel"));
+    await closed();
+    await keys();
+  }
+  go.Items.mockImplementation(real);
+  const all = [lists, had, "The key k1 was created.", "The vault was read again, and it lists no key called k2."];
+  await waitFor(() => expect(says()).toEqual(all));
+  // A reading that has them all leaves every line, and so does a list that cannot be read: it says nothing.
+  await refresh();
+  await later(1000);
+  expect(says()).toEqual(all);
+  const works = unread(Reason.Unreachable);
+  await refresh();
+  await screen.findByText(/Certificates are missing/);
+  expect(says()).toEqual(expect.arrayContaining(all));
+  works();
+  await refresh();
+  await waitFor(() => expect(screen.queryByText(/Certificates are missing/)).toBeNull());
+  expect(says()).toEqual(all);
+  // Somebody deletes the certificate that Azure has made and the key.
+  contents["payments-prod"] = contents["payments-prod"].filter((i) => i.name !== "tls" && i.name !== "k1");
+  await refresh();
+  await waitFor(() => expect(rows()).not.toContain("tls"));
+  await waitFor(() => expect(rows()).not.toContain("k1"));
+  expect(says()).toEqual([had, all[3]]);
+  contents["payments-prod"] = contents["payments-prod"].filter((i) => i.name !== "pay");
+  await refresh();
+  await waitFor(() => expect(rows()).not.toContain("pay"));
+  expect(says()).toEqual([all[3]]);
+  expect(screen.getByRole("row", { selected: true }).textContent).toContain("db-password");
+});
+
 test("what Go refuses about the name or about a host name is said at that field, and the keyboard goes there", async () => {
   const user = await open("payments-prod");
   await begin(user);

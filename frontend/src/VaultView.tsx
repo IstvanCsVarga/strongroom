@@ -46,10 +46,11 @@ const patience = 600_000; // which is what Azure says that new roles can take
  */
 type Wait = { reason: Reason; until: number; says?: string; quiet?: boolean };
 /**
- * Line is what the vault says of a key or a certificate that Azure may have made, or has begun to make. One that says
- * that the thing is not there, or not yet, is true until a list has it.
+ * Line is what the vault says of a key or a certificate that Azure may have made, or has begun to make. has tells
+ * whether it says that the vault has the thing, or that it does not, or not yet. A line that says either is true
+ * until a whole list from a later reading says otherwise. One that says neither waits for no list.
  */
-type Line = Pick<Item, "kind" | "name"> & { text: string; wrong?: boolean; absent?: boolean };
+type Line = Pick<Item, "kind" | "name"> & { text: string; wrong?: boolean; has?: boolean };
 /** unsure is such a line for a thing that Azure may have made, until a reading of the vault tells. */
 const unsure = (of: Doubt): Line => ({ kind: of.kind, name: of.name, text: `${called(of, "The")} may have been ${of.imported ? "imported" : "created"}. Strongroom reads the vault again to see whether it is there.`, wrong: true });
 /** thing is what such a line is about. To Azure a name is the same one in any capitals. */
@@ -582,16 +583,20 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
     const now = told.map((d) => ({ ...d, item: entry(d) }));
     doubting((old) => old.filter((d) => !told.includes(d)));
     setCame(now);
-    tell(now.map((c) => ({ kind: c.kind, name: c.name, text: outcome(c), wrong: !ours(c), absent: !c.item })));
+    tell(now.map((c) => ({ kind: c.kind, name: c.name, text: outcome(c), wrong: !ours(c), has: !!c.item })));
   }, [again, lists[Kind.Key], lists[Kind.Certificate]]);
   // A line that says that a thing is not there tells the user to look again, and Azure lists a certificate when it
   // has made it. Once a whole list from a later reading has the thing, the line is not true any more. The vault says
   // then that it lists the thing, which is so whatever Azure lists of what it is still making. Nothing is opened for it.
+  // A line that says that the vault has a thing is not true any more once such a list is without it: somebody has
+  // deleted the thing, or Azure has given up making it. That line goes, and the list shows what is there.
   useEffect(() => {
     setLines((old) =>
-      old.map((line) => {
-        const now = line.absent && known(line.kind) && entry(line);
-        return now ? { kind: now.kind, name: now.name, text: `The vault lists ${called(now)} now.` } : line;
+      old.flatMap((line) => {
+        if (line.has === undefined || !known(line.kind)) return line;
+        const now = entry(line);
+        if (line.has) return now ? line : [];
+        return now ? { kind: now.kind, name: now.name, text: `The vault lists ${called(now)} now.`, has: true } : line;
       }),
     );
   }, [again, lists[Kind.Key], lists[Kind.Certificate]]);
@@ -599,7 +604,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
   // it. Go's words say to look again in a while. The vault is read once, for a certificate that is there by now,
   // and nobody looks again and again for the user.
   const begun = (name: string, says: string) => {
-    tell([{ kind: Kind.Certificate, name, text: says, wrong: true, absent: true }]);
+    tell([{ kind: Kind.Certificate, name, text: says, wrong: true, has: false }]);
     refresh();
   };
   // Go has said clearly since what has become of a thing: that Azure has not made it, or that its name is taken.
