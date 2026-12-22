@@ -47,6 +47,7 @@ type Eligible struct {
 	Role  string     // as Azure calls it
 	Place Place      // how far it reaches
 	Where string     // what that place is called
+	Reads []Kind     // what of a vault it opens, which is never nothing
 	Until *time.Time // when the user stops being eligible, if Azure says
 
 	scope      string // where it is for, as a path of the management API
@@ -54,12 +55,14 @@ type Eligible struct {
 	schedule   string // and this eligibility
 }
 
-// What Strongroom reads in a vault, as a role names it.
-var readActions = []string{
-	"Microsoft.KeyVault/vaults/secrets/readMetadata/action",
-	"Microsoft.KeyVault/vaults/secrets/getSecret/action",
-	"Microsoft.KeyVault/vaults/keys/read",
-	"Microsoft.KeyVault/vaults/certificates/read",
+// What Strongroom reads of each kind in a vault, as a role names it.
+var readActions = []struct {
+	kind    Kind
+	actions []string
+}{
+	{Secret, []string{"Microsoft.KeyVault/vaults/secrets/readMetadata/action", "Microsoft.KeyVault/vaults/secrets/getSecret/action"}},
+	{Key, []string{"Microsoft.KeyVault/vaults/keys/read"}},
+	{Certificate, []string{"Microsoft.KeyVault/vaults/certificates/read"}},
 }
 
 // permission is one part of what a role allows, in patterns such as
@@ -77,19 +80,22 @@ type definition struct {
 	} `json:"properties"`
 }
 
-// reads tells whether the role lets somebody read anything in a vault that
-// uses Azure roles. Owner and Contributor do not: they are for the vault
-// itself, and not for what is in it.
-func (d definition) reads() bool {
-	for _, p := range d.Properties.Permissions {
-		for _, action := range readActions {
-			has := func(pattern string) bool { return covered(pattern, action) }
-			if slices.ContainsFunc(p.Data, has) && !slices.ContainsFunc(p.Not, has) {
-				return true
-			}
+// reads tells which kinds the role lets somebody read in a vault that uses
+// Azure roles: secrets, keys, certificates. Owner and Contributor read none:
+// they are for the vault itself, and not for what is in it.
+func (d definition) reads() (kinds []Kind) {
+	for _, of := range readActions {
+		allows := func(p permission) bool {
+			return slices.ContainsFunc(of.actions, func(action string) bool {
+				has := func(pattern string) bool { return covered(pattern, action) }
+				return slices.ContainsFunc(p.Data, has) && !slices.ContainsFunc(p.Not, has)
+			})
+		}
+		if slices.ContainsFunc(d.Properties.Permissions, allows) {
+			kinds = append(kinds, of.kind)
 		}
 	}
-	return false
+	return kinds
 }
 
 // covered tells whether a pattern of a role has an action. Azure does not care
@@ -270,8 +276,8 @@ func nothing(err error) (roles []Eligible, why, failed error) {
 // Eligible finds the roles that the user may switch on for a time to read a
 // listed vault: those for the vault itself, its resource group, its
 // subscription or a management group, that let somebody read what is in a
-// vault, and that are not on already for any of these. The narrowest come
-// first.
+// vault, and that are not on already for any of these. Each says which kinds
+// it reads there. The narrowest come first.
 //
 // If Azure refuses to say, there are none, and why tells the reason. It is
 // also why some are missing: Azure does not let the user read what a role
@@ -351,7 +357,11 @@ func (c *Client) eligible(ctx context.Context, v Vault) (roles []Eligible, why, 
 			}
 			known[k.role] = d
 		}
-		if d == nil || !d.reads() {
+		if d == nil {
+			continue
+		}
+		kinds := d.reads()
+		if len(kinds) == 0 {
 			continue
 		}
 		// The role would open the vault. With a condition it is for a part of what
@@ -368,7 +378,7 @@ func (c *Client) eligible(ctx context.Context, v Vault) (roles []Eligible, why, 
 		if place == InManagement && Shown(p.Expanded.Scope.Name, 128) {
 			name = p.Expanded.Scope.Name
 		}
-		found := Eligible{Role: d.Properties.Name, Place: place, Where: name, scope: scope, definition: p.Role, schedule: id}
+		found := Eligible{Role: d.Properties.Name, Place: place, Where: name, Reads: kinds, scope: scope, definition: p.Role, schedule: id}
 		if until, err := time.Parse(time.RFC3339, p.Until); err == nil {
 			found.Until = &until
 		}

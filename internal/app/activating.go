@@ -18,11 +18,12 @@ type EligibleRole struct {
 	// Handle stands for the role when the window asks to activate it. Where the
 	// role is for and what Azure calls it stay in Go: the window could send
 	// back any other.
-	Handle string      `json:"handle"`
-	Name   string      `json:"name"`  // as Azure calls it
-	Place  azure.Place `json:"place"` // how far it reaches
-	Where  string      `json:"where"` // that in words, such as "the whole subscription Production"
-	Until  *time.Time  `json:"until"` // when the user stops being eligible, if Azure says
+	Handle string       `json:"handle"`
+	Name   string       `json:"name"`  // as Azure calls it
+	Place  azure.Place  `json:"place"` // how far it reaches
+	Where  string       `json:"where"` // that in words, such as "the whole subscription Production"
+	Reads  []azure.Kind `json:"reads"` // what of the vault it opens: some of secrets, keys and certificates
+	Until  *time.Time   `json:"until"` // when the user stops being eligible, if Azure says
 }
 
 // Eligibility is what Azure has for somebody whom a vault refuses for a
@@ -69,7 +70,7 @@ func (s *Service) EligibleRoles(ctx context.Context, vault string) (Eligibility,
 		case azure.InManagement:
 			where = "the whole management group " + r.Where
 		}
-		found.Roles = append(found.Roles, EligibleRole{handle, r.Role, r.Place, where, r.Until})
+		found.Roles = append(found.Roles, EligibleRole{handle, r.Role, r.Place, where, r.Reads, r.Until})
 	}
 	return found, nil
 }

@@ -75,17 +75,18 @@ func TestEligibleRoles(t *testing.T) {
 		handles[r.Handle] = true
 		got.Roles[i].Handle = ""
 	}
+	secrets, all := []azure.Kind{azure.Secret}, []azure.Kind{azure.Secret, azure.Key, azure.Certificate}
 	want := []EligibleRole{
-		{Name: "Key Vault Secrets User", Place: azure.InVault, Where: "this vault"},
-		{Name: "Key Vault Administrator", Place: azure.InGroup, Where: "the whole resource group rg (shared)", Until: &until},
-		{Name: "Key Vault Secrets User", Place: azure.InSubscription, Where: "the whole subscription Production"},
-		{Name: "Key Vault Reader", Place: azure.InManagement, Where: "the whole management group Contoso"},
+		{Name: "Key Vault Secrets User", Place: azure.InVault, Where: "this vault", Reads: secrets},
+		{Name: "Key Vault Administrator", Place: azure.InGroup, Where: "the whole resource group rg (shared)", Reads: all, Until: &until},
+		{Name: "Key Vault Secrets User", Place: azure.InSubscription, Where: "the whole subscription Production", Reads: secrets},
+		{Name: "Key Vault Reader", Place: azure.InManagement, Where: "the whole management group Contoso", Reads: all},
 	}
 	if !reflect.DeepEqual(got.Roles, want) {
 		t.Errorf("got %+v", got.Roles)
 	}
 	text, err := json.Marshal(got)
-	if err != nil || !strings.HasPrefix(string(text), `{"roles":[{"handle":"","name":"Key Vault Secrets User","place":"vault","where":"this vault","until":null},{"handle":"","name":"Key Vault Administrator","place":"resource-group","where":"the whole resource group rg (shared)","until":"2027-03-04T05:06:07Z"},`) || !strings.HasSuffix(string(text), `],"problem":null}`) {
+	if err != nil || !strings.HasPrefix(string(text), `{"roles":[{"handle":"","name":"Key Vault Secrets User","place":"vault","where":"this vault","reads":["secret"],"until":null},{"handle":"","name":"Key Vault Administrator","place":"resource-group","where":"the whole resource group rg (shared)","reads":["secret","key","certificate"],"until":"2027-03-04T05:06:07Z"},`) || !strings.HasSuffix(string(text), `],"problem":null}`) {
 		t.Errorf("the window gets %s, %v", text, err)
 	}
 	for _, secret := range []string{fakeazure.ObjectID, "/subscriptions/", "/providers/", wide.ID, fakeazure.Administrator, "00000000-0000-0000-0000-00000000000a"} {

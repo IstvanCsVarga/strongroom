@@ -519,6 +519,10 @@ func TestARoleForATimeInTheDemo(t *testing.T) {
 		if narrow.Name != "Key Vault Secrets User" || narrow.Where != "the whole resource group rg-people" || wide.Name != "Key Vault Administrator" || wide.Where != "the whole subscription Contoso Production" || wide.Until == nil {
 			t.Errorf("got %+v", found.Roles)
 		}
+		// The narrow one opens a part of the vault only, and says so.
+		if !slices.Equal(narrow.Reads, []azure.Kind{azure.Secret}) || !slices.Equal(wide.Reads, []azure.Kind{azure.Secret, azure.Key, azure.Certificate}) {
+			t.Errorf("they read %q and %q", narrow.Reads, wide.Reads)
+		}
 		for _, tt := range []struct {
 			handle  string
 			minutes int

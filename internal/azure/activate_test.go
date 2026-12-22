@@ -106,6 +106,10 @@ func TestEligible(t *testing.T) {
 	if found[0].Until != nil || found[1].Until == nil || !found[1].Until.Equal(until) {
 		t.Errorf("until %v and %v", found[0].Until, found[1].Until)
 	}
+	// Each says what of the vault it opens.
+	if secrets, all := []Kind{Secret}, []Kind{Secret, Key, Certificate}; !slices.Equal(found[0].Reads, secrets) || !slices.Equal(found[1].Reads, all) || !slices.Equal(found[2].Reads, secrets) {
+		t.Errorf("they read %q, %q and %q", found[0].Reads, found[1].Reads, found[2].Reads)
+	}
 	// The vault's settings, the two lists, and each role once.
 	if asked := asksAbout(az); len(asked) != 2+5 {
 		t.Errorf("asked %q", asked)
@@ -607,54 +611,67 @@ func TestShown(t *testing.T) {
 	}
 }
 
-// What a role lets people do is written in patterns.
+// What a role lets people do is written in patterns, and it is for each kind
+// by itself: a role can read secrets and no keys.
 func TestRolesThatRead(t *testing.T) {
+	const all = "secret key certificate"
+	read := func(parts ...permission) string {
+		var d definition
+		d.Properties.Permissions = parts
+		var kinds []string
+		for _, k := range d.reads() {
+			kinds = append(kinds, string(k))
+		}
+		return strings.Join(kinds, " ")
+	}
 	for _, tt := range []struct {
 		data, not []string
-		want      bool
+		want      string
 	}{
-		{[]string{"*"}, nil, true},
-		{[]string{"Microsoft.KeyVault/*"}, nil, true},
-		{[]string{"Microsoft.KeyVault/vaults/*"}, nil, true},
-		{[]string{"Microsoft.KeyVault/vaults/*/read"}, nil, true},
-		{[]string{"microsoft.keyvault/vaults/secrets/getsecret/action"}, nil, true},
-		{[]string{"Microsoft.KeyVault/vaults/secrets/readMetadata/action"}, nil, true},
-		{[]string{"Microsoft.KeyVault/vaults/keys/read"}, nil, true},
-		{[]string{"Microsoft.KeyVault/vaults/certificates/read"}, nil, true},
-		{[]string{"Microsoft.KeyVault/vaults/*"}, []string{"Microsoft.KeyVault/vaults/secrets/*"}, true}, // keys and certificates are left
-		{[]string{"*/read"}, nil, true},
-		{nil, nil, false},
-		{[]string{""}, nil, false},
-		{[]string{"Microsoft.Storage/*"}, nil, false},
-		{[]string{"Microsoft.KeyVault/vaults/secrets/setSecret/action", "Microsoft.KeyVault/vaults/secrets/delete"}, nil, false},
-		{[]string{"Microsoft.KeyVault/vaults/keys/readX"}, nil, false},
-		{[]string{"Microsoft.KeyVault/vaults/keys"}, nil, false},
-		{[]string{"X*Microsoft.KeyVault/vaults/keys/read"}, nil, false},
-		{[]string{"Microsoft.KeyVault/vaults/*"}, []string{"Microsoft.KeyVault/*"}, false},
-		{[]string{"*"}, []string{"*"}, false},
+		{[]string{"*"}, nil, all},
+		{[]string{"Microsoft.KeyVault/*"}, nil, all},
+		{[]string{"Microsoft.KeyVault/vaults/*"}, nil, all},
+		{[]string{"Microsoft.KeyVault/vaults/*/read", "Microsoft.KeyVault/vaults/secrets/readMetadata/action"}, nil, all}, // Key Vault Reader
+		{[]string{"Microsoft.KeyVault/vaults/*/read"}, nil, "key certificate"},
+		{[]string{"microsoft.keyvault/vaults/secrets/getsecret/action"}, nil, "secret"},
+		{[]string{"Microsoft.KeyVault/vaults/secrets/readMetadata/action"}, nil, "secret"},
+		{[]string{"Microsoft.KeyVault/vaults/secrets/getSecret/action", "Microsoft.KeyVault/vaults/secrets/readMetadata/action"}, nil, "secret"}, // Key Vault Secrets User
+		{[]string{"Microsoft.KeyVault/vaults/keys/read"}, nil, "key"},
+		{[]string{"Microsoft.KeyVault/vaults/certificates/read"}, nil, "certificate"},
+		{[]string{"Microsoft.KeyVault/vaults/certificates/read", "Microsoft.KeyVault/vaults/secrets/*"}, nil, "secret certificate"},
+		{[]string{"Microsoft.KeyVault/vaults/*"}, []string{"Microsoft.KeyVault/vaults/secrets/*"}, "key certificate"},
+		{[]string{"Microsoft.KeyVault/vaults/*"}, []string{"Microsoft.KeyVault/vaults/keys/*", "Microsoft.KeyVault/vaults/certificates/read"}, "secret"},
+		{[]string{"*/read"}, nil, "key certificate"},
+		{nil, nil, ""},
+		{[]string{""}, nil, ""},
+		{[]string{"Microsoft.Storage/*"}, nil, ""},
+		{[]string{"Microsoft.KeyVault/vaults/secrets/setSecret/action", "Microsoft.KeyVault/vaults/secrets/delete"}, nil, ""},
+		{[]string{"Microsoft.KeyVault/vaults/keys/readX"}, nil, ""},
+		{[]string{"Microsoft.KeyVault/vaults/keys"}, nil, ""},
+		{[]string{"X*Microsoft.KeyVault/vaults/keys/read"}, nil, ""},
+		{[]string{"Microsoft.KeyVault/vaults/*"}, []string{"Microsoft.KeyVault/*"}, ""},
+		{[]string{"*"}, []string{"*"}, ""},
 	} {
-		var d definition
-		d.Properties.Permissions = []permission{{Data: tt.data, Not: tt.not}}
-		if got := d.reads(); got != tt.want {
-			t.Errorf("%q without %q: got %v", tt.data, tt.not, got)
+		if got := read(permission{Data: tt.data, Not: tt.not}); got != tt.want {
+			t.Errorf("%q without %q: got %q, want %q", tt.data, tt.not, got, tt.want)
 		}
 	}
 	// A role can have several parts. What one of them takes away, it takes from
 	// what it gives itself, and not from what another part gives.
-	const get = "Microsoft.KeyVault/vaults/secrets/getSecret/action"
+	const get, keys = "Microsoft.KeyVault/vaults/secrets/getSecret/action", "Microsoft.KeyVault/vaults/keys/read"
 	for _, tt := range []struct {
 		parts []permission
-		want  bool
+		want  string
 	}{
-		{[]permission{{Data: []string{get}}, {Not: []string{"*"}}}, true},
-		{[]permission{{Data: []string{get}, Not: []string{get}}, {Data: []string{get}}}, true},
-		{[]permission{{Data: []string{get}, Not: []string{get}}, {Data: []string{"Microsoft.Storage/*"}}}, false},
-		{[]permission{{}, {Data: []string{"*"}}}, true},
+		{[]permission{{Data: []string{get}}, {Not: []string{"*"}}}, "secret"},
+		{[]permission{{Data: []string{get}, Not: []string{get}}, {Data: []string{get}}}, "secret"},
+		{[]permission{{Data: []string{get}, Not: []string{get}}, {Data: []string{"Microsoft.Storage/*"}}}, ""},
+		{[]permission{{}, {Data: []string{"*"}}}, all},
+		{[]permission{{Data: []string{keys}}, {Data: []string{get}}}, "secret key"},
+		{[]permission{{Data: []string{"*"}, Not: []string{keys}}, {Data: []string{keys}}}, all},
 	} {
-		var d definition
-		d.Properties.Permissions = tt.parts
-		if got := d.reads(); got != tt.want {
-			t.Errorf("%+v: got %v", tt.parts, got)
+		if got := read(tt.parts...); got != tt.want {
+			t.Errorf("%+v: got %q, want %q", tt.parts, got, tt.want)
 		}
 	}
 }
