@@ -98,6 +98,8 @@ type System struct {
 var forms = map[string][]string{
 	"xdg-terminal-exec":   nil,
 	"x-terminal-emulator": {"-e"},
+	"ptyxis":              {"--"},
+	"kgx":                 {"-e"}, // GNOME Console, which takes all that follows as the command
 	"gnome-terminal":      {"--"},
 	"konsole":             {"-e"},
 	"xfce4-terminal":      {"-x"},
@@ -110,7 +112,7 @@ var forms = map[string][]string{
 // terminal is the first terminal of Linux that is there: the one that the
 // desktop names, then the one that the user names, then the usual ones.
 func (s System) terminal() (string, []string, error) {
-	for _, name := range []string{"xdg-terminal-exec", "x-terminal-emulator", s.Terminal, "gnome-terminal", "konsole", "xfce4-terminal", "kitty", "alacritty", "foot", "xterm"} {
+	for _, name := range []string{"xdg-terminal-exec", "x-terminal-emulator", s.Terminal, "ptyxis", "kgx", "gnome-terminal", "konsole", "xfce4-terminal", "kitty", "alacritty", "foot", "xterm"} {
 		if name == "" {
 			continue
 		}

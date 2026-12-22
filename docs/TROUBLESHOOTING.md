@@ -91,7 +91,7 @@ If your company looks into encrypted traffic, its certificate has to be among th
 
 **One of the three names has another value.** The start-up files of your shell run after Strongroom has set the names. If they set one of them as well, theirs counts.
 
-**"There is no terminal that Strongroom knows."** On Linux, Strongroom looks for `xdg-terminal-exec` and `x-terminal-emulator`, then for what the variable `TERMINAL` names, then for GNOME Terminal, Konsole, the terminal of Xfce, kitty, Alacritty, foot and xterm. If yours is another one, set `TERMINAL` to its name or its path where your desktop reads it when you sign in, and start Strongroom again. Strongroom starts it with `-e` and a command, as xterm takes it.
+**"There is no terminal that Strongroom knows."** On Linux, Strongroom looks for `xdg-terminal-exec` and `x-terminal-emulator`, then for what the variable `TERMINAL` names, then for Ptyxis, GNOME Console, GNOME Terminal, Konsole, the terminal of Xfce, kitty, Alacritty, foot and xterm. It finds a program in the folders that `PATH` names by their full path, and in no other. If yours is another one, set `TERMINAL` to its name or its full path where your desktop reads it when you sign in, and start Strongroom again. Strongroom starts it with `-e` and a command, as xterm takes it.
 
 ## The log
 

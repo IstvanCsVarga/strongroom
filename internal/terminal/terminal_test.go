@@ -120,6 +120,8 @@ func TestTerminalsOfLinux(t *testing.T) {
 	for program, form := range map[string][]string{
 		"xdg-terminal-exec":   nil,
 		"x-terminal-emulator": {"-e"},
+		"ptyxis":              {"--"}, // what Fedora and Ubuntu have by now
+		"kgx":                 {"-e"}, // GNOME Console
 		"gnome-terminal":      {"--"},
 		"konsole":             {"-e"},
 		"xfce4-terminal":      {"-x"},
@@ -135,7 +137,7 @@ func TestTerminalsOfLinux(t *testing.T) {
 	}
 
 	// The first one that is there, in this order.
-	order := []string{"xdg-terminal-exec", "x-terminal-emulator", "wezterm", "gnome-terminal", "konsole", "xfce4-terminal", "kitty", "alacritty", "foot", "xterm"}
+	order := []string{"xdg-terminal-exec", "x-terminal-emulator", "wezterm", "ptyxis", "kgx", "gnome-terminal", "konsole", "xfce4-terminal", "kitty", "alacritty", "foot", "xterm"}
 	there := map[string]string{}
 	for _, program := range order {
 		there[program] = "/usr/bin/" + program
