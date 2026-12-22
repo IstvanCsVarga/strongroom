@@ -241,6 +241,26 @@ test("the keys move a line, and the list keeps its row", async () => {
   expect(selected()).toEqual(["db-password"]); // Home and End are not for the rows here
 });
 
+// The line of a column goes away with it. The keyboard must not be on the line of the next column then, which a
+// second Enter would put back as well, without anybody seeing which one it is.
+test("Enter on the line of a column that drops out leaves the keyboard on the heading beside it", async () => {
+  keeps(["tags", "created", "expires"], { tags: 64, created: 88, expires: 180 });
+  const list = measured(580);
+  const user = await open("payments-prod");
+  await user.click(screen.getByRole("button", { name: "Expires" })); // sorted by it, so that Created is the first to go
+  list.to(580);
+  expect(layout()).toBe("minmax(0px, 1fr) 64px 88px 180px 42px");
+  (await line("Created")).focus();
+  await user.keyboard("{Enter}"); // as wide as it is by itself, for which there is no room
+  await waitFor(() => expect(heads()).toEqual(["Name", "Tags", "Expires"]));
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Tags" }));
+  await user.keyboard("{Enter}"); // which sorts by that heading, as everybody can see
+  await later(50);
+  expect(screen.getByRole("columnheader", { name: "Tags" }).getAttribute("aria-sort")).toBe("ascending");
+  expect(go.SetColumnWidth.mock.calls).toEqual([["created", 0]]);
+  list.restore();
+});
+
 test("a drag on a line does not sort, and a press on a heading does not size", async () => {
   keeps(["expires", "updated"]);
   contents["payments-prod"] = [item(Kind.Secret, "a", { updated: days(-3) }), item(Kind.Secret, "b", { updated: days(-1) })];

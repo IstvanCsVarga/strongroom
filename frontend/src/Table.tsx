@@ -205,6 +205,7 @@ export function Table({ vault, items, busy, asked, columns, choose, order, sort,
         </button>
         {next && (
           <Edge
+            key={next} // a column that drops out takes its line along, and the keyboard goes to the heading
             label={`Width of the ${all[next].label} column`}
             value={span(next, size)}
             min={all[next].least}
