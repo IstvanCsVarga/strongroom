@@ -329,6 +329,9 @@ button.quiet:hover {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
+.segments input:disabled + span {
+  opacity: 0.55;
+}
 .badge {
   flex: none;
   padding: 0 6px;
@@ -1219,6 +1222,9 @@ button.quiet:hover {
 .details .whole {
   margin-top: 8px;
 }
+.details > .hint {
+  overflow-wrap: anywhere; /* it can name the item, and a name can be longer than the panel is wide */
+}
 .details .delete,
 .selection .delete,
 .deleted .purge {
@@ -1557,7 +1563,8 @@ legend {
   align-items: center;
   gap: 4px;
 }
-fieldset > button {
+fieldset > button,
+fieldset > .segments {
   align-self: flex-start;
 }
 /* The buttons stay in view while the fields scroll. */

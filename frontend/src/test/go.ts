@@ -159,11 +159,25 @@ const company: Service = {
   },
   PurgeKey: async () => true,
   PurgeCertificate: async () => true,
-  // Whoever asks for one of these all the same says no.
-  DeleteKey: async () => false,
-  DeleteCertificate: async () => false,
-  CreateKey: async () => null,
-  NewKeyVersion: async () => null,
+  DeleteKey: async (vault, name) => {
+    contents[vault] = contents[vault].filter((i) => i.kind !== Kind.Key || i.name !== name);
+    return true;
+  },
+  // A certificate goes with its key and its secret.
+  DeleteCertificate: async (vault, name) => {
+    contents[vault] = contents[vault].filter((i) => i.name !== name || (i.kind !== Kind.Certificate && !i.managed));
+    return true;
+  },
+  CreateKey: async (vault, { name, expires }) => {
+    const made = item(Kind.Key, name, { expires, version: "3".repeat(32), created: days(0), updated: days(0) });
+    contents[vault] = [...contents[vault], made];
+    return made;
+  },
+  NewKeyVersion: async (vault, name) => {
+    const made = { ...contents[vault].find((i) => i.kind === Kind.Key && i.name === name)!, created: days(0), updated: days(0) };
+    contents[vault] = contents[vault].map((i) => (i.kind === Kind.Key && i.name === name ? made : i));
+    return { ...made, version: "3".repeat(32) };
+  },
   ImportSecrets: async (vault) => {
     const created = ["smtp-login", "smtp-password"];
     contents[vault] = [...contents[vault], ...created.map((name) => item(Kind.Secret, name))];

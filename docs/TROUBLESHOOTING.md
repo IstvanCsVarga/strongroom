@@ -63,6 +63,8 @@ In Strongroom, sign out, choose **Use an app of your company**, and enter both. 
 
 **"This vault only takes private connections."** It has no public address, so only your company's network or VPN leads to it.
 
+**A key gets no new version.** A new version is like the current one: the same kind, the same size or curve and the same uses, switched on and valid at once. If the window says that "Strongroom cannot make a version like that", the current version is switched off or not valid yet, has a release policy, can be exported or can be used for nothing. If it says that the key "is a key of a kind that Strongroom does not make", the key is in an HSM, or it is neither an RSA key of 2048, 3072 or 4096 bits nor an EC key on the curve P-256, P-384 or P-521. Either way, make that version in the Azure portal or with the Azure CLI, where you choose each of these yourself.
+
 ## Networks and proxies
 
 On macOS and Windows, Strongroom uses the proxy from the system's settings, also if a script chooses it. It leaves out what Windows calls detecting the settings, because that asks the network for a script, and anybody there can answer. If the variable `HTTPS_PROXY` is set, that proxy counts instead, except for the hosts in `NO_PROXY`. On Linux this is the only way. Strongroom does not ask for the password that some proxies want.

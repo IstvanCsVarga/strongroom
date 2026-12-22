@@ -89,7 +89,7 @@ test("people hear why a secret cannot be deleted, next to it", async () => {
   const details = () => within(screen.getByRole("region", { name: "db-password" }));
   for (const [reason, text] of [
     [Reason.NoRole, /Key Vault Secrets Officer/],
-    [Reason.NoPolicy, /the permission Delete/],
+    [Reason.NoPolicy, /Ask someone who manages it for the permissions List and Delete\./], // Go lists the versions before it deletes
     [Reason.Unsure, /The secret may be gone/],
     [Reason.Other, /azure says other/i],
   ] as const) {
@@ -118,7 +118,7 @@ test("a deletion without a clear answer has the vault read again", async () => {
   await waitFor(() => expect(rows()).not.toContain("db-password"));
 });
 
-test("only secrets can be deleted, and not those of certificates", async () => {
+test("a key, a certificate and the secret of a certificate are not deleted as secrets are", async () => {
   contents["payments-prod"] = [item(Kind.Key, "signing"), item(Kind.Certificate, "pay"), item(Kind.Secret, "lost", { managed: true })];
   const user = await open("payments-prod");
   for (const name of ["signing", "pay", "lost"]) {
@@ -313,7 +313,7 @@ test("a purge of something that has changed meanwhile shows what is there now", 
     throw trouble(Reason.Other, { message: "old-login has changed meanwhile, so it was not purged. Look at it once more" });
   });
   await user.click(box().getByRole("button", { name: "Purge old-login" }));
-  expect((await box().findByRole("alert")).textContent).toMatch(/Old-login has changed meanwhile, so it was not purged/);
+  expect((await box().findByRole("alert")).textContent).toMatch(/^That did not work\s*old-login has changed meanwhile, so it was not purged/); // its name is spelled as it is
   await waitFor(() => expect(box().getAllByRole("listitem").map((li) => li.textContent)).toEqual([expect.stringMatching(/^old-loginSecretDeleted just now, gone for good on /)]));
   expect(go.DeletedSecrets.mock.calls.length).toBe(lists + 1);
 });
@@ -671,7 +671,7 @@ test("what Go refuses because the thing is being purged or brought back already 
   expect(box().getByRole("status").textContent).toBe("");
   expect(box().getByRole("button", { name: "Purge old-login" }).getAttribute("aria-disabled")).toBe("false");
   const refusal = trouble(Reason.Other, { message: "old-login is being purged already. Wait for what Azure says about it" });
-  const said = "That did not workOld-login is being purged already. Wait for what Azure says about it";
+  const said = "That did not workold-login is being purged already. Wait for what Azure says about it"; // its name is spelled as it is
   const lists = go.DeletedSecrets.mock.calls.length;
   go.PurgeSecret.mockRejectedValueOnce(refusal);
   await user.click(box().getByRole("button", { name: "Purge old-login" }));
