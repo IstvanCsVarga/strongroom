@@ -260,8 +260,13 @@ func TestSeveralDeletionsAreWaitedForOnce(t *testing.T) {
 		az.Settling = 10 * time.Second
 		client, _ := connect(az)
 		time.Sleep(time.Minute) // since they were made
+		// A long run takes its time, so the first is done before the last.
+		if err := client.DeleteListed(t.Context(), "myvault", "a"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(6 * time.Second)
 		from := time.Now()
-		for _, name := range []string{"a", "b", "c"} {
+		for _, name := range []string{"b", "c"} {
 			if err := client.DeleteListed(t.Context(), "myvault", name); err != nil {
 				t.Fatal(err)
 			}
@@ -277,6 +282,7 @@ func TestSeveralDeletionsAreWaitedForOnce(t *testing.T) {
 		}; !slices.Equal(got, want) {
 			t.Errorf("asked for %q", got)
 		}
+		// It waits for the last of them, and not only for the first.
 		client.Settled(t.Context(), "myvault", []string{"a", "b", "c"})
 		if took := time.Since(from); took < 10*time.Second || took > 12*time.Second {
 			t.Errorf("waited for %v", took)
