@@ -46,7 +46,10 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
       if (change)
         return {
           title: change === "purge" ? "You may not purge here" : `You may not change ${plural(kind)} here`,
-          text: `The vault uses access policies, and they do not allow you this. Ask someone who manages it for the ${{ save: "permission Set", import: "permission Set", delete: "permission Delete", "delete several": "permission Delete", "switch several": "permission Set", recover: "permission Recover", purge: "permission Purge", restore: "permissions Get and Set", make: "permission Create", renew: "permissions Get and Create" }[change]}${what === "secret" ? "" : ` for ${plural(kind)}`}.`,
+          // A deletion and the making of a key or of a version of one also need what Go reads before it sends them, and
+          // somebody may only lack that. Before a deletion Go lists the versions of the thing, and reads a certificate
+          // itself as well. Before it makes a key it lists the versions of the name, and before a version it reads the key.
+          text: `The vault uses access policies, and they do not allow you this. Ask someone who manages it for the ${{ save: "permission Set", import: "permission Set", delete: kind === Kind.Certificate ? "permissions List, Get and Delete" : "permissions List and Delete", "delete several": "permission Delete", "switch several": "permission Set", recover: "permission Recover", purge: "permission Purge", restore: "permissions Get and Set", make: "permissions List and Create", renew: "permissions Get and Create" }[change]}${what === "secret" ? "" : ` for ${plural(kind)}`}.`,
         };
       return {
         title: "You don't have access to this",

@@ -89,7 +89,7 @@ test("people hear why a secret cannot be deleted, next to it", async () => {
   const details = () => within(screen.getByRole("region", { name: "db-password" }));
   for (const [reason, text] of [
     [Reason.NoRole, /Key Vault Secrets Officer/],
-    [Reason.NoPolicy, /the permission Delete/],
+    [Reason.NoPolicy, /Ask someone who manages it for the permissions List and Delete\./], // Go lists the versions before it deletes
     [Reason.Unsure, /The secret may be gone/],
     [Reason.Other, /azure says other/i],
   ] as const) {

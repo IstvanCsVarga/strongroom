@@ -297,7 +297,8 @@ test("a key that was not made says why, in Go's words", async () => {
   await begin(user);
   for (const [problem, what] of [
     [trouble(Reason.NoRole), /^You may not change keys here.*Key Vault Crypto Officer/],
-    [trouble(Reason.NoPolicy), /the permission Create for keys/],
+    // Before it makes a key, Go lists the versions of the name.
+    [trouble(Reason.NoPolicy), /Ask someone who manages it for the permissions List and Create for keys\./],
     [trouble(Reason.Exists, { message: "payments-prod already has a key named tls-signing. Open that key to give it a new version" }), /^There is a key with this name already\s*Payments-prod already has a key named tls-signing\. Open that key to give it a new version\.$/],
     [trouble(Reason.Deleted), /^Something deleted has this name/],
     [trouble(Reason.Other, { message: "a new key cannot expire in the past. Choose a later date, or none" }), /^That did not work\s*A new key cannot expire in the past\. Choose a later date, or none$/],
@@ -615,7 +616,8 @@ test("a key that got no new version says why, by its versions", async () => {
   await waitFor(() => expect(versions()).toHaveLength(2));
   for (const [problem, what, looks] of [
     [trouble(Reason.NoRole), /^You may not change keys here.*Key Vault Crypto Officer/, false],
-    [trouble(Reason.NoPolicy), /the permissions Get and Create for keys/, false],
+    // Before it makes a version, Go reads the key.
+    [trouble(Reason.NoPolicy), /Ask someone who manages it for the permissions Get and Create for keys\./, false],
     // Go says no before it asks, in its own words, and the key may not be what the window shows.
     [trouble(Reason.Other, { message: "the current version of signing is switched off, and Strongroom cannot make a version like that" }), /^That did not work\s*The current version of signing is switched off, and Strongroom cannot make a version like that$/, true],
     [trouble(Reason.NotFound), /^It is not there any more/, true],
@@ -966,9 +968,10 @@ test("a key and a certificate that were opened by an address are not missed once
 
 test("a key and a certificate that were not deleted stay, and say why where a secret does", async () => {
   const user = await open("payments-prod");
-  for (const [called, label, call, kind, officer] of [
-    ["signing", "Delete key", go.DeleteKey, "key", "Key Vault Crypto Officer"],
-    ["pay", "Delete certificate", go.DeleteCertificate, "certificate", "Key Vault Certificates Officer"],
+  // Before it deletes, Go lists the versions of the thing, and reads a certificate itself as well.
+  for (const [called, label, call, kind, officer, permissions] of [
+    ["signing", "Delete key", go.DeleteKey, "key", "Key Vault Crypto Officer", "List and Delete"],
+    ["pay", "Delete certificate", go.DeleteCertificate, "certificate", "Key Vault Certificates Officer", "List, Get and Delete"],
   ] as const) {
     await user.click(await row(called));
     const button = () => details(called).findByRole("button", { name: label });
@@ -978,7 +981,7 @@ test("a key and a certificate that were not deleted stay, and say why where a se
     expect(details(called).queryByRole("alert")).toBeNull();
     for (const [problem, text, looks] of [
       [trouble(Reason.NoRole), new RegExp(`^You may not change ${kind}s here.*${officer}`), false],
-      [trouble(Reason.NoPolicy), new RegExp(`the permission Delete for ${kind}s\\.`), false],
+      [trouble(Reason.NoPolicy), new RegExp(`Ask someone who manages it for the permissions ${permissions} for ${kind}s\\.`), false],
       // Go looks once more before it deletes, and says in its own words what it has found.
       [trouble(Reason.Other, { message: `${called} has changed meanwhile, so it was not deleted. Look at it once more` }), /^That did not work\s*\w+ has changed meanwhile, so it was not deleted\. Look at it once more$/, false],
       // Nobody knows how far it got, so the window looks, and sends nothing again.
