@@ -157,6 +157,11 @@ const company: Service = {
   },
   PurgeKey: async () => true,
   PurgeCertificate: async () => true,
+  // Whoever asks for one of these all the same says no.
+  DeleteKey: async () => false,
+  DeleteCertificate: async () => false,
+  CreateKey: async () => null,
+  NewKeyVersion: async () => null,
   ImportSecrets: async (vault) => {
     const created = ["smtp-login", "smtp-password"];
     contents[vault] = [...contents[vault], ...created.map((name) => item(Kind.Secret, name))];
