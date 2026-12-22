@@ -1350,6 +1350,7 @@ dialog:has(.comparison) {
 }
 .sides .icon {
   color: var(--muted);
+  vertical-align: middle; /* on the line of the text, so that every row is as high as the next */
 }
 .columns {
   margin: 12px 0 0;
