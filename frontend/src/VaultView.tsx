@@ -84,6 +84,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const [made, setMade] = useState(""); // the last version that the user has added
   const [kept, keep] = useState<string[]>([]); // what they have changed since the last search, which may not find it any more
   const [menu, setMenu] = useState<{ of: string | ReadonlySet<string>; at: At } | null>(null); // of an item, which its details draw, or of several, which their bar draws
+  const unsay = useRef<() => void>(null); // takes away what the window says of a change of several that Go has refused
   const search = useRef<HTMLInputElement>(null);
   const reload = useRef<HTMLButtonElement>(null);
   const table = useRef<TableHandle>(null);
@@ -256,6 +257,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     if (changing) return;
     setChanging({ how, names });
     setNews(null);
+    unsay.current?.(); // what Go has refused before is not about this one
     const call: Promise<Report | null> = how === "delete" ? service.DeleteSecrets(name, names) : service.EnableSecrets(name, names, how === "on");
     call.then(
       (done) => {
@@ -269,7 +271,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
       },
       (e) => {
         setChanging(null);
-        app.fail(e);
+        unsay.current = app.fail(e);
         // What Go refuses comes with its reason, and it has not begun then. Anything else is no answer of Go,
         // so nobody knows how far it has come, and only the vault can tell.
         if (!(e as { cause?: unknown } | undefined)?.cause) refresh();

@@ -608,6 +608,35 @@ test("what Go refuses closes the dialog, is said in its words, and leaves the se
   expect(news()).not.toMatch(/were|was/);
 });
 
+// "That did not work" beside "2 secrets were deleted" would leave people to guess which of the two is true.
+test("what Go has refused is not said any more once the next change of several begins", async () => {
+  const user = await some("api-token", "db-password");
+  const refuse = () => go.DeleteSecrets.mockRejectedValueOnce(trouble(Reason.Other, { message: "Strongroom is already copying, importing or changing secrets" }));
+  const alert = () => screen.queryByRole("alert")?.textContent;
+  refuse();
+  await user.click(button("Delete…"));
+  await waitFor(() => expect(alert()).toBe("That did not workStrongroom is already copying, importing or changing secrets"));
+  // What something else has said since is not about a change of several, and stays.
+  go.OpenPortal.mockRejectedValueOnce(trouble(Reason.Other, { message: "there is no browser" }));
+  await user.click(screen.getByRole("button", { name: "Open in the Azure portal" }));
+  await waitFor(() => expect(alert()).toBe("That did not workThere is no browser"));
+  go.EnableSecrets.mockResolvedValueOnce(null);
+  await user.click(button("Switch off"));
+  await waitFor(() => expect(go.EnableSecrets).toHaveBeenCalled());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(alert()).toBe("That did not workThere is no browser");
+  await user.click(screen.getByRole("button", { name: "Dismiss" }));
+  refuse();
+  await user.click(button("Delete…"));
+  await waitFor(() => expect(alert()).toMatch(/^That did not workStrongroom is already/));
+  const answer = later(go.DeleteSecrets);
+  await user.click(button("Delete…"));
+  expect(alert()).toBeUndefined();
+  await answer();
+  expect(await screen.findByText(/^2 secrets were deleted\./)).toBeTruthy();
+  expect(alert()).toBeUndefined();
+});
+
 // The way to Go can break while Go is at it. Nobody knows then how far it has come.
 test("a change that ends without an answer of Go has the list read again", async () => {
   const user = await some("api-token", "db-password", "old-token");
