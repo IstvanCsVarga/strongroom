@@ -642,7 +642,7 @@ test("a purge goes on while its vault is behind another one, and is not given up
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(cancelled).not.toContain("PurgeSecret");
   await act(async () => answer(true));
-  await user.click(screen.getByRole("tab", { name: "payments-prod" }));
+  await user.click(screen.getByRole("tab", { name: "payments-prod, not looked at yet" })); // the vault has said so behind the other one
   expect(box().getByRole("status").textContent).toBe("old-login was purged. Its name is free again.");
   await box().findByText("older-login");
   expect(box().getAllByRole("listitem")).toHaveLength(1);
@@ -668,7 +668,7 @@ test("a bring-back goes on while its vault is behind another one, and is not giv
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(cancelled).not.toContain("RecoverSecret");
   await act(async () => answer(false));
-  await user.click(screen.getByRole("tab", { name: "payments-prod" }));
+  await user.click(screen.getByRole("tab", { name: "payments-prod, not looked at yet" })); // the vault has said behind the other one that it was on its way
   await user.click(box().getByRole("button", { name: "Bring older-login back" }));
   await leave(user);
   await user.click(screen.getByTitle(/^Close payments-prod/));

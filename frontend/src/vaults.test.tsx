@@ -1429,6 +1429,91 @@ test("a vault that opened late and was closed unseen is not said to be open any 
   expect(within(screen.getByRole("dialog")).queryByText(/is open in its tab/)).toBeNull();
 });
 
+// What has come of a change is said in its vault, and Azure can take minutes for it. Whoever has gone on to another
+// vault by then sees nothing of it, so the tab says that there is something, as for a vault that has opened late.
+test.each([
+  [
+    "a deletion",
+    "db-password was deleted. For a while it can be brought back.",
+    async (user: ReturnType<typeof start>) => {
+      let answer!: (yes: boolean) => void;
+      go.DeleteSecret.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+      await user.click(await screen.findByRole("button", { name: "Delete secret" }));
+      return () => answer(true);
+    },
+  ],
+  [
+    "a purge",
+    "old-login was purged. Its name is free again.",
+    async (user: ReturnType<typeof start>) => {
+      let answer!: (yes: boolean) => void;
+      go.PurgeSecret.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+      await user.click(screen.getByRole("button", { name: "Deleted items" }));
+      await user.click(await screen.findByRole("button", { name: "Purge old-login" }));
+      await user.click(screen.getByRole("button", { name: "Close" }));
+      expect(screen.getByText("Purging old-login…")).toBeTruthy(); // which the vault says in view
+      return () => answer(true);
+    },
+  ],
+  [
+    "a key that Azure may have made",
+    "The vault was read again, and it lists no key called tls-signing.",
+    async (user: ReturnType<typeof start>) => {
+      // Somebody gives up while Go asks, and only the list of keys tells then. It is slow.
+      go.CreateKey.mockImplementationOnce(() => new Promise(() => {}));
+      await user.click(screen.getByRole("button", { name: "Create something else" }));
+      await user.click(screen.getByRole("menuitem", { name: "New key…" }));
+      await user.type(within(screen.getByRole("dialog")).getByLabelText("Name"), "tls-signing");
+      await user.click(screen.getByRole("button", { name: "Create" }));
+      let arrive!: () => void;
+      const real = go.Items.getMockImplementation()!;
+      go.Items.mockImplementation(async (...args) => {
+        if (args[0] === "payments-prod" && args[1] === Kind.Key) await new Promise<void>((resolve) => (arrive = resolve));
+        return real(...args);
+      });
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(await screen.findByText(/^The key tls-signing may have been created\./)).toBeTruthy(); // in view as well
+      return () => {
+        go.Items.mockImplementation(real);
+        arrive();
+      };
+    },
+  ],
+])("the tab of a vault that says what has come of %s while another vault is in view is marked until somebody looks", async (_, says, begin) => {
+  const user = await open("payments-prod", "db-password");
+  const end = await begin(user);
+  await user.click(screen.getByRole("button", { name: "web-prod" }));
+  const tab = screen.getByRole("tab", { name: "payments-prod" });
+  const panel = (vault: string) => within(screen.getByRole("tabpanel", { name: vault }));
+  await panel("web-prod").findByRole("row", { name: /^cookie-key/ });
+  expect(tab.parentElement!.dataset.unseen).toBe("false"); // going on to another vault is no news
+  await act(async () => end());
+  await waitFor(() => expect(tab.parentElement!.dataset.unseen).toBe("true"));
+  expect(screen.getByRole("tab", { name: "payments-prod, not looked at yet" })).toBe(tab); // which a screen reader hears
+  expect(tab.getAttribute("aria-selected")).toBe("false"); // nothing has moved
+  expect(screen.getByRole("tab", { name: "web-prod" }).parentElement!.dataset.unseen).toBe("false");
+  await user.click(tab);
+  expect(screen.getByRole("tab", { name: "payments-prod", selected: true })).toBe(tab);
+  expect(tab.parentElement!.dataset.unseen).toBe("false");
+  expect(panel("payments-prod").getByText(says).closest("[role=status]")).toBeTruthy();
+  // What it says is seen by now. A reading alone says nothing: secrets that are copied to the vault have it read again.
+  await user.click(screen.getByRole("tab", { name: "web-prod" }));
+  const copy = screen.getByRole("button", { name: "Copy secrets to another vault" });
+  await waitFor(() => expect(copy.getAttribute("aria-disabled")).toBe("false"));
+  const reads = () => go.Items.mock.calls.filter(([vault]) => vault === "payments-prod").length;
+  const before = reads();
+  await user.click(copy);
+  await user.selectOptions(screen.getByRole("combobox", { name: "To" }), "payments-prod");
+  await user.click(screen.getByRole("button", { name: "Copy" }));
+  await user.click(await screen.findByRole("button", { name: "Done" }));
+  await waitFor(() => expect(reads()).toBe(before + 3));
+  await later(100);
+  expect(tab.parentElement!.dataset.unseen).toBe("false");
+  await user.click(tab);
+  expect(await panel("payments-prod").findByRole("row", { name: /^cookie-key/ })).toBeTruthy();
+  expect(panel("payments-prod").getByText(says)).toBeTruthy();
+});
+
 test("a vault in another tenant names it and offers the way in", async () => {
   go.Items.mockRejectedValue(trouble(Reason.WrongTenant, { tenant: fabrikam, signIn: "shared" }));
   const user = await open("web-prod");

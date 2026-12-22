@@ -29,6 +29,8 @@ export function Workspace({ notices }: { notices: ReactNode }) {
   const [visits, setVisits] = useState(0);
   const [goal, setGoal] = useState<Goal | null>(null);
   const [behind, setBehind] = useState<string[]>([]); // vaults that have opened behind a dialog, until the user looks at them
+  const [missed, setMissed] = useState<string[]>([]); // vaults that have said what has come of something while another one was in view, until the user looks at them
+  const unseen = [...behind, ...missed]; // their tabs are marked alike
   const [dialog, setDialog] = useState<"settings" | "tenants" | null>(null);
   const [inside, setInside] = useState<string | null>(null); // what to find in all vaults
   const [left, setLeft] = useState(0); // how often that was given up
@@ -72,6 +74,7 @@ export function Workspace({ notices }: { notices: ReactNode }) {
   const view = (tab: string) => {
     setActive(tab);
     setBehind((old) => old.filter((t) => t !== tab));
+    setMissed((old) => old.filter((t) => t !== tab));
   };
   const show = (tab: string, item?: Target) => {
     setTabs((old) => (old.includes(tab) ? old : [...old, tab]));
@@ -100,6 +103,7 @@ export function Workspace({ notices }: { notices: ReactNode }) {
     const left = tabs.filter((t) => !gone.includes(t));
     setTabs(left);
     setBehind((old) => old.filter((t) => !gone.includes(t)));
+    setMissed((old) => old.filter((t) => !gone.includes(t)));
     if (gone.includes(active)) view(left[Math.min(tabs.indexOf(active), left.length - 1)] ?? "");
     setGoal((old) => (old && gone.includes(old.vault) ? { ...old, vault: "" } : old)); // the user is done with it
     setMenu((old) => (old && gone.includes(old.tab) ? null : old)); // or all the tabs that are left would be its others
@@ -144,7 +148,7 @@ export function Workspace({ notices }: { notices: ReactNode }) {
               key={tab}
               className="tab"
               data-active={tab === active}
-              data-unseen={behind.includes(tab)}
+              data-unseen={unseen.includes(tab)}
               ref={tab === active ? scrollTo : undefined}
               onAuxClick={(e) => e.button === 1 && close(tab)}
               onContextMenu={(e) => {
@@ -154,7 +158,7 @@ export function Workspace({ notices }: { notices: ReactNode }) {
             >
               <button role="tab" aria-selected={tab === active} aria-keyshortcuts="Delete" tabIndex={tab === active ? 0 : -1} onClick={() => view(tab)} title={tab}>
                 {tab}
-                {behind.includes(tab) && <span className="unseen">, not looked at yet</span>}
+                {unseen.includes(tab) && <span className="unseen">, not looked at yet</span>}
               </button>
               {/* Only for the mouse. A list of tabs has no place for other buttons. */}
               <button className="quiet" aria-hidden="true" tabIndex={-1} title={`Close ${tab}${tab === active ? ` (${shortcut("mod", "W")})` : ""}`} onClick={() => close(tab)}>
@@ -174,6 +178,7 @@ export function Workspace({ notices }: { notices: ReactNode }) {
               stale={copied.to === tab ? copied.times : 0}
               copied={arrived}
               active={tab === active}
+              missed={() => setMissed((old) => (old.includes(tab) ? old : [...old, tab]))}
               room={wide - width}
               visits={visits}
               goal={goal?.vault === tab ? goal : null}
