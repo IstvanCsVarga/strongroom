@@ -121,6 +121,25 @@ func TestCreateSecretAfterNotFound(t *testing.T) {
 	if _, err := client.CreateSecret(t.Context(), "myvault", "a", "new", Properties{Enabled: true}); err != nil {
 		t.Error(err)
 	}
+
+	// Something on the way can say that as well, in words of its own. It does not
+	// know what the vault has, so the name may be taken, and nothing is written.
+	v := vault("myvault")
+	v.Secrets = []*fakeazure.Object{secret("a")}
+	az = fakeazure.New(v)
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Authorization") == "" || r.Method != http.MethodGet {
+			return false
+		}
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte("no such page"))
+		return true
+	}
+	client, _ = connect(az)
+	if _, err := client.CreateSecret(t.Context(), "myvault", "a", "new", Properties{Enabled: true}); err == nil || len(changes(az)) != 0 || len(v.Secrets[0].Versions) != 1 {
+		t.Errorf("a 404 that is not Azure's: got %v, sent %v", err, changes(az))
+	}
 }
 
 // Without an answer to whether the name is taken, nothing is written.
@@ -670,6 +689,97 @@ func TestUpdateSecretNeedsAVersion(t *testing.T) {
 	}
 }
 
+// "Switch these off." Whoever does that to several secrets has no version on
+// the screen. It is the current version of each that is switched, the other
+// versions stay as they are, and nothing else about the secret is sent: what
+// somebody else changes at the same time stays.
+func TestEnable(t *testing.T) {
+	const current = "22222222222222222222222222222222"
+	later := t0.AddDate(1, 0, 0)
+	a := secret("a")
+	a.Versions = nil
+	for i := range 30 { // more than a page of them
+		a.Versions = append(a.Versions, &fakeazure.Version{ID: fakeazure.VersionID(), Value: "old", Created: t0.Add(time.Duration(i) * time.Minute)})
+	}
+	now := &fakeazure.Version{ID: current, Value: "new", Created: t0.Add(time.Hour), ContentType: "text/plain", NotBefore: t0, Expires: later, Tags: map[string]string{"team": "payments"}}
+	a.Versions = append(a.Versions[:12:12], append([]*fakeazure.Version{now}, a.Versions[12:]...)...) // wherever Azure lists it
+	v := vault("myvault")
+	v.Secrets = []*fakeazure.Object{a}
+	az := fakeazure.New(v)
+	var sent []string
+	az.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodPatch && r.Header.Get("Authorization") != "" {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			sent = append(sent, r.URL.Path+" "+string(body))
+			// Somebody else changes it at the same moment. The fake is locked while it asks.
+			now.ContentType, now.Tags = "application/json", map[string]string{"team": "payments", "owner": "ada"}
+		}
+		return false
+	}
+	client, _ := connect(az)
+	for _, on := range []bool{false, true} {
+		// A list of the vault has what the newest version says.
+		seen := must(client.Versions(t.Context(), "myvault", Secret, "a"))[0]
+		if err := client.Enable(t.Context(), "myvault", seen, on); err != nil {
+			t.Fatalf("%v: %v", on, err)
+		}
+		versions, err := client.Versions(t.Context(), "myvault", Secret, "a")
+		if err != nil || len(versions) != 31 || versions[0].Version != current {
+			t.Fatalf("%v: got %+v, %v", on, versions, err)
+		}
+		sameProperties(t, versions[0], Properties{Enabled: on, NotBefore: &t0, Expires: &later, ContentType: "application/json", Tags: map[string]string{"team": "payments", "owner": "ada"}})
+		if slices.ContainsFunc(versions[1:], func(i Item) bool { return !i.Enabled }) {
+			t.Errorf("%v: an older version is switched off", on)
+		}
+	}
+	if want := []string{
+		"/secrets/a/" + current + ` {"attributes":{"enabled":false}}`,
+		"/secrets/a/" + current + ` {"attributes":{"enabled":true}}`,
+	}; !slices.Equal(sent, want) {
+		t.Errorf("sent %q, want %q", sent, want)
+	}
+}
+
+// Nothing is sent for a secret that is switched as wanted already, nor for
+// one that belongs to a certificate. If the two newest versions are from the
+// same second, only a value would tell which of them is the current one, and
+// switching the other would look as if it had worked. Whoever switches several
+// can tell each of the three from trouble, and goes on with the next secret.
+func TestEnableLeavesOthersAlone(t *testing.T) {
+	v := vault("myvault")
+	v.Secrets = []*fakeazure.Object{
+		secret("on"), secret("off", &fakeazure.Version{Value: "x", Disabled: true}),
+		secret("web", &fakeazure.Version{Value: "x", Managed: true}),
+		secret("twins", &fakeazure.Version{Value: "x", Created: t0}, &fakeazure.Version{Value: "y", Created: t0}, &fakeazure.Version{Value: "z", Created: t0.Add(-time.Hour)}),
+	}
+	az := fakeazure.New(v)
+	client, _ := connect(az)
+	for name, tt := range map[string]struct {
+		secret string
+		on     bool
+		want   NotChanged
+	}{
+		"on already":          {"on", true, NotChanged{Already: true}},
+		"off already":         {"off", false, NotChanged{Already: true}},
+		"a certificate's":     {"web", false, NotChanged{Managed: true}},
+		"two newest versions": {"twins", false, NotChanged{Tied: true}},
+	} {
+		var stays *NotChanged
+		if err := client.Enable(t.Context(), "myvault", inList(tt.secret), tt.on); !errors.As(err, &stays) || *stays != (NotChanged{stays.Err, tt.want.Managed, tt.want.Already, tt.want.Meanwhile, tt.want.Tied}) {
+			t.Errorf("%s: got %v", name, err)
+		} else if tt.want.Tied && !strings.Contains(err.Error(), "same second") {
+			t.Errorf("%s: it says %q", name, err)
+		}
+	}
+	if p := Explain(client.Enable(t.Context(), "myvault", inList("nothing"), false)); p == nil || p.Reason != NotFound {
+		t.Errorf("got %+v", p)
+	}
+	if c := changes(az); len(c) != 0 {
+		t.Errorf("sent %v", c)
+	}
+}
+
 // twice is a secret with an older version, which has this ID, and a current one.
 func twice(name, older string) *fakeazure.Object {
 	return secret(name, &fakeazure.Version{ID: older, Value: "x", Created: t0, Updated: t0}, &fakeazure.Version{Value: "y", Created: t0.Add(time.Hour), Updated: t0.Add(time.Hour)})
@@ -700,7 +810,9 @@ func TestWritesAreRefused(t *testing.T) {
 	err6 := makeCurrent(t, client, "two", version)
 	_, err7 := client.CopySecret(t.Context(), "myvault", "a", "myvault", "b")
 	err8 := purge(t, client, Secret, "old")
-	for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8} {
+	err9 := client.DeleteListed(t.Context(), "myvault", inList("a"))
+	err10 := client.Enable(t.Context(), "myvault", inList("a"), false)
+	for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8, err9, err10} {
 		if p := Explain(err); p == nil || p.Reason != NoRole {
 			t.Errorf("%d: got %+v", i, p)
 		}
@@ -748,7 +860,9 @@ func TestWritesCheckNames(t *testing.T) {
 		_, err10 := client.CopySecret(t.Context(), "myvault", "a", tt[0], tt[1])
 		_, err11 := client.Purgeable(t.Context(), tt[0], Secret, tt[1])
 		err12 := client.Purge(t.Context(), tt[0], Secret, tt[1], DeletedItem{})
-		if err2 == nil || err3 == nil || err4 == nil || err5 == nil || err6 == nil || err7 == nil || err8 == nil || err9 == nil || err10 == nil || err11 == nil || err12 == nil {
+		err13 := client.DeleteListed(t.Context(), tt[0], inList(tt[1]))
+		err14 := client.Enable(t.Context(), tt[0], inList(tt[1]), false)
+		if err2 == nil || err3 == nil || err4 == nil || err5 == nil || err6 == nil || err7 == nil || err8 == nil || err9 == nil || err10 == nil || err11 == nil || err12 == nil || err13 == nil || err14 == nil {
 			t.Errorf("wrote %v", tt)
 		}
 	}
@@ -991,6 +1105,8 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 		"MakeCurrent":   {func(c *Client, _ Vault) error { return makeCurrent(t, c, "two", version) }, true, false},
 		"CopySecret":    {func(c *Client, _ Vault) error { return item(c.CopySecret(t.Context(), "myvault", "a", "myvault", "b")) }, true, false},
 		"DeleteSecret":  {func(c *Client, _ Vault) error { return c.DeleteSecret(t.Context(), "myvault", "a", Deletable{1, 90}) }, true, false},
+		"DeleteListed":  {func(c *Client, _ Vault) error { return c.DeleteListed(t.Context(), "myvault", inList("a")) }, true, false},
+		"Enable":        {func(c *Client, _ Vault) error { return c.Enable(t.Context(), "myvault", inList("a"), false) }, true, false},
 		"RecoverSecret": {func(c *Client, _ Vault) error { return c.Recover(t.Context(), "myvault", Secret, "old") }, false, false},
 		"PurgeSecret":   {func(c *Client, _ Vault) error { return purge(t, c, Secret, "old") }, true, false},
 		"recover a key": {func(c *Client, _ Vault) error { return c.Recover(t.Context(), "myvault", Key, "old-key") }, false, false},
@@ -1098,19 +1214,26 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 
 // An answer to a change can begin and never end: its headers come, and something
 // on the way holds the rest. A copy and an import do not give up on a change,
-// so they would wait for good. So a change has an end of its own, which a slow
-// Azure does not reach. After it nobody knows whether Azure has made the
-// change, and it is not sent again.
+// and neither does whoever changes several secrets, so they would wait for
+// good. So a change has an end of its own, which a slow Azure does not reach.
+// After it nobody knows whether Azure has made the change, and it is not sent
+// again.
 func TestAChangeWhoseAnswerNeverEnds(t *testing.T) {
 	item := func(_ Item, err error) error { return err }
-	for name, change := range map[string]func(context.Context, *Client) error{
-		"CreateSecret": func(ctx context.Context, c *Client) error {
+	for name, tt := range map[string]struct {
+		change func(context.Context, *Client) error
+		left   int // how many secrets the vault has once Azure has made it
+	}{
+		"CreateSecret": {func(ctx context.Context, c *Client) error {
 			return item(c.CreateSecret(ctx, "myvault", "b", "hunter2", Properties{Enabled: true}))
-		},
-		"CopySecret": func(ctx context.Context, c *Client) error {
+		}, 2},
+		"CopySecret": {func(ctx context.Context, c *Client) error {
 			return item(c.CopySecret(ctx, "myvault", "a", "myvault", "b"))
-		},
+		}, 2},
+		"DeleteListed": {func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", inList("a")) }, 0},
+		"Enable":       {func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", inList("a"), false) }, 1},
 	} {
+		change := tt.change
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				v := vault("myvault")
@@ -1137,8 +1260,52 @@ func TestAChangeWhoseAnswerNeverEnds(t *testing.T) {
 					<-ended
 				}
 				// Azure has made it all the same.
-				if len(az.wrote) != 1 || len(v.Secrets) != 2 {
+				if len(az.wrote) != 1 || len(v.Secrets) != tt.left {
 					t.Errorf("sent %v, and the vault has %d secrets", az.wrote, len(v.Secrets))
+				}
+			})
+		})
+	}
+}
+
+// slowly is an Azure that takes its time over each answer.
+type slowly struct {
+	*fakeazure.Azure
+	takes func(*http.Request) time.Duration
+}
+
+func (s slowly) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := s.Azure.RoundTrip(r)
+	select {
+	case <-time.After(s.takes(r)):
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	}
+	return resp, err
+}
+
+// The look at one of several secrets has two minutes, and so has its change.
+// If the two shared them, a look that was slow would leave the change what is
+// left, and Strongroom itself would cut off a change that Azure is making, so
+// that nobody knew what has come of it.
+func TestASlowLookLeavesTheChangeItsTime(t *testing.T) {
+	for name, change := range map[string]func(context.Context, *Client) error{
+		"DeleteListed": func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", inList("a")) },
+		"Enable":       func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", inList("a"), false) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				v := vault("myvault")
+				v.Secrets = []*fakeazure.Object{secret("a")}
+				az := slowly{fakeazure.New(v), func(r *http.Request) time.Duration {
+					if writes(r) {
+						return 20 * time.Second
+					}
+					return 55 * time.Second // twice: the vault is asked first which token it takes
+				}}
+				start := time.Now()
+				if err := change(t.Context(), New(&fakeCredential{}, egress.New(az))); err != nil {
+					t.Errorf("got %+v after %v", Explain(err), time.Since(start))
 				}
 			})
 		})
@@ -1147,26 +1314,30 @@ func TestAChangeWhoseAnswerNeverEnds(t *testing.T) {
 
 // A copy and an import also wait for what they read before they change
 // anything: the value that is to go to the other vault, and whether its name is
-// free there. Such an answer can stall like the one to a change, and nobody can
-// stop a copy before its next secret. So each of these reads has the same end.
-// Nothing was changed when it comes, so nobody has to wonder what Azure has
-// done: it did not answer.
+// free there. Whoever changes several secrets looks at each one first. Such an
+// answer can stall like the one to a change, and nobody can stop a copy before
+// its next secret. So each of these reads has the same end. Nothing was changed
+// when it comes, so nobody has to wonder what Azure has done: it did not
+// answer.
 func TestAReadForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 	item := func(_ Item, err error) error { return err }
 	copied := func(ctx context.Context, c *Client) error {
 		return item(c.CopySecret(ctx, "myvault", "a", "myvault", "b"))
 	}
 	versions := func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/secrets/b/versions") }
+	looks := func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/secrets/a/versions") }
 	for name, tt := range map[string]struct {
 		change func(context.Context, *Client) error
 		stuck  func(*http.Request) bool
-		read   bool // whether the other vault was asked for anything
+		read   bool // whether it is something else than the value that was not read
 	}{
 		"CopySecret, the value": {copied, func(r *http.Request) bool { return strings.Contains(r.URL.Path, "/secrets/a") }, false},
 		"CopySecret, the name":  {copied, versions, true},
 		"CreateSecret, the name": {func(ctx context.Context, c *Client) error {
 			return item(c.CreateSecret(ctx, "myvault", "b", "hunter2", Properties{Enabled: true}))
 		}, versions, true},
+		"DeleteListed, the versions": {func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", inList("a")) }, looks, true},
+		"Enable, the versions":       {func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", inList("a"), false) }, looks, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -1207,4 +1378,60 @@ func TestAReadForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Whoever changes several secrets reads the list of their vault first, and so
+// does a copy. Nobody can give up on those either, so a page of that list
+// that stalls has the same end. A long list that is only slow is read to its
+// end: the two minutes are for each page.
+func TestAListForAChangeWhoseAnswerNeverEnds(t *testing.T) {
+	many := func() *fakeazure.Vault {
+		v := vault("myvault")
+		for range 60 {
+			v.Secrets = append(v.Secrets, secret("s-"+fakeazure.VersionID()))
+		}
+		return v
+	}
+	for name, page := range map[string]string{"the first page": "", "a later page": "50"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				az := &losing{Azure: fakeazure.New(many()), lost: func(*http.Request) bool { return false }}
+				az.stuck = func(r *http.Request) bool {
+					return r.URL.Path == "/secrets" && r.URL.Query().Get("$skiptoken") == page
+				}
+				client := New(&fakeCredential{}, egress.New(az))
+				ctx, giveUp := context.WithCancel(t.Context())
+				defer giveUp()
+				start, ended := time.Now(), make(chan error, 1)
+				go func() {
+					got, err := client.Secrets(ctx, "myvault")
+					if got != nil {
+						t.Errorf("got %d secrets of a list without an end", len(got))
+					}
+					ended <- err
+				}()
+				select {
+				case err := <-ended:
+					if p := Explain(err); p == nil || p.Reason != Unreachable || !strings.Contains(p.Message, "did not answer in time") {
+						t.Errorf("got %+v from %T, want that Azure did not answer", p, err)
+					}
+					if took := time.Since(start).Truncate(time.Second); took != 2*time.Minute {
+						t.Errorf("it ended after %v, want 2 minutes", took)
+					}
+				case <-time.After(24 * time.Hour):
+					t.Error("it has not ended after a day")
+					giveUp()
+					<-ended
+				}
+			})
+		})
+	}
+	synctest.Test(t, func(t *testing.T) {
+		az := slowly{fakeazure.New(many()), func(*http.Request) time.Duration { return 50 * time.Second }}
+		start := time.Now()
+		got, err := New(&fakeCredential{}, egress.New(az)).Secrets(t.Context(), "myvault")
+		if took := time.Since(start); err != nil || len(got) != 60 || took < 3*time.Minute {
+			t.Errorf("a slow list: got %d secrets, %+v after %v", len(got), Explain(err), took)
+		}
+	})
 }

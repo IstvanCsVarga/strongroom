@@ -110,9 +110,17 @@ func errorCode(err error) string {
 	return body.Error.Code
 }
 
+// busy tells whether the answer is that too much is asked of Azure, or that
+// Azure is in trouble. That says nothing about what was asked for.
+func busy(err error) bool {
+	var refused *azcore.ResponseError
+	return errors.As(err, &refused) && (refused.StatusCode == http.StatusTooManyRequests || refused.StatusCode >= 500)
+}
+
 func explainResponse(refused *azcore.ResponseError) *Problem {
 	var body struct {
 		Error struct {
+			Code    string `json:"code"`
 			Message string `json:"message"`
 			Inner   struct {
 				Code string `json:"code"`
@@ -161,7 +169,9 @@ func explainResponse(refused *azcore.ResponseError) *Problem {
 		p.Reason = Disabled
 	case strings.HasPrefix(p.Message, "AKV10032"):
 		p.Reason = WrongTenant
-	case refused.StatusCode == http.StatusNotFound:
+	// Only Azure knows what is not there, and its errors have a code. A 404 of
+	// something on the way says nothing about a vault or what is in it.
+	case refused.StatusCode == http.StatusNotFound && body.Error.Code != "":
 		p.Reason = NotFound
 	case refused.StatusCode == http.StatusTooManyRequests:
 		p.Reason = Throttled

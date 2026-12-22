@@ -143,6 +143,73 @@ func TestWhatExpiresInTheDemo(t *testing.T) {
 	}
 }
 
+// "The web shop of development can go." Whoever tries the demo can switch
+// several secrets off and delete them, and sees what stays as it is and why.
+func TestSeveralChangesInTheDemo(t *testing.T) {
+	settings, err := store.Open(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := demo.Azure()
+	made.Delay = 0
+	var asked []app.Question
+	s := app.New(app.Options{Auth: &demo.Auth{}, HTTP: egress.New(made), Store: settings, Demo: true, Confirm: func(q app.Question) bool {
+		asked = append(asked, q)
+		return true
+	}})
+	if state := s.Start(t.Context()); !state.SignedIn {
+		t.Fatalf("not signed in: %+v", state)
+	}
+	all := func(vault string) (names []string) {
+		t.Helper()
+		page, err := s.Items(t.Context(), vault, azure.Secret, "")
+		if err != nil || page.Next != "" {
+			t.Fatalf("got %+v, %v", page, err)
+		}
+		for _, i := range page.Items {
+			names = append(names, i.Name)
+		}
+		return names
+	}
+	names := all("web-dev")
+	got, err := s.EnableSecrets(t.Context(), "web-dev", names, false)
+	if err != nil || len(got.Done) != 5 || !slices.Equal(got.Already, []string{"maps-api-key"}) || !slices.Equal(got.Managed, []string{"www-contoso-example"}) || got.Failed != "" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if len(asked) != 1 || asked[0].Title != "Switch off 5 secrets?" || !strings.Contains(asked[0].Text, "Already switched off, and left as they are: 1 (maps-api-key).") || !strings.Contains(asked[0].Text, "belong to a certificate: 1 (www-contoso-example).") {
+		t.Errorf("asked %+v", asked)
+	}
+	if _, err := s.Reveal(t.Context(), "web-dev", "cdn-purge-token", ""); err == nil {
+		t.Error("a secret that is switched off gives out its value")
+	}
+	got, err = s.EnableSecrets(t.Context(), "web-dev", got.Done, true)
+	if err != nil || len(got.Done) != 5 || len(asked) != 2 || asked[1].Title != "Switch on 5 secrets?" {
+		t.Fatalf("got %+v, %v after %+v", got, err, asked)
+	}
+
+	got, err = s.DeleteSecrets(t.Context(), "web-dev", names)
+	if err != nil || len(got.Done) != 6 || !slices.Equal(got.Managed, []string{"www-contoso-example"}) || got.Failed != "" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if len(asked) != 3 || asked[2].Title != "Delete 6 secrets?" || !strings.Contains(asked[2].Text, "For 90 days they can be brought back.") || !strings.Contains(asked[2].Text, "belong to a certificate: 1 (www-contoso-example).") {
+		t.Errorf("asked %+v", asked)
+	}
+	if left := all("web-dev"); !slices.Equal(left, []string{"www-contoso-example"}) {
+		t.Errorf("the vault has %q", left)
+	}
+	if gone, err := s.DeletedSecrets(t.Context(), "web-dev"); err != nil || len(gone) != 6 {
+		t.Errorf("deleted are %+v, %v", gone, err)
+	}
+
+	// The vault for staging can only be read. It says so at the first secret,
+	// and no other one is tried.
+	names = all("payments-stg")
+	got, err = s.DeleteSecrets(t.Context(), "payments-stg", names[:3])
+	if err != nil || len(got.Done) != 0 || got.Failed != names[0] || !slices.Equal(got.Rest, names[1:3]) || got.Problem == nil || got.Problem.Reason != azure.NoRole {
+		t.Errorf("got %+v, %v", got, err)
+	}
+}
+
 // "The new region needs the same secrets." Whoever tries the demo can copy what
 // one vault shows into the empty one, and sees what stays behind and why.
 func TestACopyInTheDemo(t *testing.T) {

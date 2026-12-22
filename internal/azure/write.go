@@ -289,6 +289,40 @@ func (c *Client) UpdateSecret(ctx context.Context, vault, name, version string, 
 	return i, nil
 }
 
+// Enable switches the current version of a secret on or off, and sends nothing
+// else about it. It is for one of several secrets that a list of the vault has
+// had, and that the user was asked about as they were in listed, so the look
+// at it and the switch have two minutes each, as with DeleteListed. Nothing is
+// sent for a secret that is switched so already, nor for one that belongs to a
+// certificate, has changed since the list, or has two newest versions from the
+// same second: each of them is a NotChanged.
+func (c *Client) Enable(ctx context.Context, vault string, listed Item, enabled bool) error {
+	looking, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	name := listed.Name
+	versions, err := c.Versions(looking, vault, Secret, name)
+	switch {
+	case err != nil:
+		return late(looking, err)
+	case len(versions) == 0:
+		return gone(vault, name)
+	case versions[0].Managed:
+		return &NotChanged{Err: fmt.Errorf("%s belongs to a certificate, and Strongroom leaves those as they are", name), Managed: true}
+	// As for older: Azure lists versions from the same second in an order of its own.
+	case len(versions) > 1 && versions[0].Created.Equal(versions[1].Created):
+		return &NotChanged{Err: fmt.Errorf("the two newest versions of %s are from the same second, and only a value would tell which of them is the current one. Open the secret and change the version that you mean", name), Tied: true}
+	case versions[0].Enabled == enabled:
+		return &NotChanged{Err: fmt.Errorf("%s is like that already", name), Already: true}
+	}
+	if err := unlike(listed, versions[0]); err != nil {
+		return err
+	}
+	change, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	_, err = c.UpdateSecret(change, vault, name, versions[0].Version, Properties{Enabled: !enabled}, Properties{Enabled: enabled})
+	return err
+}
+
 // changedDate returns nil if there is nothing to change, and the SDK's null if
 // the date should go.
 func changedDate(from, to *time.Time) *time.Time {
