@@ -11,8 +11,8 @@ const all = "It has KEY_VAULT_NAME, AZURE_SUBSCRIPTION_ID and AZURE_TENANT_ID se
 const button = () => screen.getByRole("button", { name: "Open a terminal for this vault" });
 /** said is what the open vault says has come of it, as a screen reader hears it. */
 const said = (vault: string) => [...within(screen.getByRole("tabpanel", { name: vault })).getByRole("status").querySelectorAll("p")].map((p) => p.textContent);
-/** press is Ctrl and the key left of the 1, whatever it types. */
-const press = (more = {}, on: Element = document.body) => fireEvent.keyDown(on, { key: "`", code: "Backquote", ctrlKey: true, ...more });
+/** press is Ctrl and T. */
+const press = (more = {}, on: Element = document.body) => fireEvent.keyDown(on, { key: "t", code: "KeyT", ctrlKey: true, ...more });
 const rightClick = (user: UserEvent, target: Element) => user.pointer({ keys: "[MouseRight]", target });
 const vault = (name: string) => within(screen.getByRole("navigation", { name: "Vaults" })).getByRole("button", { name });
 const entries = () => within(screen.getByRole("menu")).getAllByRole("menuitem").map((e) => e.textContent);
@@ -22,7 +22,7 @@ const tabs = () => screen.queryAllByRole("tab").map((t) => `${t.textContent}${t.
 // The page names the vault and nothing else. Go says which names the terminal has.
 test("an open vault has a button that opens a terminal for it", async () => {
   const user = await open("payments-prod");
-  expect(button().title).toBe("Open a terminal for this vault (Ctrl+`)");
+  expect(button().title).toBe("Open a terminal for this vault (Ctrl+T)");
   expect(button().textContent).toBe("");
   expect(screen.getByRole("button", { name: "Open in the Azure portal" }).nextElementSibling).toBe(button());
   await user.click(button());
@@ -70,7 +70,7 @@ test("a terminal that does not open says why, as the portal does", async () => {
   await waitFor(() => expect(said("payments-prod")).toEqual([]));
 });
 
-test("Ctrl and ` open a terminal for the vault in front", async () => {
+test("Ctrl and T open a terminal for the vault in front", async () => {
   const user = await open("payments-prod");
   await user.click(vault("web-prod"));
   await screen.findByRole("tabpanel", { name: "web-prod" });
@@ -78,14 +78,14 @@ test("Ctrl and ` open a terminal for the vault in front", async () => {
   expect(press()).toBe(false); // the key is taken: the web view does nothing else with it
   expect(go.OpenTerminal.mock.calls).toEqual([["web-prod"]]);
   await waitFor(() => expect(said("web-prod")).toEqual([`A terminal opens for web-prod. ${all}`]));
-  // It is the place of the key that counts, not what it types.
-  press({ key: "0" }); // a Hungarian keyboard
-  press({ key: "Dead" }); // a German one
-  press({ key: "ё" }); // a Russian one
-  expect(go.OpenTerminal.mock.calls).toEqual([["web-prod"], ["web-prod"], ["web-prod"], ["web-prod"]]);
-  // Other keys are other shortcuts, or none.
-  for (const other of [{ ctrlKey: false }, { shiftKey: true }, { altKey: true }, { ctrlKey: false, metaKey: true }, { key: "1", code: "Digit1" }]) expect(press(other), JSON.stringify(other)).toBe(true);
-  expect(go.OpenTerminal).toHaveBeenCalledTimes(4);
+  // As for the other shortcuts, it is the key that has the T on a keyboard with Latin letters.
+  press({ key: "T" }); // with Caps Lock
+  press({ key: "е" }); // a Russian keyboard
+  expect(go.OpenTerminal.mock.calls).toEqual([["web-prod"], ["web-prod"], ["web-prod"]]);
+  // Other keys are other shortcuts, or none. The key left of the 1 types a 0 on a Hungarian keyboard, and Ctrl+0 is the size of the page.
+  const others = [{ ctrlKey: false }, { shiftKey: true }, { altKey: true }, { ctrlKey: false, metaKey: true }, { key: "y", code: "KeyY" }, { key: "`", code: "Backquote" }, { key: "0", code: "Backquote" }];
+  for (const other of others) expect(press(other), JSON.stringify(other)).toBe(true);
+  expect(go.OpenTerminal).toHaveBeenCalledTimes(3);
 });
 
 test("the shortcut waits behind a dialog, and works from a text field as the others do", async () => {
@@ -104,8 +104,7 @@ test("the shortcut waits behind a dialog, and works from a text field as the oth
   expect(go.OpenTerminal).toHaveBeenCalledTimes(1);
 });
 
-// ⌘ and ` go from window to window there, which is the system's to do.
-test("on a Mac it is Ctrl as well", async () => {
+test("on a Mac it is ⌘ and T", async () => {
   vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)" });
   vi.resetModules(); // the page asks once which system it is on, when it loads
   const { default: App } = await import("./App");
@@ -113,13 +112,14 @@ test("on a Mac it is Ctrl as well", async () => {
   render(createElement(App));
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   await user.click(await screen.findByRole("button", { name: "payments-prod" }));
-  expect(button().title).toBe("Open a terminal for this vault (⌃`)");
-  expect(press({ ctrlKey: false, metaKey: true })).toBe(true);
+  expect(button().title).toBe("Open a terminal for this vault (⌘T)");
+  expect(press()).toBe(true); // Ctrl and T swap two letters in a text field there
   expect(go.OpenTerminal).not.toHaveBeenCalled();
-  expect(press()).toBe(false);
+  expect(press({ ctrlKey: false, metaKey: true })).toBe(false);
   expect(go.OpenTerminal.mock.calls).toEqual([["payments-prod"]]);
   await rightClick(user, vault("payments-prod"));
-  expect(within(entry("Open a terminal")).getByText("⌃`")).toBeTruthy();
+  expect(within(entry("Open a terminal")).getByText("⌘T")).toBeTruthy();
+  expect(entry("Open a terminal").getAttribute("aria-keyshortcuts")).toBe("Meta+T");
 });
 
 test("the menu of a vault opens a terminal for it, and does not open the vault", async () => {
@@ -143,8 +143,8 @@ test("the menu of a vault opens a terminal for it, and does not open the vault",
 test("the menu names the shortcut for the vault in front", async () => {
   const user = await open("payments-prod");
   await rightClick(user, vault("payments-prod"));
-  expect(entry("Open a terminal").getAttribute("aria-keyshortcuts")).toBe("Control+`");
-  expect(within(entry("Open a terminal")).getByText("Ctrl+`")).toBeTruthy();
+  expect(entry("Open a terminal").getAttribute("aria-keyshortcuts")).toBe("Control+T");
+  expect(within(entry("Open a terminal")).getByText("Ctrl+T")).toBeTruthy();
   await user.keyboard("{Escape}");
   await rightClick(user, vault("web-prod"));
   expect(entry("Open a terminal").getAttribute("aria-keyshortcuts")).toBeNull();

@@ -11,7 +11,7 @@ import { DeletedDialog } from "./DeletedDialog";
 import { Details, type Removal, type Restoring } from "./Details";
 import { Edge, sizes, useDragged } from "./Edge";
 import { moment } from "./format";
-import { enter, mac, shortcut, useKeys, useSearch, useWhen } from "./hooks";
+import { enter, shortcut, useKeys, useSearch, useWhen } from "./hooks";
 import * as Icon from "./icons";
 import { ImportDialog, some } from "./ImportDialog";
 import { id, kinds, plural, sorted, together, useItems, type Column, type Order } from "./items";
@@ -365,8 +365,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
           "mod+f": () => enter(search.current),
           "mod+r": refresh,
           f5: refresh,
-          // Ctrl on a Mac as well: ⌘ and ` go from window to window there.
-          [mac ? "ctrl+`" : "mod+`"]: terminal,
+          "mod+t": terminal,
           escape: () => (selected || sought || several ? select("") : setQuery("")),
         }
       : {},
@@ -436,7 +435,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
               <Icon.Outside />
             </button>
           )}
-          <button className="quiet" aria-label="Open a terminal for this vault" title={`Open a terminal for this vault (${shortcut("ctrl", "`")})`} onClick={terminal}>
+          <button className="quiet" aria-label="Open a terminal for this vault" title={`Open a terminal for this vault (${shortcut("mod", "T")})`} onClick={terminal}>
             <Icon.Terminal />
           </button>
         </header>

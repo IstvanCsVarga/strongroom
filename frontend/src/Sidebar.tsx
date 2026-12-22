@@ -266,7 +266,7 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare
             [
               { label: "Compare with another vault…", ...copies, run: () => compare(menu.vault) },
               listed(menu.vault) && { label: "Open in the Azure portal", run: () => void service.OpenPortal(menu.vault, Kind.$zero, "").then(null, app.fail) },
-              { label: "Open a terminal", ...copies, ...(menu.vault.toLowerCase() === active && { keys: ["ctrl", "`"] }), run: () => void service.OpenTerminal(menu.vault).then(null, app.fail) },
+              { label: "Open a terminal", ...copies, ...(menu.vault.toLowerCase() === active && { keys: ["mod", "T"] }), run: () => void service.OpenTerminal(menu.vault).then(null, app.fail) },
             ],
             [!exact && all.length > 0 && { label: `Look inside all vaults${wanted && ` for ${wanted}`}`, run: inside }],
           ]}

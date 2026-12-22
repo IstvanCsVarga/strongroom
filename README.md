@@ -123,7 +123,7 @@ Use Ctrl instead of ⌘ on Windows and Linux.
 | ⌘A | Select everything that the list shows, while the list has the keyboard |
 | ⌘ or ⇧ with a click, ⇧ with ↑ or ↓ | Select several rows |
 | ⌘W | Close the vault |
-| ⌃` | Open a terminal for the open vault. This one is Ctrl on every system, with the key left of the 1, whatever that types |
+| ⌘T | Open a terminal for the open vault |
 | ⌘, | Settings |
 | ⇧F10 | The menu that a right click opens |
 
