@@ -6,9 +6,11 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/IstvanCsVarga/strongroom/internal/azure"
+	"github.com/IstvanCsVarga/strongroom/internal/egress"
 	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
 )
 
@@ -177,5 +179,65 @@ func TestAllowMeTellsWhatAzureSays(t *testing.T) {
 	}
 	if len(f.changes()) != 1 {
 		t.Errorf("sent %v", f.changes())
+	}
+}
+
+// One access policy at a time. A second change would look at the entry as it
+// was before the first one, so what one of them adds could be lost. While the
+// first is on its way, a second one looks at nothing, asks nobody and sends
+// nothing. It can go once the first has ended, whatever came of it.
+func TestAllowMeOneAtATime(t *testing.T) {
+	f := start(t, "")
+	again := func(when string) {
+		before := len(f.azure.Requests())
+		for _, vault := range []string{"payments-dev", "payments-prod"} {
+			got, err := f.AllowMe(t.Context(), vault, ticks(azure.Want{Kind: azure.Key, Level: azure.Read}))
+			if got != nil || reason(err) != azure.Other || !strings.Contains(err.Error(), "is being changed already") {
+				t.Errorf("%s, %s: got %+v, %v", when, vault, got, err)
+			}
+		}
+		if sent := f.azure.Requests()[before:]; len(sent) != 0 {
+			t.Errorf("%s: asked Azure for %v", when, sent)
+		}
+	}
+	var out atomic.Bool
+	let := make(chan struct{})
+	close(let)
+	f.o.HTTP = egress.New(slow{f.azure, "/accessPolicies/add", func() {
+		if out.CompareAndSwap(false, true) {
+			again("while the change is out")
+		}
+	}, let})
+	f.Start(t.Context())
+	dev := f.refusing()
+	f.answer = func(Question) bool {
+		f.answer = nil
+		again("while the question is open")
+		return true
+	}
+	got, err := f.AllowMe(t.Context(), "payments-dev", ticks(azure.Want{Kind: azure.Secret, Level: azure.Read}))
+	if err != nil || got == nil || !got.Changed {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if len(f.changes()) != 1 || len(f.questions) != 1 || !out.Load() || len(dev.Policies) != 1 || len(dev.Policies[0].Permissions["keys"]) != 0 {
+		now, _ := json.Marshal(dev.Policies)
+		t.Errorf("sent %v after asking %+v, now %s", f.changes(), f.questions, now)
+	}
+
+	// The next one can go once the first has ended: after Azure's yes, after the
+	// user's no, and after Azure's no.
+	keys := ticks(azure.Want{Kind: azure.Key, Level: azure.Read})
+	f.answer = func(Question) bool { return false }
+	if got, err := f.AllowMe(t.Context(), "payments-dev", keys); got != nil || err != nil || len(f.questions) != 2 {
+		t.Errorf("after a yes: got %+v, %v after asking %+v", got, err, f.questions)
+	}
+	f.answer = nil
+	f.azure.Change(func() { dev.Manages = []string{fakeazure.PlainReader} })
+	if got, err := f.AllowMe(t.Context(), "payments-dev", keys); got != nil || reason(err) != azure.NotAllowed || len(f.questions) != 3 {
+		t.Errorf("after a no of the user's: got %+v, %v after asking %+v", got, err, f.questions)
+	}
+	f.azure.Change(func() { dev.Manages = nil })
+	if got, err := f.AllowMe(t.Context(), "payments-dev", keys); err != nil || got == nil || !got.Changed || len(dev.Policies[0].Permissions["keys"]) != 2 {
+		t.Errorf("after a no of Azure's: got %+v, %v", got, err)
 	}
 }

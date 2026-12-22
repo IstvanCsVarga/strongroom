@@ -26,6 +26,7 @@ type connection struct {
 	creating   sync.Mutex // held while secrets are copied to another vault or imported from a file, and while several are deleted or switched
 	comparing  sync.Mutex // held while the values of two vaults are compared
 	activating sync.Mutex // held while the user is asked about a role, and while Azure is asked to activate it
+	allowing   sync.Mutex // held from the look at the user's access policy until Azure has answered to its change
 
 	mu       sync.Mutex
 	vaults   []azure.Vault

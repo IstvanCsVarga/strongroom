@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 
@@ -28,6 +29,12 @@ func (s *Service) AllowMe(ctx context.Context, vault string, wants []azure.Want)
 	if err != nil {
 		return nil, err
 	}
+	// One at a time: a second change would look at the entry as it was before
+	// the first one, and what one of the two adds could be lost.
+	if !c.allowing.TryLock() {
+		return nil, s.fail(c, errors.New("an access policy is being changed already. Wait for what Azure says about it"))
+	}
+	defer c.allowing.Unlock()
 	who := c.session.Account
 	seen, err := c.azure.OwnPolicy(ctx, v, who, wants)
 	if err != nil {
