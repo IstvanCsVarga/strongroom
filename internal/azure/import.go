@@ -63,7 +63,9 @@ type Importable struct {
 }
 
 var (
-	errNoFile  = &finding{Other, "the file is neither a PFX file that holds a certificate with its private key, nor PEM"}
+	// Strongroom does not read every PFX file that there is, so this does not
+	// say what the file is.
+	errNoFile  = &finding{Other, "Strongroom cannot read the file as a PFX file with a certificate and its private key, nor as PEM"}
 	errTooSlow = &finding{Other, "the file takes too long to open, so Strongroom has given up on it"}
 )
 

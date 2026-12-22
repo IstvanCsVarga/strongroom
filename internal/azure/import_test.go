@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -47,6 +48,16 @@ var chosen = func() Importable {
 	key := ecKey(elliptic.P256())
 	return must(OpenCertificate(context.Background(), must(pkcs12.Modern.Encode(key, signed(key, nil), nil, "hunter2")), "hunter2"))
 }()
+
+// indefinite is a PKCS #12 file whose outermost part says where it ends, and
+// not how long it is.
+func indefinite(file []byte) []byte {
+	var whole asn1.RawValue
+	if rest, err := asn1.Unmarshal(file, &whole); err != nil || len(rest) != 0 {
+		panic(err)
+	}
+	return slices.Concat([]byte{0x30, 0x80}, whole.Bytes, []byte{0, 0})
+}
 
 // thumbprint is how Strongroom shows the SHA-256 of a certificate.
 func thumbprint(c *x509.Certificate) string {
@@ -199,13 +210,17 @@ func TestOpenCertificateRefuses(t *testing.T) {
 		file []byte
 		want string
 	}{
-		"nothing":             {nil, "neither"},
-		"something else":      {[]byte("hunter2 hunter2 hunter2"), "neither"},
-		"a certificate alone": {cert.Raw, "neither"},
-		"half a PFX":          {pfx[:len(pfx)/2], "neither"},
-		"a PFX and more":      {append(slices.Clone(pfx), 0), "neither"},
-		"too much":            {bytes.Repeat([]byte("hunter2 "), CertificateFileSize/8+1), "larger than 1 MiB"},
-		"too much PEM":        {[]byte(asPEM(key, cert) + strings.Repeat("hunter2\n", CertificateFileSize/8)), "larger than 1 MiB"},
+		"nothing":             {nil, "cannot read the file as a PFX file"},
+		"something else":      {[]byte("hunter2 hunter2 hunter2"), "cannot read the file as a PFX file"},
+		"a certificate alone": {cert.Raw, "cannot read the file as a PFX file"},
+		"half a PFX":          {pfx[:len(pfx)/2], "cannot read the file as a PFX file"},
+		"a PFX and more":      {append(slices.Clone(pfx), 0), "cannot read the file as a PFX file"},
+		// Firefox writes a PFX file in a form that says where a part ends and
+		// not how long it is, which Strongroom does not read. Such a file is a
+		// PFX file all the same, and the error does not say that it is none.
+		"a PFX as Firefox writes it": {indefinite(pfx), "cannot read the file as a PFX file"},
+		"too much":                   {bytes.Repeat([]byte("hunter2 "), CertificateFileSize/8+1), "larger than 1 MiB"},
+		"too much PEM":               {[]byte(asPEM(key, cert) + strings.Repeat("hunter2\n", CertificateFileSize/8)), "larger than 1 MiB"},
 
 		"PEM without a key":              {[]byte(asPEM(nil, cert)), "no private key"},
 		"PEM without a certificate":      {[]byte(asPEM(key)), "no certificate"},
@@ -238,12 +253,18 @@ func TestOpenCertificateRefuses(t *testing.T) {
 		"a PFX with two for the key":       {must(pkcs12.Modern.Encode(key, cert, []*x509.Certificate{again}, "")), "more than one certificate in the file belongs"},
 		"a PFX with eleven certificates":   {must(pkcs12.Modern.Encode(key, cert, many, "")), "more than 10 certificates"},
 		"a PFX with a key of another kind": {must(pkcs12.Modern.Encode(edKey, edCert, nil, "")), "neither an RSA nor an EC key"},
-		"a PFX of certificates only":       {must(pkcs12.Modern.EncodeTrustStore([]*x509.Certificate{cert}, "")), "neither"},
+		"a PFX of certificates only":       {must(pkcs12.Modern.EncodeTrustStore([]*x509.Certificate{cert}, "")), "cannot read the file as a PFX file"},
 	} {
 		got, err := OpenCertificate(t.Context(), tt.file, "")
 		if p := Explain(err); p == nil || p.Reason != Other || !strings.Contains(p.Message, tt.want) || strings.Contains(err.Error(), "hunter2") || !reflect.DeepEqual(got, Importable{}) {
 			t.Errorf("%s: got %+v, %+v, want something about %q", name, got, p, tt.want)
 		}
+	}
+	// Neither does it for a PFX file that has nothing to check its password
+	// with, and that somebody types a password for.
+	_, err := OpenCertificate(t.Context(), must(pkcs12.Passwordless.Encode(key, cert, nil, "")), "hunter2")
+	if p := Explain(err); p == nil || p.Reason != Other || !strings.Contains(p.Message, "cannot read the file as a PFX file") || strings.Contains(p.Message, "hunter2") {
+		t.Errorf("a PFX without a check for its password: got %+v", p)
 	}
 	// Ten certificates are not too many.
 	if got, err := OpenCertificate(t.Context(), []byte(asPEM(key, append([]*x509.Certificate{cert}, many[1:]...)...)), ""); err != nil || got.Others != 9 {
@@ -297,7 +318,7 @@ func TestOpeningACertificateThatBreaksTheReader(t *testing.T) {
 	openPFX = func([]byte, string) (any, *x509.Certificate, []*x509.Certificate, error) { panic("hunter2") }
 	_, err := OpenCertificate(t.Context(), file, "")
 	openPFX = pkcs12.DecodeChain
-	if p := Explain(err); p == nil || p.Reason != Other || !strings.Contains(p.Message, "neither") || strings.Contains(err.Error(), "hunter2") {
+	if p := Explain(err); p == nil || p.Reason != Other || !strings.Contains(p.Message, "cannot read the file") || strings.Contains(err.Error(), "hunter2") {
 		t.Errorf("got %+v", p)
 	}
 	// And the next file is opened.

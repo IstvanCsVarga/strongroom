@@ -250,13 +250,13 @@ func TestChooseCertificateFile(t *testing.T) {
 		"site.pem":         {asPEM(t, key, cert), CertificateFile{"site.pem", "pem", false}, ""},
 		"no ending":        {asPEM(t, key, cert), CertificateFile{"no ending", "pem", false}, ""},
 		"a\u202eb.pfx":     {asPFX(t, key, cert, ""), CertificateFile{"", "pfx", false}, ""},
-		"notes.pem":        {[]byte("hunter2"), CertificateFile{}, "neither"},
+		"notes.pem":        {[]byte("hunter2"), CertificateFile{}, "cannot read the file as a PFX file"},
 		"alone.pem":        {asPEM(t, key), CertificateFile{}, "no certificate"},
 		"large.pfx":        {make([]byte, azure.CertificateFileSize+1), CertificateFile{}, "larger than 1 MiB"},
 		"much larger.pfx":  {make([]byte, 5*azure.CertificateFileSize), CertificateFile{}, "larger than 1 MiB"},
 		"just enough.pem":  {append(asPEM(t, key, cert), make([]byte, azure.CertificateFileSize-len(asPEM(t, key, cert)))...), CertificateFile{"just enough.pem", "pem", false}, ""},
 		"somebody's.pem":   {asPEM(t, signedFileKey(t), cert), CertificateFile{}, "belongs"},
-		"empty.pfx":        {nil, CertificateFile{}, "neither"},
+		"empty.pfx":        {nil, CertificateFile{}, "cannot read the file as a PFX file"},
 		"with a chain.pem": {asPEM(t, key, cert, cert), CertificateFile{}, "more than one certificate"},
 	} {
 		f.picks(t, name, tt.file)
