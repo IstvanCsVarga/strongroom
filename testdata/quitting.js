@@ -29,19 +29,16 @@ run(async () => {
   await find("[role=gridcell].name", "smtp-password");
 
   await copy("sandbox");
-  await report("quit");
-  await report("press Cancel");
+  await report("quit, press Cancel");
   await report(`after quitting: ${await copied()}`);
 
   await copy("web-dev");
-  await report("close");
-  await report("press Cancel at once");
+  await report("close, press Cancel at once");
   await report(`after closing: ${await copied()}`);
 
   // After a yes the app is gone, and this page with it. It only gets further
   // if the app has stayed.
   await copy("web-stg");
-  await report("quit");
-  await report("press Quit");
+  await report("quit, press Quit");
   await report(`after a yes: ${await copied()}`);
 });

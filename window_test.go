@@ -97,6 +97,24 @@ type reports struct{ fstest.MapFS }
 
 func (r reports) Open(name string) (fs.File, error) {
 	if text, ok := strings.CutPrefix(name, "report/"); ok && path.Ext(text) != ".html" {
+		// What quits or closes also answers the question that comes of it. On
+		// Windows the next request of the page did not always arrive while that
+		// question was open, and then nobody could answer it.
+		if rest, ok := strings.CutPrefix(text, "quit, "); ok {
+			fmt.Println("quit")
+			application.Get().Quit() // as the menu does it
+			text = rest
+		}
+		// This is Wails' own way to close a window. It begins where Wails has
+		// heard of the button of the window, so what each system does between
+		// that button and Wails is not tried here.
+		if rest, ok := strings.CutPrefix(text, "close, "); ok {
+			fmt.Println("close")
+			for _, window := range application.Get().Window.GetAll() {
+				window.Close()
+			}
+			text = rest
+		}
 		if button, ok := strings.CutPrefix(text, "press "); ok {
 			text = "asked before " + button + ": " + press(button)
 		}
@@ -120,18 +138,6 @@ func (r reports) Open(name string) (fs.File, error) {
 		if key, ok := strings.CutPrefix(text, "key "); ok {
 			if err := pressing.Key(key); err != nil {
 				text += ": " + err.Error()
-			}
-		}
-		// As the menu does it.
-		if text == "quit" {
-			application.Get().Quit()
-		}
-		// This is Wails' own way to close a window. It begins where Wails has
-		// heard of the button of the window, so what each system does between
-		// that button and Wails is not tried here.
-		if text == "close" {
-			for _, window := range application.Get().Window.GetAll() {
-				window.Close()
 			}
 		}
 		fmt.Println(strings.ReplaceAll(text, "\n", " "))
