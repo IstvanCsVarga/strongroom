@@ -6,6 +6,7 @@
 package terminal
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -253,8 +254,14 @@ func bare(err error) error {
 func open(s System, v Values, start func(Plan) error) (set []string, err error) {
 	file := ""
 	if s.OS != "windows" {
-		var dir string
-		if dir, err = os.MkdirTemp(s.Temp, "strongroom-terminal-"); err != nil {
+		// Some terminals only ask a program that runs already for a window.
+		// That one is in another folder, where a path from the folder that
+		// Strongroom is in leads nowhere.
+		var temp, dir string
+		if temp, err = filepath.Abs(cmp.Or(s.Temp, os.TempDir())); err == nil {
+			dir, err = os.MkdirTemp(temp, "strongroom-terminal-")
+		}
+		if err != nil {
 			return nil, fmt.Errorf("could not make a folder for the terminal's script: %w", bare(err))
 		}
 		file = filepath.Join(dir, "strongroom.command") // macOS knows by this ending that it is for a terminal

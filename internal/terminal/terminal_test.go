@@ -373,6 +373,35 @@ func TestTheScriptIsForTheUserAlone(t *testing.T) {
 	}
 }
 
+// Some terminals only ask a program that runs already for a window, and that
+// one is in another folder. A path from where Strongroom is would lead nowhere
+// there, so the script is named by its full path, also if the folder for
+// temporary files is not.
+func TestTheScriptHasAFullPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no script")
+	}
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", "tmp")
+	for _, temp := range []string{"", "tmp"} {
+		s := on("darwin", nil)
+		s.Temp = temp
+		_, err := open(s, listed, func(p Plan) error {
+			script := p.Args[0]
+			if _, err := os.Stat(script); err != nil || !filepath.IsAbs(script) {
+				t.Errorf("in %q: the script is %q, %v", temp, script, err)
+			}
+			return errors.New("nothing was started")
+		})
+		if left := folders(t, "tmp"); err == nil || len(left) != 0 {
+			t.Errorf("in %q: got %v, and left behind %v", temp, err, left)
+		}
+	}
+}
+
 func TestNothingIsLeftOfATerminalThatDoesNotStart(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has no script")
