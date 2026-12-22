@@ -39,7 +39,7 @@ A name that Strongroom does not know changes nothing. What it makes of a name th
 
 | Name | What counts |
 |---|---|
-| `AppID` or `AppTenant` | Nobody can sign in with the browser. The window says that the rules name an app that Strongroom cannot use. That is also so if only one of the two is there |
+| `AppID` or `AppTenant` | Nobody can sign in with the browser. The window says that the rules name an app that Strongroom cannot use. That is also so if only one of the two is there, and the window then says which one is missing |
 | `Updates` | `off` |
 | `ClipboardSeconds` | 10 seconds, the shortest time that the settings offer |
 | `FilesWithSecrets` | No files with secrets |

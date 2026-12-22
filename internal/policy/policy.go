@@ -69,14 +69,21 @@ func understand(values map[string]any) Rules {
 		// The two count together, or not at all.
 		r.App = true
 		id, in := identifier(id), identifier(in)
-		if id == "" {
+		if id == "" && named {
 			unclear = append(unclear, appID)
 		}
-		if in == "" {
+		if in == "" && placed {
 			unclear = append(unclear, appTenant)
 		}
 		if id != "" && in != "" {
 			r.AppID, r.AppTenant = id, in
+		}
+		// One that is not there was not set in a way that nobody understands.
+		if there, missing := appID, appTenant; named != placed {
+			if placed {
+				there, missing = appTenant, appID
+			}
+			r.Unclear = "Your organization has set " + there + " without " + missing + ", and the two only count together, so nobody can sign in with the browser."
 		}
 	}
 	if v, ok := values[updates]; ok {
@@ -106,7 +113,7 @@ func understand(values map[string]any) Rules {
 	}
 
 	if len(unclear) > 0 {
-		r.Unclear = "Your organization has set " + list(unclear) + " in a way that Strongroom does not understand, so the strictest counts there."
+		r.Unclear = also(r.Unclear, "Your organization has set "+list(unclear)+" in a way that Strongroom does not understand, so the strictest counts there.")
 	}
 	return r
 }

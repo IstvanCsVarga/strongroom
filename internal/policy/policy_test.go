@@ -74,8 +74,8 @@ func TestWhatIsNotUnderstoodIsTheStrictest(t *testing.T) {
 	}{
 		{"an app that is no GUID", values{"AppID": "strongroom", "AppTenant": tenant}, Rules{App: true}, []string{"AppID"}},
 		{"a tenant that is none", values{"AppID": app, "AppTenant": "contoso.com"}, Rules{App: true}, []string{"AppTenant"}},
-		{"an app without its tenant", values{"AppID": app}, Rules{App: true}, []string{"AppTenant"}},
-		{"a tenant without its app", values{"AppTenant": tenant}, Rules{App: true}, []string{"AppID"}},
+		{"an app without its tenant", values{"AppID": app}, Rules{App: true}, []string{"AppID", "AppTenant"}},
+		{"a tenant without its app", values{"AppTenant": tenant}, Rules{App: true}, []string{"AppID", "AppTenant"}},
 		{"an app that is empty", values{"AppID": "", "AppTenant": ""}, Rules{App: true}, []string{"AppID", "AppTenant"}},
 		{"an app with a space", values{"AppID": app + " ", "AppTenant": tenant}, Rules{App: true}, []string{"AppID"}},
 		{"an app in braces", values{"AppID": "{" + app + "}", "AppTenant": tenant}, Rules{App: true}, []string{"AppID"}},
@@ -120,6 +120,33 @@ func TestWhatIsNotUnderstoodIsTheStrictest(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The two names of the app only count together. Where one of them is missing,
+// the sentence says so, and not that the organization has set it.
+func TestHalfAnApp(t *testing.T) {
+	const (
+		noTenant = "Your organization has set AppID without AppTenant, and the two only count together, so nobody can sign in with the browser."
+		noApp    = "Your organization has set AppTenant without AppID, and the two only count together, so nobody can sign in with the browser."
+	)
+	for _, tt := range []struct {
+		values map[string]any
+		want   Rules
+	}{
+		{map[string]any{"AppID": app}, Rules{App: true, Unclear: noTenant}},
+		{map[string]any{"AppTenant": tenant}, Rules{App: true, Unclear: noApp}},
+		// What is there can be wrong as well, and that is told of it alone.
+		{map[string]any{"AppID": "strongroom"}, Rules{App: true, Unclear: noTenant + " Your organization has set AppID in a way that Strongroom does not understand, so the strictest counts there."}},
+		{map[string]any{"AppTenant": nil, "Updates": "maybe"}, Rules{App: true, Updates: Off, Unclear: noApp + " Your organization has set AppTenant and Updates in a way that Strongroom does not understand, so the strictest counts there."}},
+	} {
+		if got := understand(tt.values); got != tt.want {
+			t.Errorf("%v: got %+v, want %+v", tt.values, got, tt.want)
+		}
+	}
+	// Where both are there, nothing is missing.
+	if got := understand(map[string]any{"AppID": app, "AppTenant": "contoso.com"}); strings.Contains(got.Unclear, "without") || !strings.Contains(got.Unclear, "has set AppTenant in a way") {
+		t.Errorf("both, and one of them wrong: says %q", got.Unclear)
 	}
 }
 
