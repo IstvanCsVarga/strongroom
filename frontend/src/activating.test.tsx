@@ -971,6 +971,33 @@ test("if the role is not among those that Go finds then, another one is chosen, 
   expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Ee33Ff", 120, "on call"]);
 });
 
+// The first role is chosen until the user chooses, and it may not be the first one any more when the roles are read again.
+test("the role that the dialog showed as chosen stays the chosen one when the roles are read again, also if the user never chose it", async () => {
+  const reader = role("Key Vault Reader", { handle: "Ee33Ff" });
+  const user = await asked();
+  expect(chosen()).toEqual(["Key Vault Secrets User"]);
+  go.ActivateRole.mockRejectedValueOnce(trouble(Reason.UnknownRole));
+  go.EligibleRoles.mockResolvedValue({ roles: [reader, { ...narrow, handle: "Aa11Bb" }, wide], problem: null });
+  await user.click(send());
+  await waitFor(() => expect(said()).toBe(lookedAgain));
+  expect(chosen()).toEqual(["Key Vault Secrets User"]);
+  await user.click(send());
+  expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Aa11Bb", 60, ""]);
+});
+
+test("nor does the chosen role change under somebody who has not sent anything yet, when the vault is read again", async () => {
+  const { user, end } = await meanwhile[0][1]();
+  await user.click(await offer());
+  expect(chosen()).toEqual(["Key Vault Administrator"]);
+  go.EligibleRoles.mockResolvedValue({ roles: [role("Key Vault Crypto User", { handle: "Kk55Ll", reads: [Kind.Key] }), { ...wide, handle: "Cc22Dd" }], problem: null });
+  await end();
+  await waitFor(() => expect(go.EligibleRoles).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(send().getAttribute("aria-disabled")).toBe("false"));
+  expect(chosen()).toEqual(["Key Vault Administrator"]);
+  await user.click(send());
+  expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Cc22Dd", 60, ""]);
+});
+
 test("if Go finds no role then, there is nothing to activate, and the refusal does not offer it any more", async () => {
   const { user, answer } = await forgotten();
   await answer({ roles: [], problem: null });

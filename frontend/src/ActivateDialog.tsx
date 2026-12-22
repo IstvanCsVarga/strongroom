@@ -64,6 +64,9 @@ export function ActivateDialog({ vault, found, hold, active, close }: Props) {
   const [wanted, want] = useState<EligibleRole>(); // until the user chooses, it is the first one, which reaches the least
   // Roles that Go has read again are the same under other names.
   const role = roles.find((r) => r.handle === wanted?.handle) ?? roles.find((r) => r.name === wanted?.name && r.where === wanted?.where) ?? roles[0];
+  // The one that is chosen stays the chosen one when the roles are read again, whoever has chosen it: another one
+  // may come first then.
+  if (role && role !== wanted) want(role);
   const [minutes, setMinutes] = useState(60);
   const [why, setWhy] = useState("");
   const [busy, setBusy] = useState(false);
