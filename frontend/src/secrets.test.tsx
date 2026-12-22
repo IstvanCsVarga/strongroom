@@ -602,6 +602,44 @@ test("a key that is still down neither copies a value nor shows it", async () =>
   expect(go.Copy).toHaveBeenCalledOnce();
 });
 
+// One press is one action. Enter presses again and again while it is held, and the keyboard can have gone on
+// to another button by then: nobody has pressed the key for that one, whatever it does.
+test("a key that is still down presses nothing in the window a second time", async () => {
+  await open("payments-prod", "db-password");
+  const enter = (repeat: boolean) => {
+    const on = document.activeElement!;
+    if (fireEvent.keyDown(on, { key: "Enter", code: "Enter", repeat })) fireEvent.click(on);
+  };
+  const row = within(screen.getByRole("row", { name: /^api-token/ })).getByRole("button", { name: "Copy api-token" });
+  const refresh = screen.getByRole("button", { name: "Refresh" });
+  const remove = screen.getByRole("button", { name: "Delete secret" });
+  const read = go.Items.mock.calls.length;
+  for (const button of [row, refresh, remove]) {
+    act(() => button.focus());
+    enter(true);
+    enter(true);
+    // Tab still leads on.
+    expect(fireEvent.keyDown(button, { key: "Tab", code: "Tab", repeat: true })).toBe(true);
+  }
+  expect(go.Copy).not.toHaveBeenCalled();
+  expect(go.Items.mock.calls.length).toBe(read);
+  expect(go.DeleteSecret).not.toHaveBeenCalled();
+  // Nor does anything else in the page hear of it: the field that finds a vault opens the first one at Enter.
+  const heard = vi.fn();
+  window.addEventListener("keydown", heard);
+  fireEvent.keyDown(screen.getByRole("searchbox", { name: "Find a vault" }), { key: "Enter", code: "Enter", repeat: true });
+  window.removeEventListener("keydown", heard);
+  expect(heard).not.toHaveBeenCalled();
+  // Once the key has come up, it is a new press.
+  act(() => refresh.focus());
+  enter(false);
+  await waitFor(() => expect(go.Items.mock.calls.length).toBeGreaterThan(read));
+  // A value of several lines still gets a line for as long as the key is down.
+  const lines = document.body.appendChild(document.createElement("textarea"));
+  expect(fireEvent.keyDown(lines, { key: "Enter", code: "Enter", repeat: true })).toBe(true);
+  lines.remove();
+});
+
 test("spaces and line breaks at the ends of a value are pointed out", async () => {
   go.Reveal.mockResolvedValue("value of db-password\n");
   const user = await open("payments-prod", "db-password");
