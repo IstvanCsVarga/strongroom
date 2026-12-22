@@ -190,12 +190,13 @@ export function DeletedDialog({ vault, shown, back, tell, close }: Props) {
         <p className="hint">{kinds.some((kind) => read[kind].busy) ? "Asking Azure…" : "There are none. One that was deleted just now can take a moment to show up."}</p>
       )}
       <div className="buttons">
-        {/* Go's question is open at first, and the answer to it may be a no. */}
+        {/* Go asks first, and the answer may be a no. It does not say when it has asked, and this can be opened again
+            long after the yes. So these are true before the yes and after it. */}
         <p role="status">
           {coming
-            ? `Bringing ${called(coming)} back, once you have said yes…`
+            ? `Bringing ${called(coming)} back after your yes…`
             : going
-              ? `Purging ${called(going)}, once you have said yes…`
+              ? `Purging ${called(going)} after your yes…`
               : !trouble && purged.length > 0 && `${called(purged.at(-1)!, "The")} was purged. Its name is free again.`}
         </p>
         <button ref={closer} onClick={cancel}>
