@@ -264,7 +264,7 @@ func (a *Azure) activate(w http.ResponseWriter, r *http.Request) {
 			Linked        string `json:"linkedRoleEligibilityScheduleId"`
 			Justification string `json:"justification"`
 			Schedule      struct {
-				Start      time.Time `json:"startDateTime"`
+				Start      *time.Time `json:"startDateTime"` // now if there is none
 				Expiration struct {
 					Type     string `json:"type"`
 					Duration string `json:"duration"`
@@ -278,7 +278,7 @@ func (a *Azure) activate(w http.ResponseWriter, r *http.Request) {
 	err := json.NewDecoder(r.Body).Decode(&body)
 	p, scope := body.Properties, scopeOf(r)
 	span := period.FindStringSubmatch(p.Schedule.Expiration.Duration)
-	if err != nil || !guid.MatchString(r.PathValue("id")) || p.Principal != ObjectID || p.Type != "SelfActivate" || p.Schedule.Expiration.Type != "AfterDuration" || span == nil || p.Schedule.Start.IsZero() {
+	if err != nil || !guid.MatchString(r.PathValue("id")) || p.Principal != ObjectID || p.Type != "SelfActivate" || p.Schedule.Expiration.Type != "AfterDuration" || span == nil {
 		fail(w, http.StatusBadRequest, "BadRequest", "The fake only switches roles on for its user, for a time.", "")
 		return
 	}
@@ -329,7 +329,10 @@ func (a *Azure) activate(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "RoleAssignmentRequestAcrsValidationFailed", "&claims=%7B%22access_token%22%3A%7B%22acrs%22%3A%7B%22essential%22%3Atrue%2C%20%22value%22%3A%22c1%22%7D%7D%7D", "")
 		return
 	}
-	status := cmp.Or(e.Status, "Provisioned")
+	status, start := cmp.Or(e.Status, "Provisioned"), time.Now()
+	if p.Schedule.Start != nil {
+		start = *p.Schedule.Start
+	}
 	if status == "Provisioned" {
 		e.Since, e.For = time.Now(), wanted
 		for _, v := range opens {
@@ -344,7 +347,7 @@ func (a *Azure) activate(w http.ResponseWriter, r *http.Request) {
 			"scope": scope, "roleDefinitionId": p.Role, "principalId": ObjectID, "principalType": "User", "requestorId": ObjectID,
 			"requestType": "SelfActivate", "status": status, "linkedRoleEligibilityScheduleId": e.ID, "justification": p.Justification,
 			"scheduleInfo": map[string]any{
-				"startDateTime": p.Schedule.Start.UTC().Format(time.RFC3339Nano),
+				"startDateTime": start.UTC().Format(time.RFC3339Nano),
 				"expiration":    map[string]any{"type": "AfterDuration", "endDateTime": nil, "duration": p.Schedule.Expiration.Duration},
 			},
 			"createdOn": time.Now().UTC().Format(time.RFC3339Nano), "expandedProperties": a.expanded(e.Scope, e.Place, e.Role),

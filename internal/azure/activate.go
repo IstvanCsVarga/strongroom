@@ -394,8 +394,11 @@ func (c *Client) Activate(ctx context.Context, role Eligible, who auth.Account, 
 		"roleDefinitionId":                role.definition,
 		"requestType":                     "SelfActivate",
 		"linkedRoleEligibilityScheduleId": role.schedule,
+		// No start, as in Microsoft's example for this request: Azure starts the
+		// role when it takes the request. The clock of this computer can be
+		// wrong, and Azure would take its time for a wish to start then.
 		"scheduleInfo": map[string]any{
-			"startDateTime": time.Now().UTC().Format(time.RFC3339),
+			"startDateTime": nil,
 			"expiration":    map[string]string{"type": "AfterDuration", "duration": period(d)},
 		},
 	}

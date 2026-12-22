@@ -475,7 +475,7 @@ type sent struct {
 		LinkedRoleEligibilityScheduleID string
 		Justification                   *string
 		ScheduleInfo                    struct {
-			StartDateTime time.Time
+			StartDateTime json.RawMessage
 			Expiration    struct{ Type, Duration string }
 		}
 		TicketInfo any
@@ -533,7 +533,6 @@ func TestActivate(t *testing.T) {
 				t.Fatal("the vault is open")
 			}
 			asked := watch(az)
-			before := time.Now()
 			got, err := client.Activate(t.Context(), role, user, 90*time.Minute, "on call, ticket 12")
 			if err != nil || got != (Activation{Outcome: Active}) {
 				t.Fatalf("got %+v, %v", got, err)
@@ -553,9 +552,10 @@ func TestActivate(t *testing.T) {
 			if p.Justification == nil || *p.Justification != "on call, ticket 12" || p.TicketInfo != nil {
 				t.Errorf("sent %+v", p)
 			}
-			when := p.ScheduleInfo.StartDateTime
-			if p.ScheduleInfo.Expiration != (struct{ Type, Duration string }{"AfterDuration", "PT1H30M"}) || when.Before(before.Add(-time.Second)) || when.After(time.Now().Add(time.Second)) {
-				t.Errorf("sent %+v", p.ScheduleInfo)
+			// No start goes with it, as in Microsoft's example: Azure starts the role
+			// when it takes the request, and the clock of this computer has no say.
+			if p.ScheduleInfo.Expiration != (struct{ Type, Duration string }{"AfterDuration", "PT1H30M"}) || string(p.ScheduleInfo.StartDateTime) != "null" {
+				t.Errorf("sent %+v, which starts at %s", p.ScheduleInfo.Expiration, p.ScheduleInfo.StartDateTime)
 			}
 			if e.For != 90*time.Minute {
 				t.Errorf("it is on for %v", e.For)
