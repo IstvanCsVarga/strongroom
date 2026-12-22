@@ -1113,6 +1113,116 @@ test("a deletion of a key without a clear answer shows what the vault has then",
   expect(go.DeleteKey).toHaveBeenCalledOnce();
 });
 
+/** lists holds every list of the vault back from now on, until what it returns is called for its kind, or for all. */
+const lists = () => {
+  const waiting: Record<string, (() => void)[]> = { [Kind.Secret]: [], [Kind.Key]: [], [Kind.Certificate]: [] };
+  const real = go.Items.getMockImplementation()!;
+  go.Items.mockImplementation(async (...args) => {
+    await new Promise<void>((resolve) => waiting[args[1]].push(resolve));
+    return real(...args);
+  });
+  return (...kinds: Kind[]) => act(async () => (kinds.length ? kinds : [Kind.Secret, Kind.Key, Kind.Certificate]).forEach((k) => waiting[k].splice(0).forEach((arrive) => arrive())));
+};
+/** vanishes has Go say once that nobody knows whether Azure has deleted the thing. The made-up vault has deleted it. */
+const vanishes = (call: typeof go.DeleteKey, called: string) =>
+  call.mockImplementationOnce(async (vault) => {
+    contents[vault] = contents[vault].filter((i) => i.name !== called);
+    throw trouble(Reason.Unsure);
+  });
+
+// Its row goes then, and with it the details that have said that nobody knows.
+test("a deletion without a clear answer that has worked is told by the vault as one with a yes is", async () => {
+  contents["payments-prod"].push(item(Kind.Key, "pay", { managed: true }), item(Kind.Secret, "pay", { managed: true }));
+  const user = await open("payments-prod");
+  await waitFor(() => expect(rows()).toHaveLength(5));
+  const arrive = lists();
+  for (const [called, label, call, kind, said] of [
+    ["signing", "Delete key", go.DeleteKey, Kind.Key, "The key signing was deleted. For a while it can be brought back."],
+    ["pay", "Delete certificate", go.DeleteCertificate, Kind.Certificate, "The certificate pay was deleted, with its key and its secret. For a while it can be brought back."],
+    ["db-password", "Delete secret", go.DeleteSecret, Kind.Secret, "db-password was deleted. For a while it can be brought back."],
+  ] as const) {
+    await user.click(await row(called));
+    vanishes(call, called);
+    await user.click(await details(called).findByRole("button", { name: label }));
+    expect((await details(called).findByRole("alert")).textContent).toMatch(/^It is not clear whether that worked/);
+    expect(screen.queryByText(/was deleted/)).toBeNull(); // only the vault can tell
+    // The list of its kind is enough. Those of the key and the secret of a certificate come later, and still have them.
+    await arrive(kind);
+    expect(rows()).not.toContain(called);
+    expect(screen.queryByRole("region", { name: called })).toBeNull();
+    const notice = screen.getByText(said).closest("p")!;
+    expect(notice.closest("[role=status]")).toBeTruthy();
+    expect(notice.className).toBe("partly done");
+    expect(within(notice).getByRole("button", { name: "Deleted items" })).toBeTruthy();
+    await arrive();
+    await arrive(); // what was deleted is taken out of the lists, and they are read once more
+    expect(rows()).not.toContain(called);
+    expect(call).toHaveBeenCalledOnce();
+  }
+  expect(rows()).toEqual(["api-token", "old-token Disabled"]);
+});
+
+test("a deletion without a clear answer stays in doubt until the vault has been read, and the vault says what has come of it", async () => {
+  const user = await open("payments-prod", "signing");
+  let fails = false;
+  const real = go.Items.getMockImplementation()!;
+  go.Items.mockImplementation(async (...args) => {
+    if (fails && args[1] === Kind.Secret) throw trouble(Reason.Unreachable);
+    return real(...args);
+  });
+  const arrive = lists();
+  const deleted = (called: string) => screen.queryByText(`${called} was deleted. For a while it can be brought back.`);
+  const unclear = (called: string) => details(called).queryByRole("alert")?.textContent?.startsWith("It is not clear whether that worked");
+  // Whoever turns to something else before the vault is read finds the doubt where it was, and hears what has come of it.
+  vanishes(go.DeleteKey, "signing");
+  await user.click(await details("signing").findByRole("button", { name: "Delete key" }));
+  await waitFor(() => expect(unclear("signing")).toBe(true));
+  await user.click(await row("api-token"));
+  await user.click(await row("signing"));
+  expect(unclear("signing")).toBe(true);
+  await user.click(await row("api-token"));
+  expect(deleted("The key signing")).toBeNull();
+  await arrive();
+  expect(deleted("The key signing")).toBeTruthy();
+  expect(screen.getByRole("region", { name: "api-token" })).toBeTruthy();
+  await arrive();
+  // A reading that fails says nothing about it: what it has of the list is not all.
+  await user.click(await row("db-password"));
+  vanishes(go.DeleteSecret, "db-password");
+  fails = true;
+  await user.click(await details("db-password").findByRole("button", { name: "Delete secret" }));
+  await arrive();
+  await screen.findByText(/^Secrets are missing\./);
+  expect(deleted("db-password")).toBeNull();
+  fails = false;
+  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  await arrive();
+  expect(deleted("db-password")).toBeTruthy();
+  await arrive();
+  // Azure can list for a moment what it has deleted. Its details go on saying that nobody knows, and a later reading tells.
+  await user.click(await row("old-token"));
+  go.DeleteSecret.mockRejectedValueOnce(trouble(Reason.Unsure));
+  await user.click(await details("old-token").findByRole("button", { name: "Delete secret" }));
+  await waitFor(() => expect(unclear("old-token")).toBe(true));
+  await arrive();
+  expect([unclear("old-token"), deleted("old-token")]).toEqual([true, null]);
+  contents["payments-prod"] = contents["payments-prod"].filter((i) => i.name !== "old-token");
+  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  await arrive();
+  expect(deleted("old-token")).toBeTruthy();
+  await arrive();
+  // What Azure has refused to delete, and somebody else has deleted since, is not what this window has deleted.
+  await user.click(await row("api-token"));
+  go.DeleteSecret.mockRejectedValueOnce(trouble(Reason.NoRole));
+  await user.click(await details("api-token").findByRole("button", { name: "Delete secret" }));
+  await details("api-token").findByRole("alert");
+  contents["payments-prod"] = contents["payments-prod"].filter((i) => i.name !== "api-token");
+  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  await arrive();
+  await waitFor(() => expect(rows()).not.toContain("api-token"));
+  expect(screen.queryByText(/was deleted/)).toBeNull();
+});
+
 // The answer can come minutes after the yes. The details of the item say what went wrong, and they are not open then.
 test("what goes wrong with a new version or a deletion while something else is open is said in the vault, and then by the item", async () => {
   const user = await open("payments-prod");

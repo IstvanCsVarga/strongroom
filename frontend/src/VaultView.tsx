@@ -120,6 +120,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   }, [chosen]);
   const selected = sought ? (target ? id(target) : "") : one;
   const shows = (of: Pick<Item, "kind" | "name">, drawn = open.current) => id(of) === drawn;
+  const known = (kind: Kind) => lists[kind].read === again && !lists[kind].problem; // its list is whole, and from the last reading that was asked for
   const select = (id: string, all = none) => {
     // Selecting the item that is selected already is not turning to it anew. Its
     // details stay as they are, and they may show the version of an address.
@@ -128,8 +129,9 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     setMore(all);
     // What went wrong with a change is about now: whoever has seen it in the details of its item and turns to
     // something has done with it. A deletion or a new version whose item was not open then has not been seen there yet.
+    // A deletion without a clear answer stays until the vault has been read as well: only then is it known what has come of it.
     const seen = open.current;
-    setRemoval((old) => (old?.problem && shows(old.item, seen) ? null : old));
+    setRemoval((old) => (old?.problem && shows(old.item, seen) && (old.problem.reason !== Reason.Unsure || known(old.item.kind)) ? null : old));
     setRestoring((old) => (old?.problem ? null : old));
     setRenewing((old) => (old?.problem && shows({ kind: Kind.Key, name: old.name }, seen) ? null : old));
     setNews(null);
@@ -294,7 +296,22 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     setCame(now);
     setNews({ text: now.map(outcome).join(" "), wrong: now.some((c) => !c.key) });
   }, [fresh, keyList]);
-  // Go asks the user before it deletes anything. A key and a certificate say what they are: a secret can have their name.
+  // A key and a certificate say what they are: a secret can have their name.
+  const deleted = ({ kind, name: thing }: Item) => {
+    setRemoval(null);
+    setNews({ text: `${called({ kind, name: thing }, "The")} was deleted${kind === Kind.Certificate ? ", with its key and its secret" : ""}. For a while it can be brought back.`, bin: true });
+    removed([thing], kind);
+    // It is not missing. The address of a certificate's key or secret has led to the certificate.
+    seek((old) => (old && (old.kind === kind || kind === Kind.Certificate) && old.name.toLowerCase() === thing.toLowerCase() ? null : old));
+  };
+  // A deletion without a clear answer may have worked. Only the vault can tell: once the list of that kind is there
+  // without the thing, it was deleted. Its row goes then, and with it the details that have said that nobody knows.
+  const maybe = removal?.problem?.reason === Reason.Unsure ? removal.item : undefined;
+  const its = maybe && lists[maybe.kind];
+  useEffect(() => {
+    if (maybe && known(maybe.kind) && !its!.items.some((i) => i.name === maybe.name)) deleted(maybe);
+  }, [its, again]);
+  // Go asks the user before it deletes anything.
   const remove = (gone: Item) => {
     if (removal && !removal.problem) return;
     const { kind, name: thing } = gone;
@@ -302,14 +319,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     setNews(null);
     const call = kind === Kind.Key ? service.DeleteKey : kind === Kind.Certificate ? service.DeleteCertificate : service.DeleteSecret;
     call(name, thing).then(
-      (yes) => {
-        setRemoval(null);
-        if (!yes) return;
-        setNews({ text: `${kind === Kind.Secret ? thing : `The ${kind} ${thing}`} was deleted${kind === Kind.Certificate ? ", with its key and its secret" : ""}. For a while it can be brought back.`, bin: true });
-        removed([thing], kind);
-        // It is not missing. The address of a certificate's key or secret has led to the certificate.
-        seek((old) => (old && (old.kind === kind || kind === Kind.Certificate) && old.name.toLowerCase() === thing.toLowerCase() ? null : old));
-      },
+      (yes) => (yes ? deleted(gone) : setRemoval(null)),
       (e) => {
         const problem = tried(e);
         setRemoval({ item: gone, problem });
