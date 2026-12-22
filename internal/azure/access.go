@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"uuid"
 
@@ -74,16 +75,71 @@ func (c *Client) GrantReading(ctx context.Context, v Vault, who auth.Account) er
 			"principalId":      who.ObjectID,
 			"principalType":    kind,
 		}}
-		err := c.change(watched(ctx), http.MethodPut, v.Path()+"/providers/Microsoft.Authorization/roleAssignments/"+uuid.NewV4().String(), "2022-04-01", body)
+		path := v.Path() + "/providers/Microsoft.Authorization/roleAssignments/" + uuid.NewV4().String()
+		var yes struct {
+			ID         string `json:"id"`
+			Properties struct {
+				Who  string `json:"principalId"`
+				Role string `json:"roleDefinitionId"`
+			} `json:"properties"`
+		}
+		err := c.change(watched(ctx), http.MethodPut, path, "2022-04-01", body, &yes)
+		if err == nil {
+			err = named(yes.ID)
+		}
+		// Azure's yes names the assignment that it has made, and says whose it is
+		// and of which role. One that names another is not Azure's, or not to this
+		// change.
+		if err == nil && !(answers(yes.ID, path) && said(yes.Properties.Who, who.ObjectID) && saidRole(yes.Properties.Role, role.id)) {
+			err = &finding{Unsure, "the answer was a yes that is not about " + role.name + " on " + v.Name}
+		}
 		if err == nil || errorCode(err) == "RoleAssignmentExists" {
 			continue
 		}
-		if p := Explain(err); i > 0 && p.Reason == NotAllowed { // Azure can let people give away some roles only
+		switch p := Explain(err); {
+		case i > 0 && p.Reason == NotAllowed: // Azure can let people give away some roles only
 			return &finding{Unsure, fmt.Sprintf("You have the role %s now, but not %s: %s", readRoles[0].name, role.name, p.Message)}
+		case i > 0 && p.Reason == Unsure:
+			// The first role is there, whatever has become of this one.
+			err = &finding{Unsure, fmt.Sprintf("You have the role %s now. Whether you have %s as well is not clear: %s", readRoles[0].name, role.name, p.Message)}
+			if p.Intercepted {
+				err = errors.Join(err, errNotAzure)
+			}
 		}
 		return err
 	}
 	return nil
+}
+
+// answers tells whether the ID in a yes of Azure's is the path that the change
+// went to. Azure writes the same ID in other letters at times.
+func answers(id, path string) bool {
+	sent, err := url.PathUnescape(path)
+	return err == nil && strings.EqualFold(short(id), short(sent))
+}
+
+// short is a path of the management API with its subscription written the
+// short way. Microsoft's examples of some calls write the same subscription
+// as /providers/Microsoft.Subscription/subscriptions/ID.
+func short(path string) string {
+	const long, next = "/providers/microsoft.subscription", "/subscriptions/"
+	if lower := strings.ToLower(path); strings.HasPrefix(lower, long+next) {
+		return path[len(long):]
+	}
+	return path
+}
+
+// said tells whether what a yes says about the change is what was sent, in
+// whatever letters. A yes that leaves it out says nothing else.
+func said(got, sent string) bool {
+	return got == "" || strings.EqualFold(got, sent)
+}
+
+// saidRole is said for a role. A role is the same one wherever Azure has
+// written it down, so only the GUID at its end counts.
+func saidRole(got, sent string) bool {
+	guid := func(id string) string { return id[strings.LastIndex(id, "/")+1:] }
+	return got == "" || strings.EqualFold(guid(got), guid(sent))
 }
 
 // CheckAddress reports why a vault's firewall cannot have a rule for address.
@@ -134,7 +190,75 @@ func (c *Client) AllowAddress(ctx context.Context, v Vault, address string) erro
 		return err
 	}
 	network["ipRules"] = raw
-	return c.change(once(ctx), http.MethodPatch, v.Path(), settingsVersion, map[string]any{"properties": map[string]any{"networkAcls": network}})
+	// What goes to Azure, to hold its yes against.
+	var sent firewall
+	whole, err := json.Marshal(network)
+	if err == nil {
+		err = json.Unmarshal(whole, &sent)
+	}
+	if err != nil {
+		return fmt.Errorf("could not read the firewall of %s: %w", v.Name, err)
+	}
+	var yes struct {
+		ID         string `json:"id"`
+		Properties struct {
+			Network *firewall `json:"networkAcls"`
+		} `json:"properties"`
+	}
+	if err := c.change(once(ctx), http.MethodPatch, v.Path(), settingsVersion, map[string]any{"properties": map[string]any{"networkAcls": network}}, &yes); err != nil {
+		return err
+	}
+	// Azure's yes is the vault as it is now. One that names something else is
+	// not Azure's, or not to this change. The firewall went as a whole, so if
+	// the one that came back lacks a rule, that rule may be gone.
+	err = named(yes.ID)
+	switch now := yes.Properties.Network; {
+	case err != nil:
+	case !answers(yes.ID, v.Path()):
+		err = &finding{Unsure, "the answer was a yes about something else than " + v.Name}
+	case now != nil && !now.has(sent):
+		err = &finding{Unsure, "Azure said yes, but the firewall that came back with it lacks a rule that was sent"}
+	}
+	if err != nil {
+		// Nobody knows then what the firewall has, and only a look at it tells.
+		return &finding{Unsure, err.Error() + ". Look at the firewall of " + v.Name + " in the Azure portal"}
+	}
+	return nil
+}
+
+// firewall is what a vault's firewall lets in: ranges of addresses, and
+// subnets of Azure's virtual networks.
+type firewall struct {
+	Ranges  []ipRange `json:"ipRules"`
+	Subnets []subnet  `json:"virtualNetworkRules"`
+}
+
+type (
+	ipRange struct {
+		Value string `json:"value"`
+	}
+	subnet struct {
+		ID string `json:"id"`
+	}
+)
+
+// has tells whether the firewall has every rule of another one. An address is
+// the same range with its length and without, and Azure writes the same
+// subnet in other letters at times.
+func (f firewall) has(all firewall) bool {
+	for _, want := range all.Ranges {
+		if !slices.ContainsFunc(f.Ranges, func(r ipRange) bool {
+			return strings.TrimSuffix(r.Value, "/32") == strings.TrimSuffix(want.Value, "/32")
+		}) {
+			return false
+		}
+	}
+	for _, want := range all.Subnets {
+		if !slices.ContainsFunc(f.Subnets, func(s subnet) bool { return strings.EqualFold(s.ID, want.ID) }) {
+			return false
+		}
+	}
+	return true
 }
 
 // decode leaves to alone if there is nothing to read.
@@ -163,15 +287,9 @@ func (c *Client) armOptions() *arm.ClientOptions {
 }
 
 // change has Azure's management API change something, with a context from once
-// or watched. Its yes comes with what is there now.
-func (c *Client) change(ctx context.Context, method, path, version string, body any) error {
-	var now struct {
-		ID string `json:"id"`
-	}
-	if err := c.manage(ctx, method, path, version, body, &now); err != nil {
-		return unsure(ctx, err)
-	}
-	return named(now.ID)
+// or watched. Its yes comes with what is there now, which is read into now.
+func (c *Client) change(ctx context.Context, method, path, version string, body, now any) error {
+	return unsure(ctx, c.manage(ctx, method, path, version, body, now))
 }
 
 // manage calls Azure's management API and reads the answer into to.
