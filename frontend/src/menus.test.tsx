@@ -198,6 +198,27 @@ test("a letter only moves in the menu, and what it goes to is chosen with Enter"
   expect(tabs()).toEqual(["payments-prod", "sandbox (open)"]);
 });
 
+// Some keys are called by a word, and a keyboard can have one for Delete, Copy, New, Open or Close. Such a word is
+// no letter. Taken for letters, Delete would go to the entry that deletes, and Enter would be all that is left to do.
+test("a key that is called by a word is not what somebody types", async () => {
+  const user = await open("payments-prod");
+  await rightClick(user, await row("db-password"));
+  expect(focused()).toBe(entry("Copy value"));
+  await user.keyboard("{ArrowDown}");
+  for (const key of ["Delete", "Backspace", "Copy", "New", "Open", "Edit", "Show", "Clear", "Dead", "Process", "Unidentified", "F5"]) {
+    fireEvent.keyDown(focused()!, { key });
+    expect(focused(), key).toBe(entry("Show value"));
+  }
+  expect(menu()).toBeTruthy();
+  expect(go.DeleteSecret).not.toHaveBeenCalled();
+  await user.keyboard("{Escape}");
+  // Nor in the menu of a tab, where Delete closes the tab when no menu is open.
+  await rightClick(user, tab("payments-prod"));
+  for (const key of ["Close", "Delete"]) fireEvent.keyDown(focused()!, { key });
+  expect(menu()).toBeTruthy();
+  expect(tabs()).toEqual(["payments-prod (open)"]);
+});
+
 test.each(["{Enter}", " "])("the key %j chooses", async (key) => {
   const user = await three();
   tab("sandbox").focus();

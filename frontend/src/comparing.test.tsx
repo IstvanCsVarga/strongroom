@@ -424,6 +424,34 @@ test("the vault that is open is offered under the name that Azure has for it", a
   expect(go.CopySecrets).toHaveBeenCalledExactlyOnceWith("sandbox", ["only-sandbox"], "Payments-Prod", "");
 });
 
+// The vault behind the dialog is told by its tab, which is in lower case. Each copy is one more thing for it to read.
+test("the open vault is read again after each copy into it, also under the name that Azure has for it", async () => {
+  go.Vaults.mockResolvedValue([vault("Payments-Prod", "Production"), vault("sandbox", "Development")]);
+  const user = await choosing("Payments-Prod");
+  await user.selectOptions(other(), "sandbox");
+  await user.click(compare());
+  const reads = () => go.Items.mock.calls.filter(([name]) => name === "payments-prod").length;
+  for (const name of ["only-sandbox", "newer"]) {
+    const before = reads();
+    await user.click(await box().findByRole("button", { name: "Copy 1 to payments-prod…" }));
+    const there = within(screen.getByRole("dialog", { name: "Copy 1 secret from sandbox" }));
+    go.CopySecrets.mockImplementationOnce(async () => {
+      contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Secret, name)];
+      // By the time that the lists are read again, sandbox has one more to copy.
+      if (name === "only-sandbox") contents.sandbox = [...contents.sandbox, item(Kind.Secret, "newer")];
+      return { created: [name], skipped: null, deleted: null, left: null, missing: null, rest: null, failed: "", vault: "", problem: null };
+    });
+    await user.click(there.getByRole("button", { name: "Copy" }));
+    await there.findByText("1 secret was copied to Payments-Prod.");
+    await user.click(there.getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(reads(), name).toBeGreaterThan(before));
+  }
+  expect(go.CopySecrets).toHaveBeenCalledTimes(2);
+  await user.click(box().getByRole("button", { name: "Close" }));
+  expect(await screen.findByRole("row", { name: /^only-sandbox/ })).toBeTruthy();
+  expect(await screen.findByRole("row", { name: /^newer/ })).toBeTruthy();
+});
+
 test("another vault is another comparison", async () => {
   const user = await compared();
   go.CompareValues.mockImplementationOnce(() => answer({}) as never);

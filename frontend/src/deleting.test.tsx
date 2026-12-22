@@ -579,9 +579,9 @@ test("what the vault says for the deleted items names the kind of a key and of a
 
 // Nobody knows then what Azure has done. It may have worked, so it is not told as a failure, and nothing is sent again.
 test.each([
-  ["Purge old-login", go.PurgeSecret, "It is not clear whether old-login was purged. The deleted items say more.", /It is not clear whether that worked.*The secret may be purged/],
-  ["Bring old-login back", go.RecoverSecret, "It is not clear whether old-login is back. The deleted items say more.", /It is not clear whether that worked.*The secret may be back/],
-] as const)("%s without a clear answer, after the deleted items were closed, is not told as one that went wrong", async (name, call, said, why) => {
+  ["a purge", "Purge old-login", go.PurgeSecret, "It is not clear whether old-login was purged. The deleted items say more.", /It is not clear whether that worked.*The secret may be purged/],
+  ["a bring-back", "Bring old-login back", go.RecoverSecret, "It is not clear whether old-login is back. The deleted items say more.", /It is not clear whether that worked.*The secret may be back/],
+] as const)("%s without a clear answer, after the deleted items were closed, is not told as one that went wrong", async (_, name, call, said, why) => {
   const user = await open("payments-prod");
   await bin(user);
   let answer!: (e: Error) => void;
@@ -629,6 +629,29 @@ test("a purge goes on while its vault is behind another one, and is not given up
   expect(screen.queryByRole("tab", { name: "payments-prod" })).toBeNull();
   expect(cancelled).not.toContain("PurgeSecret");
   await act(async () => answer(true));
+});
+
+// As for a purge. Azure may bring it back all the same, and cutting Go off would lose what it has to say about that.
+test("a bring-back goes on while its vault is behind another one, and is not given up with its tab", async () => {
+  const user = await open("payments-prod");
+  await user.click(screen.getByRole("button", { name: "web-prod" }));
+  await user.click(await screen.findByRole("tab", { name: "payments-prod" }));
+  await bin(user);
+  let answer!: (yes: boolean) => void;
+  go.RecoverSecret.mockImplementation(() => new Promise((resolve) => (answer = resolve)) as never);
+  await user.click(box().getByRole("button", { name: "Bring old-login back" }));
+  fireEvent.click(screen.getByRole("tab", { name: "web-prod" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(cancelled).not.toContain("RecoverSecret");
+  await act(async () => answer(false));
+  await user.click(screen.getByRole("tab", { name: "payments-prod" }));
+  await user.click(box().getByRole("button", { name: "Bring older-login back" }));
+  await leave(user);
+  await user.click(screen.getByTitle(/^Close payments-prod/));
+  expect(screen.queryByRole("tab", { name: "payments-prod" })).toBeNull();
+  expect(cancelled).not.toContain("RecoverSecret");
+  await act(async () => answer(true));
+  expect(go.RecoverSecret).toHaveBeenCalledTimes(2);
 });
 
 // The window forgets what is on its way when its vault is closed and opened again, and Go does not. It refuses a
@@ -683,6 +706,22 @@ test("the deleted items are read anew each time that they are opened, and say no
   expect(box().getByText("Asking Azure…")).toBeTruthy();
   expect(box().queryAllByRole("listitem")).toHaveLength(0);
   expect(box().getByRole("status").textContent).toBe("");
+});
+
+// A row from the time before has buttons that work, for something that may not be there any more.
+test("no kind shows what it had the time before while it is read anew", async () => {
+  const user = await open("payments-prod");
+  everything();
+  await bin(user);
+  await box().findByText("old-site");
+  expect(box().getAllByRole("listitem")).toHaveLength(4);
+  await leave(user);
+  await closed();
+  for (const call of [go.DeletedSecrets, go.DeletedKeys, go.DeletedCertificates]) call.mockImplementationOnce(() => new Promise(() => {}));
+  await user.click(screen.getByRole("button", { name: "Deleted items" }));
+  expect(box().getByText("Asking Azure…")).toBeTruthy();
+  expect(box().queryAllByRole("listitem")).toHaveLength(0);
+  expect(box().queryByRole("button", { name: /^(Purge|Bring) / })).toBeNull();
 });
 
 // everything gives the vault a deleted key and a deleted certificate as well.
