@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"reflect"
@@ -257,6 +258,42 @@ func TestAllowMeTellsWhatAzureSays(t *testing.T) {
 	}
 	if len(f.changes()) != 1 {
 		t.Errorf("sent %v", f.changes())
+	}
+}
+
+// Whoever closes the window has given up what they asked for. After their yes
+// and before the change has left, nothing is sent any more. Once it is out, it
+// was sent all the same, and nobody knows what came of it.
+func TestAllowMeWhileTheWindowGoes(t *testing.T) {
+	want := ticks(azure.Want{Kind: azure.Secret, Level: azure.Read})
+	f := start(t, "")
+	ctx, cancel := context.WithCancel(t.Context())
+	let := make(chan struct{})
+	close(let)
+	f.o.HTTP = egress.New(slow{f.azure, "/vaults/payments-dev", func() {
+		if len(f.questions) == 1 { // the look after the yes
+			cancel()
+		}
+	}, let})
+	f.Start(t.Context())
+	dev := f.refusing()
+	if got, err := f.AllowMe(ctx, "payments-dev", want); got != nil || err == nil {
+		t.Errorf("before it left: got %+v, %v", got, err)
+	}
+	if len(f.questions) != 1 || len(f.changes()) != 0 || len(dev.Policies) != 0 {
+		t.Errorf("before it left: sent %v after asking %+v, now %v", f.changes(), f.questions, dev.Policies)
+	}
+
+	f = start(t, "")
+	ctx, cancel = context.WithCancel(t.Context())
+	f.o.HTTP = egress.New(gone{f.azure, cancel})
+	f.Start(t.Context())
+	dev = f.refusing()
+	if got, err := f.AllowMe(ctx, "payments-dev", want); got != nil || reason(err) != azure.Unsure {
+		t.Errorf("while it is out: got %+v, %v", got, err)
+	}
+	if len(f.changes()) != 1 || len(dev.Policies) != 1 {
+		t.Errorf("while it is out: sent %v, now %v", f.changes(), dev.Policies)
 	}
 }
 
