@@ -78,6 +78,13 @@ func (s *Service) CreateKey(ctx context.Context, vault string, spec azure.KeySpe
 	if err := azure.CheckKey(spec); err != nil {
 		return nil, s.fail(c, err)
 	}
+	// A second one that is asked about while this one is on its way would
+	// find the name free as well, and the key would get two versions.
+	done, err := s.only(vault, azure.Key, spec.Name, "created")
+	if err != nil {
+		return nil, s.fail(c, err)
+	}
+	defer done()
 	q := Question{Title: "Create the key " + spec.Name + "?", Text: "In " + vault + ", as " + sized(spec) + ". It is switched on at once and can be used for: " + strings.Join(azure.Operations(spec.Kind), ", ") + ".", Action: "Create"}
 	if spec.Expires != nil {
 		q.Text += "\nIt expires on " + spec.Expires.Local().Format(moment) + "."
