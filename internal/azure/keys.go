@@ -192,10 +192,10 @@ func (c *Client) current(ctx context.Context, vault, name string) (Renewable, ma
 		unlike = "is switched off"
 	case a.NotBefore != nil && a.NotBefore.After(time.Now()):
 		unlike = "is not valid yet"
+	case got.ReleasePolicy != nil: // such a key can be exported as well
+		unlike = "has a release policy"
 	case value(a.Exportable):
 		unlike = "can be exported"
-	case got.ReleasePolicy != nil:
-		unlike = "has a release policy"
 	case len(now.Operations) == 0:
 		unlike = "can be used for nothing"
 	}

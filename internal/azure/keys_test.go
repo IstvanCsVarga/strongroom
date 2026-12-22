@@ -964,7 +964,7 @@ func TestNewKeyVersionLeavesOthersAlone(t *testing.T) {
 		"is switched off":         {`"sign","verify"`, `"enabled":false`},
 		"is not valid yet":        {`"sign","verify"`, fmt.Sprintf(`"enabled":true,"nbf":%d`, time.Now().Add(time.Hour).Unix())},
 		"can be exported":         {`"sign","verify"`, `"enabled":true,"exportable":true`},
-		"has a release policy":    {`"sign","verify"`, `"enabled":true`, `,"release_policy":{"contentType":"application/json; charset=utf-8","data":"e30"}`},
+		"has a release policy":    {`"sign","verify"`, `"enabled":true,"exportable":true`, `,"release_policy":{"contentType":"application/json; charset=utf-8","data":"e30"}`},
 		"can be used for nothing": {``, `"enabled":true`},
 	} {
 		answers(key[0], key[1], key[2])
