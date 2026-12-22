@@ -78,19 +78,37 @@ export function Edge({ label, value, min, max, left, follow, keep }: Props) {
 
 /**
  * useDragged holds what the user drags, and what they have let go of until Go
- * has it. Nothing is written before that.
+ * has it. Nothing is written before that. Go gets one at a time: somebody who
+ * holds an arrow key down is ahead of it, and two saves that are on their way
+ * at once can arrive in the other order. Of what has come meanwhile, only the
+ * last is saved then. about names what a T sizes, where that is not one thing.
  */
-export function useDragged<T>(save: (to: T) => PromiseLike<void>) {
+export function useDragged<T>(save: (to: T) => PromiseLike<void>, about: (to: T) => string = () => "") {
   const app = useContext(AppContext);
   const [dragged, follow] = useState<T | null>(null);
-  const keep = (to: T) => {
-    follow(to);
-    // By then the user may have let go of the next one.
-    const done = () => follow((now) => (now === to ? null : now));
+  const held = useRef<T | null>(null); // what they have let go of last
+  const busy = useRef(false); // one is on its way to Go
+  const waiting = useRef(new Map<string, T>());
+  const send = (to: T) => {
+    busy.current = true;
+    const done = () => {
+      busy.current = false;
+      const [next] = waiting.current;
+      // By then the user may have hold of it again.
+      if (!next) return follow((now) => (now === held.current ? null : now));
+      waiting.current.delete(next[0]);
+      send(next[1]);
+    };
     void app.save(save(to)).then(done, (e) => {
       done();
       app.fail(e);
     });
+  };
+  const keep = (to: T) => {
+    follow(to);
+    held.current = to;
+    if (busy.current) waiting.current.set(about(to), to);
+    else send(to);
   };
   return { dragged, follow, keep };
 }

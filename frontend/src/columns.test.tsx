@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { Kind, Reason } from "./api";
 import { contents, days, go, item, trouble } from "./test/go";
@@ -370,6 +370,48 @@ test("while a line is dragged, the other columns stay as they are", async () => 
   expect(layout()).toBe("minmax(0px, 1fr) 64px 116px 80px 42px");
   expect(go.SetColumnWidth.mock.calls).toEqual([["expires", 80], ["tags", 64]]);
   list.restore();
+});
+
+// Go gets one width at a time, whichever column it is of. What waits for that is the last width of each.
+test("the widths of two columns that wait for Go are both saved", async () => {
+  const widths: Record<string, number> = {};
+  keeps(["expires", "updated", "tags"], widths);
+  const answers: (() => void)[] = [];
+  go.SetColumnWidth.mockImplementation(
+    (column, width) =>
+      new Promise((resolve) =>
+        answers.push(() => {
+          if (width) widths[column] = width;
+          else delete widths[column];
+          resolve();
+        }),
+      ),
+  );
+  const answer = async (i: number) => {
+    await waitFor(() => expect(answers.length).toBeGreaterThan(i));
+    await act(async () => answers[i]());
+  };
+  const user = await open("payments-prod");
+  (await line("Tags")).focus();
+  await user.keyboard("{ArrowLeft}");
+  (await line("Updated")).focus();
+  await user.keyboard("{ArrowLeft}");
+  (await line("Tags")).focus();
+  await user.keyboard("{Home}");
+  (await line("Updated")).focus();
+  await user.keyboard("{End}");
+  expect(go.SetColumnWidth.mock.calls).toEqual([["tags", 256]]);
+  for (const i of [0, 1, 2]) await answer(i);
+  await later(50);
+  expect(go.SetColumnWidth.mock.calls).toEqual([["tags", 256], ["updated", 480], ["tags", 64]]);
+  expect(widths).toEqual({ updated: 480, tags: 64 });
+  expect(layout()).toBe("minmax(0px, 1fr) 200px 480px 64px 42px");
+  // Once Go has them all, this list holds on to none of them: another vault's list can put a column back.
+  await user.click(screen.getByRole("button", { name: "web-prod" }));
+  await user.dblClick(await line("Updated"));
+  await answer(3);
+  await user.click(screen.getByRole("tab", { name: "payments-prod" }));
+  await waitFor(() => expect(layout()).toBe("minmax(0px, 1fr) 200px 116px 64px 42px"));
 });
 
 test("a width that cannot be saved says so, and the column is as wide as before", async () => {

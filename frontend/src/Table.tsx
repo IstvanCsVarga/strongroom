@@ -178,7 +178,10 @@ export function Table({ vault, items, busy, asked, columns, choose, order, sort,
 
   const room = view.width ? view.width - rest : Infinity;
   // A column that the user has sized is that wide wherever there is room for it, also while they drag its line.
-  const line = useDragged((to: { column: Column; width: number; shown?: Column[]; size?: Size }) => service.SetColumnWidth(to.column, to.width));
+  const line = useDragged(
+    (to: { column: Column; width: number; shown?: Column[]; size?: Size }) => service.SetColumnWidth(to.column, to.width),
+    (to) => to.column,
+  );
   const sized: Partial<Record<Column, number>> = { ...app.settings.columnWidths, ...(line.dragged && { [line.dragged.column]: line.dragged.width }) };
   const span = (c: Column, size: Size) => sized[c] || all[c][size];
   const taken = (some: Column[], size: Size) => some.reduce((sum, c) => sum + span(c, size), 0);

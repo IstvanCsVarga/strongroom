@@ -173,6 +173,7 @@ test("a drag whose end is never heard is over when the edge loses the pointer", 
   move(edge, 320);
   release(edge, 320);
   fireEvent.lostPointerCapture(edge, { pointerId: 7 });
+  await later(50);
   expect(go.SetPaneWidth.mock.calls).toEqual([["sidebar", 300], ["sidebar", 320]]);
 });
 
@@ -322,9 +323,12 @@ test("the details are as wide in every vault", async () => {
   expect(values(await details())).toEqual([300, 335, 590]);
 });
 
-// Somebody who holds an arrow key down is ahead of Go.
-test("a step that Go has kept does not take back the one after it", async () => {
+// Somebody who holds an arrow key down is ahead of Go. Two saves that are on their way at once can arrive in the
+// other order, and so can what Go says of the settings after each: the older width would be the one that stays.
+// So Go gets one width at a time, and of those that have come meanwhile only the last.
+test("the edge follows a held key at once, and Go gets one width at a time", async () => {
   const kept = keeps();
+  const settings = go.Settings.getMockImplementation()!;
   const answers: (() => void)[] = [];
   go.SetPaneWidth.mockImplementation(
     (pane, width) =>
@@ -337,12 +341,49 @@ test("a step that Go has kept does not take back the one after it", async () => 
   );
   const user = start();
   (await vaults()).focus();
-  await user.keyboard("{ArrowRight}{ArrowRight}");
-  expect(go.SetPaneWidth.mock.calls).toEqual([["sidebar", 272], ["sidebar", 288]]);
-  for (const answer of answers) {
-    await act(async () => answer());
-    await later(50);
-    expect(sidebar()).toBe("288px");
-  }
+  await user.keyboard("{ArrowRight>4/}");
+  expect(sidebar()).toBe("320px");
+  expect(go.SetPaneWidth.mock.calls).toEqual([["sidebar", 272]]);
+  // A save is over once the settings are read again.
+  let read = () => {};
+  go.Settings.mockImplementationOnce(() => new Promise((resolve) => (read = () => resolve(settings()))));
+  await act(async () => answers[0]());
+  await later(50);
+  expect(go.SetPaneWidth).toHaveBeenCalledOnce();
+  expect(sidebar()).toBe("320px");
+  await act(async () => read());
+  await later(50);
+  expect(go.SetPaneWidth.mock.calls).toEqual([["sidebar", 272], ["sidebar", 320]]); // and none of those between
+  expect(sidebar()).toBe("320px");
+  await act(async () => answers[1]());
+  await later(50);
+  expect(sidebar()).toBe("320px");
+  expect(kept).toEqual({ sidebar: 320 });
   expect(go.Settings).toHaveBeenCalledTimes(3);
+});
+
+test("a width that waits for Go is saved also if the one before it cannot be", async () => {
+  const kept = keeps({ sidebar: 300 });
+  const answers: ((fails?: boolean) => void)[] = [];
+  go.SetPaneWidth.mockImplementation(
+    (pane, width) =>
+      new Promise((resolve, reject) =>
+        answers.push((fails) => {
+          if (fails) return reject(trouble(Reason.Other, { message: "the disk is full" }));
+          kept[pane] = width;
+          resolve();
+        }),
+      ),
+  );
+  const user = start();
+  (await vaults()).focus();
+  await user.keyboard("{ArrowRight}{ArrowRight}");
+  await act(async () => answers[0](true));
+  expect(await screen.findByText("The disk is full")).toBeTruthy();
+  expect(sidebar()).toBe("332px");
+  expect(go.SetPaneWidth.mock.calls).toEqual([["sidebar", 316], ["sidebar", 332]]);
+  await act(async () => answers[1]());
+  await later(50);
+  expect(sidebar()).toBe("332px");
+  expect(kept).toEqual({ sidebar: 332 });
 });
