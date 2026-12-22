@@ -279,6 +279,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     if (removal && !removal.problem) return;
     const { kind, name: thing } = gone;
     setRemoval({ of: id(gone) });
+    setNews(null);
     const call = kind === Kind.Key ? service.DeleteKey : kind === Kind.Certificate ? service.DeleteCertificate : service.DeleteSecret;
     call(name, thing).then(
       (yes) => {
@@ -349,6 +350,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const renew = async (key: string) => {
     if (renewing && !renewing.problem) return false;
     setRenewing({ name: key });
+    setNews(null);
     try {
       const made = await service.NewKeyVersion(name, key);
       setRenewing(null);

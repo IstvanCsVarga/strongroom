@@ -529,6 +529,35 @@ test("after no clear answer, a key gets no other version until its versions have
   expect(go.NewKeyVersion).toHaveBeenCalledTimes(2);
 });
 
+// It is about the last thing that was asked for. And a screen reader only says what is new in that line.
+test("what the vault has said of a key goes when the next change of one begins", async () => {
+  const user = await open("payments-prod", "signing");
+  await waitFor(() => expect(versions()).toHaveLength(2));
+  const button = (name: string) => details("signing").getByRole("button", { name });
+  const line = "The key signing has a new version.";
+  await user.click(button("New version"));
+  await screen.findByText(line);
+  // A second version is said anew.
+  const answer = waits();
+  await user.click(button("New version"));
+  expect(screen.queryByText(line)).toBeNull();
+  await answer();
+  expect(said(line)).toBeTruthy();
+  // What went wrong since is not under a line that says that it worked.
+  go.NewKeyVersion.mockRejectedValueOnce(trouble(Reason.NoRole));
+  await user.click(button("New version"));
+  await details("signing").findByRole("alert");
+  expect(screen.queryByText(line)).toBeNull();
+  // Nor does it stay while the key is on its way out, or after a no to that.
+  await user.click(button("New version"));
+  await screen.findByText(line);
+  const gone = held(go.DeleteKey);
+  await user.click(button("Delete key"));
+  expect(screen.queryByText(line)).toBeNull();
+  await gone(false);
+  expect(screen.queryByText(line)).toBeNull();
+});
+
 // The answer can come minutes after the yes.
 test("whoever has turned to something else while a key gets its new version stays there", async () => {
   contents["payments-prod"].push(item(Kind.Key, "wrapping"));
