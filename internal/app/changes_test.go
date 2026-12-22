@@ -105,6 +105,37 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 	}
 }
 
+// A name that cannot be a vault's is refused as that, and before Azure is
+// asked for anything. Its list of vaults has no such name, so nobody reads
+// that list to find out. The error says what is wrong with the name, and
+// repeats no more of it than a vault's name can have.
+func TestANameThatCannotBeAVaults(t *testing.T) {
+	f := signedIn(t)
+	if _, err := f.Vaults(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	lists := func() int {
+		return len(slices.DeleteFunc(f.azure.Requests(), func(r string) bool { return !strings.Contains(r, "ResourceGraph") }))
+	}
+	before := lists()
+	tail := strings.Repeat("x", 100)
+	for name, err := range f.visits(t, "no vault!"+tail) {
+		// A copy asks Azure where it may go, which is another matter.
+		if name == "CopySecrets to it" {
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), "is not a Key Vault name") || strings.Contains(err.Error(), tail) {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+	if asked := lists() - before; asked != 1 { // the one of the copy
+		t.Errorf("Azure was asked for its list of vaults %d times", asked)
+	}
+	if len(f.questions) != 0 || len(f.changes()) != 0 {
+		t.Errorf("asked %+v, sent %v", f.questions, f.changes())
+	}
+}
+
 // Whoever runs a vault can read in its log who asked for what. A script in the
 // window could write a secret into the name of an item that it asks for there,
 // so it must not reach vaults by itself.

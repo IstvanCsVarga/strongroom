@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -287,6 +288,44 @@ func TestAListOfSecretsThatDoesNotEnd(t *testing.T) {
 	got, err := client.Secrets(ctx, "myvault")
 	if p := Explain(err); got != nil || p == nil || p.Reason != Other || p.Message != "the list of the secrets of myvault did not end, so nothing was changed" || pages != maxSecretPages {
 		t.Errorf("got %d secrets and %+v after %d pages", len(got), p, pages)
+	}
+}
+
+// The end of those lists is for one that goes on and on. A list that has as
+// many pages as it may have, and says with the last one that none follows, is
+// read as a whole: the limit takes no page away from it.
+func TestAListThatEndsOnItsLastPageIsRead(t *testing.T) {
+	az := fakeazure.New(vault("myvault"))
+	vaults, secrets := 0, 0
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "ResourceGraph"):
+			more := `,"$skipToken":"more"`
+			if vaults++; vaults == maxVaultPages {
+				more = ""
+			}
+			_, _ = w.Write([]byte(`{"totalRecords":1,"count":1,"data":[{"name":"vault` + strconv.Itoa(vaults) + `"}]` + more + `}`))
+		case r.Header.Get("Authorization") != "" && r.URL.Path == "/secrets":
+			more := `,"nextLink":"https://myvault.vault.azure.net/secrets?api-version=7.5&$skiptoken=1"`
+			if secrets++; secrets == maxSecretPages {
+				more = ""
+			}
+			_, _ = w.Write([]byte(`{"value":[{"id":"https://myvault.vault.azure.net/secrets/s` + strconv.Itoa(secrets) + `","attributes":{"enabled":true}}]` + more + `}`))
+		default:
+			return false
+		}
+		return true
+	}
+	client, _ := connect(az)
+	for what, ctx := range map[string]context.Context{"for the window": t.Context(), "for a change": ForChange(t.Context())} {
+		vaults = 0
+		if got, err := client.Vaults(ctx); err != nil || len(got) != maxVaultPages || vaults != maxVaultPages {
+			t.Errorf("%s: got %d vaults and %v after %d pages", what, len(got), err, vaults)
+		}
+	}
+	if got, err := client.Secrets(t.Context(), "myvault"); err != nil || len(got) != maxSecretPages || secrets != maxSecretPages {
+		t.Errorf("got %d secrets and %v after %d pages", len(got), err, secrets)
 	}
 }
 
