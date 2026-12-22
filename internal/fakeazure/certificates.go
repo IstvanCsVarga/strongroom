@@ -344,3 +344,18 @@ func (a *Azure) importCertificate(w http.ResponseWriter, r *http.Request) {
 	answer["policy"] = policyOf(o)
 	reply(w, http.StatusOK, answer)
 }
+
+// NewCertificateFile returns a certificate that signs itself, with its private
+// key, as a PKCS #12 file that opens with the password.
+func NewCertificateFile(name string, from, to time.Time, password string) []byte {
+	der, k := newCertificate(name, from, to)
+	c, err := x509.ParseCertificate(der)
+	if err != nil {
+		panic(err)
+	}
+	file, err := pkcs12.Modern.Encode(k, c, nil, password)
+	if err != nil {
+		panic(err)
+	}
+	return file
+}

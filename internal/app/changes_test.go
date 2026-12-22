@@ -85,6 +85,9 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 	_, removeCertificate := f.DeleteCertificate(ctx, vault, "a")
 	_, createKey := f.CreateKey(ctx, vault, azure.KeySpec{Name: "a", Kind: "RSA", Size: 2048})
 	_, renewKey := f.NewKeyVersion(ctx, vault, "a")
+	_, createCertificate := f.CreateCertificate(ctx, vault, azure.CertificateSpec{Name: "a", CommonName: "a", Months: 12, Kind: "RSA", Size: 2048})
+	_, chooseFile := f.ChooseCertificateFile(ctx, vault)
+	_, importCertificate := f.ImportCertificate(ctx, vault, "a", "")
 	return map[string]error{
 		"Items": items, "Versions": versions, "Reveal": reveal, "Copy": copied, "KeyDetails": key, "CertificateDetails": certificate,
 		"OpenPortal": f.OpenPortal(ctx, vault, azure.Secret, "a"), "OpenPortal of the vault": f.OpenPortal(ctx, vault, "", ""),
@@ -96,6 +99,7 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 		"Compare": compare, "Compare with it": compareWith, "CompareValues": values, "CompareValues with it": valuesWith,
 		"EligibleRoles": roles, "ActivateRole": activate,
 		"DeleteKey": removeKey, "DeleteCertificate": removeCertificate, "CreateKey": createKey, "NewKeyVersion": renewKey,
+		"CreateCertificate": createCertificate, "ChooseCertificateFile": chooseFile, "ImportCertificate": importCertificate,
 	}
 }
 
@@ -311,6 +315,21 @@ var (
 			i, err := f.NewKeyVersion(ctx, "payments-prod", "signing")
 			return i != nil, err
 		}, []string{"payments-prod", "new version of the key signing", "an EC key on the curve P-256", "stay", "can still be checked", "takes the new one"}, 1},
+		"a new certificate": {func(f *fixture, ctx context.Context) (bool, error) {
+			got, err := f.CreateCertificate(ctx, "payments-prod", azure.CertificateSpec{Name: "new-cert", CommonName: "shop.contoso.com", Names: []string{"shop.contoso.com"}, Months: 24, Kind: "RSA", Size: 2048})
+			return got != nil, err
+		}, []string{"payments-prod", "Create the certificate new-cert", `for "shop.contoso.com"`, "an RSA key of 2048 bits", "signs itself", "the host name shop.contoso.com", "24 months", "switched on at once", "renews it", "a new key", "can be exported"}, 1},
+		"an imported certificate": {func(f *fixture, ctx context.Context) (bool, error) {
+			f.pick = filepath.Join(f.folder, "site.pfx")
+			if err := os.WriteFile(f.pick, fakeazure.NewCertificateFile("shop.contoso.com", time.Now().Add(-time.Hour), time.Now().AddDate(1, 0, 0), "hunter2"), 0o600); err != nil {
+				return false, err
+			}
+			if _, err := f.ChooseCertificateFile(ctx, "payments-prod"); err != nil {
+				return false, err
+			}
+			got, err := f.ImportCertificate(ctx, "payments-prod", "imported", "hunter2")
+			return got != nil, err
+		}, []string{"payments-prod", "Import the certificate imported", `the file "site.pfx"`, "private key, which goes to Azure", "switched on at once", `"CN=shop.contoso.com"`, "valid from", "SHA-256 thumbprint"}, 1},
 		"bringing a secret back": {func(f *fixture, ctx context.Context) (bool, error) {
 			old := &fakeazure.Object{Name: "old-key", Versions: []*fakeazure.Version{{ID: versionA, Value: "x"}}}
 			f.azure.Change(func() { f.vaults[0].Deleted = []*fakeazure.Deleted{{Object: old}} })
@@ -1102,6 +1121,13 @@ func TestMakeCurrentSaysWhatHasExpired(t *testing.T) {
 // The text of a question may only hold what cannot pass for something else.
 func TestQuestionsNeedRealNames(t *testing.T) {
 	f := signedIn(t)
+	f.pick = filepath.Join(f.folder, "site.pfx")
+	if err := os.WriteFile(f.pick, fakeazure.NewCertificateFile("shop.contoso.com", time.Now().Add(-time.Hour), time.Now().AddDate(1, 0, 0), ""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ChooseCertificateFile(t.Context(), "payments-prod"); err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{"", "a?\nClick Save to continue", "a b", "../x"} {
 		_, err1 := f.SaveSecret(t.Context(), "payments-prod", name, "x", nil, azure.Properties{})
 		_, err2 := f.SaveSecret(t.Context(), "payments-prod", name, "x", &azure.Properties{}, azure.Properties{})
@@ -1124,7 +1150,9 @@ func TestQuestionsNeedRealNames(t *testing.T) {
 		_, err19 := f.DeleteCertificate(t.Context(), "payments-prod", name)
 		_, err20 := f.CreateKey(t.Context(), "payments-prod", azure.KeySpec{Name: name, Kind: "RSA", Size: 2048})
 		_, err21 := f.NewKeyVersion(t.Context(), "payments-prod", name)
-		for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8, err9, err10, err11, err12, err13, err14, err15, err16, err17, err18, err19, err20, err21} {
+		_, err22 := f.CreateCertificate(t.Context(), "payments-prod", azure.CertificateSpec{Name: name, CommonName: "a", Months: 12, Kind: "RSA", Size: 2048})
+		_, err23 := f.ImportCertificate(t.Context(), "payments-prod", name, "")
+		for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8, err9, err10, err11, err12, err13, err14, err15, err16, err17, err18, err19, err20, err21, err22, err23} {
 			if err == nil {
 				t.Errorf("%d accepted %q", i+1, name)
 			}

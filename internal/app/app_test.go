@@ -205,7 +205,7 @@ func start(t *testing.T, saved string) *fixture {
 			f.questions = append(f.questions, q)
 			return f.answer == nil || f.answer(q)
 		},
-		OpenPath: func(string, string) (string, error) { return f.pick, nil },
+		OpenPath: func(string, ...string) (string, error) { return f.pick, nil },
 		SavePath: func(_, name string) (string, error) {
 			f.saves = append(f.saves, name)
 			if f.choose != nil {

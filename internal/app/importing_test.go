@@ -193,7 +193,7 @@ func TestImportAfterTheUserHasLeft(t *testing.T) {
 		f.opens(t, "name,value\na,hunter2\n")
 		ctx, cancel := context.WithCancel(t.Context())
 		f.giveUp = cancel
-		f.o.OpenPath = func(string, string) (string, error) { leave(f); return f.pick, nil }
+		f.o.OpenPath = func(string, ...string) (string, error) { leave(f); return f.pick, nil }
 		if got, err := f.ImportSecrets(ctx, "payments-prod"); got != nil || err != nil || len(f.questions) != 0 {
 			t.Errorf("%s: got %+v, %v, asked %+v", name, got, err, f.questions)
 		}

@@ -1,0 +1,320 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/IstvanCsVarga/strongroom/internal/azure"
+)
+
+// Creation is what has become of a certificate that Azure was asked to make.
+type Creation struct {
+	Outcome azure.Making `json:"outcome"`
+	Item    *azure.Item  `json:"item"`    // the certificate, if it is there
+	Message string       `json:"message"` // all of that in words
+}
+
+// CreateCertificate asks Azure for a certificate that signs itself, if the
+// user says yes: for a common name and host names, valid for so many months,
+// with an RSA key of a size or an EC key on a curve. It returns nil if the
+// user says no. The window is not taken at its word: nobody is asked about a
+// certificate that Strongroom does not make. A name that has a certificate
+// gets no new version this way.
+//
+// Azure makes a certificate in the background. What has become of it when
+// Strongroom stops looking is no error: the certificate is there, Azure could
+// not make it, somebody has stopped it, or Azure is still at it.
+func (s *Service) CreateCertificate(ctx context.Context, vault string, spec azure.CertificateSpec) (*Creation, error) {
+	c, err := s.with(ctx, vault)
+	if err != nil {
+		return nil, err
+	}
+	if err := azure.CheckCertificate(spec); err != nil {
+		return nil, s.fail(c, err)
+	}
+	// The common name is the only text here that the window can make up, so
+	// it stands in quotes. Its characters are checked, and none of them ends
+	// the quotes.
+	q := Question{Title: "Create the certificate " + spec.Name + "?", Action: "Create"}
+	q.Text = fmt.Sprintf("In %s, for %q, with %s. It signs itself: no certificate authority stands behind it.", vault, spec.CommonName, sized(spec.Key()))
+	switch len(spec.Names) {
+	case 0:
+		q.Text += "\nIt is for no host names."
+	case 1:
+		q.Text += "\nIt is for the host name " + spec.Names[0] + "."
+	default:
+		q.Text += "\nIt is for the host names " + strings.Join(spec.Names, ", ") + "."
+	}
+	months := "1 month"
+	if spec.Months != 1 {
+		months = strconv.Itoa(spec.Months) + " months"
+	}
+	q.Text += "\nIt is valid for " + months + " and is switched on at once. Azure renews it by itself when 80% of that time is over, with a new key." +
+		"\nIts private key can be exported as a PKCS #12 file by whoever may read the secrets of " + vault + "."
+	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {
+		return nil, s.fail(c, err)
+	}
+	got, err := c.azure.CreateCertificate(ctx, vault, spec)
+	if err != nil {
+		return nil, s.fail(c, err)
+	}
+	made := &Creation{Outcome: got.State}
+	switch got.State {
+	case azure.Made:
+		made.Item, made.Message = &got.Item, "Azure has made the certificate "+spec.Name+"."
+		// The window shows it before a list has had it.
+		c.mu.Lock()
+		c.learn(strings.ToLower(vault), got.Item)
+		c.mu.Unlock()
+	case azure.Failed:
+		made.Message = "Azure could not make the certificate " + spec.Name + ". It says: " + got.Why
+	case azure.Cancelled:
+		made.Message = "Somebody has stopped Azure while it made the certificate " + spec.Name + ", so it is not there."
+	default:
+		made.Message = "Azure is still making the certificate " + spec.Name + ". Look at the certificates of " + vault + " again in a while."
+	}
+	return made, nil
+}
+
+// keepFile is how long a file that was chosen for an import is kept after it
+// was last used.
+const keepFile = 5 * time.Minute
+
+// chosenFile is a file with a certificate that the user has chosen for an
+// import. It holds a private key, so a session keeps one of them, for the
+// vault that it was chosen for, and not for long.
+type chosenFile struct {
+	vault string // in lower case
+	name  string // what the file is called, or empty if that cannot be shown
+	raw   []byte
+	drop  *time.Timer
+}
+
+// keep takes f in place of the file that c has kept until now, if any. With
+// nil it keeps none.
+func (c *connection) keep(f *chosenFile) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.file != nil {
+		c.file.drop.Stop()
+	}
+	if c.file = f; f != nil {
+		f.drop = time.AfterFunc(keepFile, func() { c.drop(f) })
+	}
+}
+
+// drop ends the keeping of f, if it is still the file that c keeps.
+func (c *connection) drop(f *chosenFile) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.file == f {
+		f.drop.Stop()
+		c.file = nil
+	}
+}
+
+// kept is the file that was chosen for the vault, if c still has it. Using it
+// gives it its time again.
+func (c *connection) kept(vault string) *chosenFile {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.file == nil || c.file.vault != strings.ToLower(vault) {
+		return nil
+	}
+	c.file.drop.Reset(keepFile)
+	return c.file
+}
+
+// CertificateFile is what the window hears about a file that the user has
+// chosen for an import.
+type CertificateFile struct {
+	File          string `json:"file"`          // what it is called, without where it is. Empty if that cannot be shown
+	Kind          string `json:"kind"`          // pfx or pem
+	NeedsPassword bool   `json:"needsPassword"` // whether it opens only with a password
+}
+
+// ChooseCertificateFile lets the user choose a file that holds a certificate
+// with its private key, for an import into the vault: a PKCS #12 file or PEM.
+// It returns nil if they choose none. Go reads the file and keeps it for
+// ImportCertificate, so that a password can be typed again without choosing
+// once more. The window never has the file: it hears what the file is called
+// and what it needs, and nothing that it could ask for another file with.
+//
+// One file is kept at a time, for this vault and this session, and for a few
+// minutes after it was last used. A new choice takes its place, also one that
+// Strongroom cannot use.
+func (s *Service) ChooseCertificateFile(ctx context.Context, vault string) (*CertificateFile, error) {
+	c, err := s.with(ctx, vault)
+	if err != nil || s.o.OpenPath == nil {
+		return nil, err
+	}
+	var path string
+	err = s.alone(func() error {
+		path, err = s.o.OpenPath("Import a certificate into "+vault, ".pfx", ".p12", ".pem")
+		return err
+	})
+	if err != nil || path == "" || ctx.Err() != nil {
+		return nil, s.fail(c, err)
+	}
+	c.keep(nil)
+	raw, err := readChosen(path)
+	if err != nil {
+		// What the system says about a file is no word about the network.
+		return nil, failure{&Problem{Reason: azure.Other, Message: err.Error()}}
+	}
+	// Without a password, to see whether it needs one.
+	opened, err := azure.OpenCertificate(ctx, raw, "")
+	about := &CertificateFile{File: filepath.Base(path), Kind: "pfx"}
+	switch p := azure.Explain(err); {
+	case p != nil && p.Reason == azure.WrongPassword: // only a PKCS #12 file has one
+		about.NeedsPassword = true
+	case err != nil:
+		return nil, s.fail(c, err)
+	case opened.PEM:
+		about.Kind = "pem"
+	}
+	// Whoever made the file can have given it a name that looks like another.
+	if !azure.Shown(about.File, 255) {
+		about.File = ""
+	}
+	// A file is kept for the session that it was chosen in. Whoever signs out
+	// is not faster than this.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.conn != c {
+		return nil, nil
+	}
+	c.keep(&chosenFile{vault: strings.ToLower(vault), name: about.File, raw: raw})
+	return about, nil
+}
+
+// readChosen reads a file for an import, and no more of it than such a file
+// can have. Its error does not say where the file is.
+func readChosen(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	var raw []byte
+	if err == nil {
+		defer f.Close()
+		raw, err = io.ReadAll(io.LimitReader(f, azure.CertificateFileSize+1))
+	}
+	if inPath := (*fs.PathError)(nil); errors.As(err, &inPath) {
+		err = inPath.Err
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the file cannot be read: %w", err)
+	}
+	return raw, nil
+}
+
+// ImportCertificate sends the certificate and the private key of the file
+// that ChooseCertificateFile has kept for the vault to Azure, under a name
+// that has no certificate, if the user says yes. It returns nil if they say
+// no. The password opens the file, if it needs one. It goes to Azure with a
+// PKCS #12 file, which Azure cannot open without it, and nowhere else: not
+// into the question, an error or a log, and Strongroom does not keep it.
+//
+// A password that does not open the file is a problem of its own, and so is
+// a file that is not kept any more. The file stays after a no, after a wrong
+// password and after Azure's no. Once Azure has it, or may have it, it is
+// kept no longer.
+func (s *Service) ImportCertificate(ctx context.Context, vault, name, password string) (*azure.Item, error) {
+	c, err := s.with(ctx, vault)
+	if err != nil {
+		return nil, err
+	}
+	if err := azure.CheckItem(name, ""); err != nil {
+		return nil, s.fail(c, err)
+	}
+	f := c.kept(vault)
+	if f == nil {
+		return nil, failure{&Problem{Reason: azure.NoFile, Message: "Strongroom has no file for " + vault + " any more. Choose the file again"}}
+	}
+	file, err := azure.OpenCertificate(ctx, f.raw, password)
+	if err != nil {
+		return nil, s.fail(c, err)
+	}
+	from := "the file that you have chosen"
+	if f.name != "" {
+		from = "the file " + strconv.Quote(f.name)
+	}
+	q := Question{
+		Title:  "Import the certificate " + name + "?",
+		Text:   "Into " + vault + ", from " + from + ", with its private key, which goes to Azure with it. It is switched on at once.\n" + described(file),
+		Action: "Import",
+	}
+	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {
+		return nil, s.fail(c, err)
+	}
+	i, err := c.azure.ImportCertificate(ctx, vault, name, file)
+	if p := azure.Explain(err); p == nil || p.Reason == azure.Unsure {
+		c.drop(f)
+	}
+	if err != nil {
+		return nil, s.fail(c, err)
+	}
+	// The window shows it before a list has had it.
+	c.mu.Lock()
+	c.learn(strings.ToLower(vault), i)
+	c.mu.Unlock()
+	return &i, nil
+}
+
+// described says what a file holds, for the question about its import. What
+// the certificate says about itself is made up by whoever made the file. So
+// it stands in quotes that it cannot end, and only where all of it can be
+// seen and has an end: see azure.Shown. What cannot be shown is left out, and
+// the question says that. When the certificate is valid and its thumbprint
+// are Strongroom's own words.
+func described(file azure.Importable) string {
+	var shown []string
+	for _, name := range file.Names {
+		if azure.Shown(name, 253) {
+			shown = append(shown, strconv.Quote(name))
+		}
+	}
+	names := "no other names"
+	switch hidden := len(file.Names) - len(shown); {
+	case len(shown) > 0 && hidden > 0:
+		names = fmt.Sprintf("the names %s and %d that cannot be shown here", some(shown), hidden)
+	case len(shown) > 0:
+		names = "the names " + some(shown)
+	case hidden > 0:
+		names = fmt.Sprintf("%d names that cannot be shown here", hidden)
+	}
+	var text string
+	switch {
+	case file.Subject == "" && len(file.Names) == 0:
+		text = "The file gives the certificate no subject and no names."
+	case file.Subject == "":
+		text = "The file gives the certificate no subject, and says that it is for " + names + "."
+	case azure.Shown(file.Subject, 200):
+		// A subject is written so that a quote in it has a backslash in front.
+		text = `The file says that the certificate is for "` + file.Subject + `", and for ` + names + "."
+	default:
+		text = "The certificate in the file has a subject that cannot be shown here, and the file says that it is for " + names + "."
+	}
+	text += "\nIt is valid from " + file.NotBefore.Local().Format(moment) + " until " + file.NotAfter.Local().Format(moment) + "."
+	switch now := time.Now(); {
+	case now.After(file.NotAfter):
+		text += " It has ended already."
+	case now.Before(file.NotBefore):
+		text += " It is not valid yet."
+	}
+	text += "\nIts SHA-256 thumbprint is " + file.Thumbprint + "."
+	switch file.Others {
+	case 0:
+	case 1:
+		text += "\n1 other certificate from the file goes with it."
+	default:
+		text += fmt.Sprintf("\n%d other certificates from the file go with it.", file.Others)
+	}
+	return text
+}

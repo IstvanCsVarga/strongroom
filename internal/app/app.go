@@ -56,8 +56,8 @@ type Options struct {
 	// SavePath lets the user choose where to save a file with the given name.
 	// It is empty if they don't want to.
 	SavePath func(title, name string) (string, error)
-	// OpenPath does the same for a file to read, which ends in ext.
-	OpenPath func(title, ext string) (string, error)
+	// OpenPath does the same for a file to read, which ends in one of ext.
+	OpenPath func(title string, ext ...string) (string, error)
 	Version  string
 	Demo     bool
 	Notice   string // something the user should know at the start
@@ -225,6 +225,9 @@ func (s *Service) refuse(wish int, p *Problem) (State, error) {
 
 // change needs s.mu.
 func (s *Service) change(c *connection) {
+	if s.conn != nil {
+		s.conn.keep(nil) // a file that was chosen for an import goes with its session
+	}
 	s.conn = c
 	s.changes++
 	clear(s.asked)

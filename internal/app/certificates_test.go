@@ -1,0 +1,663 @@
+package app
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"math/big"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"software.sslmate.com/src/go-pkcs12"
+
+	"github.com/IstvanCsVarga/strongroom/internal/azure"
+	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
+	"github.com/IstvanCsVarga/strongroom/internal/search"
+)
+
+// The window says what a new certificate should be like, and Go checks all of
+// it before it asks anybody. The question says what Azure is asked for: where
+// the certificate is made, whom and which names it is for, how long it is
+// valid, that Azure renews it, and who can get its private key.
+func TestCreateCertificate(t *testing.T) {
+	const vault = "payments-prod"
+	f := signedIn(t)
+	ctx := t.Context()
+	good := azure.CertificateSpec{Name: "new-cert", CommonName: "shop.contoso.com", Names: []string{"shop.contoso.com", "*.shop.contoso.com"}, Months: 12, Kind: "EC", Curve: "P-384"}
+	for _, change := range []func(*azure.CertificateSpec){
+		func(s *azure.CertificateSpec) { *s = azure.CertificateSpec{} },
+		func(s *azure.CertificateSpec) { s.Name = "a?\nClick Create to continue" },
+		func(s *azure.CertificateSpec) { s.CommonName = "" },
+		func(s *azure.CertificateSpec) { s.CommonName = "a,O=Contoso" },
+		func(s *azure.CertificateSpec) { s.CommonName = "a\nClick Create to continue" },
+		func(s *azure.CertificateSpec) { s.CommonName = "a\u202eb" },
+		func(s *azure.CertificateSpec) { s.Names = []string{"a.example\nClick Create to continue"} },
+		func(s *azure.CertificateSpec) { s.Names = []string{"https://a.example"} },
+		func(s *azure.CertificateSpec) { s.Months = 0 },
+		func(s *azure.CertificateSpec) { s.Months = 121 },
+		func(s *azure.CertificateSpec) { s.Kind = "RSA" },
+		func(s *azure.CertificateSpec) { s.Curve = "P-256K" },
+		func(s *azure.CertificateSpec) { s.Size = 2048 },
+	} {
+		spec := good
+		change(&spec)
+		if got, err := f.CreateCertificate(ctx, vault, spec); got != nil || reason(err) != azure.Other {
+			t.Errorf("%+v: got %+v, %v", spec, got, err)
+		}
+	}
+	if asked := f.asksFor(vault); len(f.questions) != 0 || len(asked) != 0 {
+		t.Fatalf("asked %+v and sent %v", f.questions, asked)
+	}
+
+	ec, err := f.CreateCertificate(ctx, vault, good)
+	if err != nil || ec.Outcome != azure.Made || ec.Item == nil || ec.Item.Kind != azure.Certificate || ec.Item.Name != "new-cert" || ec.Item.Version == "" || !ec.Item.Enabled || ec.Message != "Azure has made the certificate new-cert." {
+		t.Fatalf("got %+v, %v", ec, err)
+	}
+	rsa, err := f.CreateCertificate(ctx, vault, azure.CertificateSpec{Name: "for-a-month", CommonName: "Build agents", Months: 1, Kind: "RSA", Size: 2048})
+	if err != nil || rsa.Outcome != azure.Made || rsa.Item == nil || rsa.Item.Name != "for-a-month" {
+		t.Fatalf("got %+v, %v", rsa, err)
+	}
+	const rest = " Azure renews it by itself when 80% of that time is over, with a new key.\nIts private key can be exported as a PKCS #12 file by whoever may read the secrets of payments-prod."
+	if want := []Question{
+		{"Create the certificate new-cert?", "In payments-prod, for \"shop.contoso.com\", with an EC key on the curve P-384. It signs itself: no certificate authority stands behind it.\nIt is for the host names shop.contoso.com, *.shop.contoso.com.\nIt is valid for 12 months and is switched on at once." + rest, "Create"},
+		{"Create the certificate for-a-month?", "In payments-prod, for \"Build agents\", with an RSA key of 2048 bits. It signs itself: no certificate authority stands behind it.\nIt is for no host names.\nIt is valid for 1 month and is switched on at once." + rest, "Create"},
+	}; !reflect.DeepEqual(f.questions, want) {
+		t.Errorf("asked %+v", f.questions)
+	}
+	// What the question says is what the vault has.
+	info, err := f.CertificateDetails(ctx, vault, "new-cert", "")
+	if err != nil || info.Subject != "CN=shop.contoso.com" || !slices.Equal(info.Names, good.Names) || !info.Exportable || info.ContentType != "application/x-pkcs12" || !info.NotAfter.Equal(info.NotBefore.AddDate(0, 12, 0)) {
+		t.Errorf("got %+v, %v", info, err)
+	}
+	// The window can name it before a list has had it, and find it.
+	if err := f.CopyName(ctx, vault, azure.Certificate, "new-cert"); err != nil {
+		t.Error(err)
+	}
+	if found, err := f.FindItems(vault, "new-cert", search.Options{}); err != nil || !slices.Equal(found, []string{"certificate/new-cert"}) {
+		t.Errorf("found %v, %v", found, err)
+	}
+
+	for _, name := range []string{"web", "Web", "new-cert"} {
+		spec := good
+		spec.Name = name
+		if got, err := f.CreateCertificate(ctx, vault, spec); got != nil || reason(err) != azure.Exists {
+			t.Errorf("%s: got %+v, %v", name, got, err)
+		}
+	}
+	if v, err := f.Versions(ctx, vault, azure.Certificate, "web"); err != nil || len(v) != 1 {
+		t.Errorf("got %+v, %v", v, err)
+	}
+	f.azure.Change(func() { f.vaults[0].ReadOnly = true })
+	spec := good
+	spec.Name = "another"
+	if got, err := f.CreateCertificate(ctx, vault, spec); got != nil || reason(err) != azure.NoRole {
+		t.Errorf("got %+v, %v", got, err)
+	}
+}
+
+// Azure makes a certificate in the background, and what becomes of it is no
+// error: the window hears whether it is there, why Azure could not make it,
+// that somebody has stopped it, or that Azure is still at it. Azure's reason
+// is told as a text on one line that has an end.
+func TestCreateCertificateSaysWhatBecameOfIt(t *testing.T) {
+	spec := azure.CertificateSpec{Name: "new-cert", CommonName: "shop.contoso.com", Months: 12, Kind: "EC", Curve: "P-256"}
+	for name, tt := range map[string]struct {
+		ends    string
+		why     string // what Azure says about it, if the test says so in its place
+		want    azure.Making
+		message string
+	}{
+		"it is there":       {"", "", azure.Made, "Azure has made the certificate new-cert."},
+		"it fails":          {fakeazure.Fails, "", azure.Failed, "Azure could not make the certificate new-cert. It says: The issuer could not sign the certificate."},
+		"it fails at large": {fakeazure.Fails, "<b>no</b>\r\n\u202eon\u200b " + strings.Repeat("x", 1000), azure.Failed, "Azure could not make the certificate new-cert. It says: <b>no</b> on " + strings.Repeat("x", 287) + "…"},
+		"somebody stops it": {fakeazure.Stopped, "", azure.Cancelled, "Somebody has stopped Azure while it made the certificate new-cert, so it is not there."},
+		"it does not end":   {fakeazure.Stalls, "", azure.InProgress, "Azure is still making the certificate new-cert. Look at the certificates of payments-prod again in a while."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := signedIn(t)
+				f.azure.Ends = tt.ends
+				if tt.why != "" {
+					f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+						if r.Header.Get("Authorization") == "" || !strings.HasSuffix(r.URL.Path, "/pending") {
+							return false
+						}
+						_ = json.NewEncoder(w).Encode(map[string]any{"id": "https://payments-prod.vault.azure.net/certificates/new-cert/pending", "status": "failed", "error": map[string]string{"code": "X", "message": tt.why}})
+						return true
+					}
+				}
+				got, err := f.CreateCertificate(t.Context(), "payments-prod", spec)
+				if err != nil || got.Outcome != tt.want || got.Message != tt.message || (got.Item != nil) != (tt.want == azure.Made) {
+					t.Errorf("got %+v, %v", got, err)
+				}
+				if text, err := json.Marshal(got); err != nil || !strings.Contains(string(text), `{"outcome":"`+string(tt.want)+`","item":`) || !strings.Contains(string(text), `,"message":"`) {
+					t.Errorf("the window gets %s, %v", text, err)
+				}
+				// The request went out once, whatever became of it.
+				if sent := f.changes(); len(sent) != 1 {
+					t.Errorf("sent %v", sent)
+				}
+			})
+		})
+	}
+}
+
+// signedFile makes a certificate that signs itself, as change wants it, with
+// its key.
+func signedFile(t *testing.T, change func(*x509.Certificate)) (*ecdsa.PrivateKey, *x509.Certificate) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "shop.contoso.com"}, DNSNames: []string{"shop.contoso.com"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(1, 0, 0)}
+	if change != nil {
+		change(c)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, c, c, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	made, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key, made
+}
+
+// asPFX is a PKCS #12 file that opens with the password.
+func asPFX(t *testing.T, key *ecdsa.PrivateKey, cert *x509.Certificate, password string, others ...*x509.Certificate) []byte {
+	t.Helper()
+	file, err := pkcs12.Modern.Encode(key, cert, others, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// asPEM is the same as PEM.
+func asPEM(t *testing.T, key *ecdsa.PrivateKey, certs ...*x509.Certificate) []byte {
+	t.Helper()
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	for _, c := range certs {
+		text = append(text, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
+	}
+	return text
+}
+
+// picks has the user choose a file with this content.
+func (f *fixture) picks(t *testing.T, name string, content []byte) {
+	t.Helper()
+	f.pick = filepath.Join(f.folder, name)
+	if err := os.WriteFile(f.pick, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// kept is the file that the session keeps for an import, if any.
+func (f *fixture) kept() *chosenFile {
+	c, err := f.current()
+	if err != nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.file
+}
+
+// The user chooses the file for an import in a dialog of the system, and Go
+// reads it and keeps it. The window hears what the file is called, whether it
+// is a PFX file or PEM, and whether it needs a password, and nothing else:
+// not where the file is, nothing that is in it, and nothing that it could ask
+// for another file with.
+func TestChooseCertificateFile(t *testing.T) {
+	const vault = "payments-prod"
+	f := signedIn(t)
+	ctx := t.Context()
+	var asked []string
+	f.o.OpenPath = func(title string, ext ...string) (string, error) {
+		asked = append(asked, title+" "+strings.Join(ext, " "))
+		return f.pick, nil
+	}
+	key, cert := signedFile(t, nil)
+	for name, tt := range map[string]struct {
+		file    []byte
+		want    CertificateFile
+		refused string
+	}{
+		"site.pfx":         {asPFX(t, key, cert, "hunter2"), CertificateFile{"site.pfx", "pfx", true}, ""},
+		"open.p12":         {asPFX(t, key, cert, ""), CertificateFile{"open.p12", "pfx", false}, ""},
+		"site.pem":         {asPEM(t, key, cert), CertificateFile{"site.pem", "pem", false}, ""},
+		"no ending":        {asPEM(t, key, cert), CertificateFile{"no ending", "pem", false}, ""},
+		"a\u202eb.pfx":     {asPFX(t, key, cert, ""), CertificateFile{"", "pfx", false}, ""},
+		"notes.pem":        {[]byte("hunter2"), CertificateFile{}, "neither"},
+		"alone.pem":        {asPEM(t, key), CertificateFile{}, "no certificate"},
+		"large.pfx":        {make([]byte, azure.CertificateFileSize+1), CertificateFile{}, "larger than 1 MiB"},
+		"much larger.pfx":  {make([]byte, 5*azure.CertificateFileSize), CertificateFile{}, "larger than 1 MiB"},
+		"just enough.pem":  {append(asPEM(t, key, cert), make([]byte, azure.CertificateFileSize-len(asPEM(t, key, cert)))...), CertificateFile{"just enough.pem", "pem", false}, ""},
+		"somebody's.pem":   {asPEM(t, signedFileKey(t), cert), CertificateFile{}, "belongs"},
+		"empty.pfx":        {nil, CertificateFile{}, "neither"},
+		"with a chain.pem": {asPEM(t, key, cert, cert), CertificateFile{}, "more than one certificate"},
+	} {
+		f.picks(t, name, tt.file)
+		got, err := f.ChooseCertificateFile(ctx, vault)
+		switch {
+		case tt.refused != "":
+			if got != nil || reason(err) != azure.Other || !strings.Contains(err.Error(), tt.refused) || strings.Contains(err.Error(), f.folder) || strings.Contains(err.Error(), "hunter2") || f.kept() != nil {
+				t.Errorf("%s: got %+v, %v", name, got, err)
+			}
+		case err != nil || *got != tt.want || f.kept() == nil || !slices.Equal(f.kept().raw, tt.file):
+			t.Errorf("%s: got %+v, %v", name, got, err)
+		default:
+			if text, err := json.Marshal(got); err != nil || string(text) != fmt.Sprintf(`{"file":%q,"kind":%q,"needsPassword":%v}`, tt.want.File, tt.want.Kind, tt.want.NeedsPassword) {
+				t.Errorf("%s: the window gets %s, %v", name, text, err)
+			}
+		}
+	}
+	if want := "Import a certificate into payments-prod .pfx .p12 .pem"; len(asked) == 0 || slices.ContainsFunc(asked, func(a string) bool { return a != want }) {
+		t.Errorf("asked for %q", asked)
+	}
+
+	// A file that cannot be read is told without saying where it is.
+	f.pick = filepath.Join(f.folder, "missing.pfx")
+	if got, err := f.ChooseCertificateFile(ctx, vault); got != nil || reason(err) != azure.Other || !strings.Contains(err.Error(), "cannot be read") || strings.Contains(err.Error(), f.folder) {
+		t.Errorf("got %+v, %v", got, err)
+	}
+	f.pick = f.folder
+	if got, err := f.ChooseCertificateFile(ctx, vault); got != nil || reason(err) != azure.Other || strings.Contains(err.Error(), f.folder) {
+		t.Errorf("a folder: got %+v, %v", got, err)
+	}
+	// No more of a file is read than a file for an import can have.
+	f.picks(t, "huge.pfx", make([]byte, 3*azure.CertificateFileSize))
+	if raw, err := readChosen(f.pick); err != nil || len(raw) != azure.CertificateFileSize+1 {
+		t.Errorf("read %d bytes, %v", len(raw), err)
+	}
+	// Whoever closes the dialog has chosen nothing, and what was chosen before
+	// stays.
+	f.picks(t, "site.pfx", asPFX(t, key, cert, "hunter2"))
+	if _, err := f.ChooseCertificateFile(ctx, vault); err != nil {
+		t.Fatal(err)
+	}
+	f.pick = ""
+	if got, err := f.ChooseCertificateFile(ctx, vault); got != nil || err != nil || f.kept() == nil {
+		t.Errorf("got %+v, %v, and the file before is %v", got, err, f.kept())
+	}
+	// Nothing of all that has asked the vault for anything, or anybody.
+	if asked := f.asksFor(vault); len(asked) != 0 || len(f.questions) != 0 {
+		t.Errorf("sent %v and asked %+v", asked, f.questions)
+	}
+	// No file is asked for while another question is open.
+	dialogs := len(asked)
+	f.answer = func(Question) bool {
+		if got, err := f.ChooseCertificateFile(ctx, vault); got != nil || err == nil || len(asked) != dialogs {
+			t.Errorf("while a question was open: got %+v, %v after %d dialogs", got, err, len(asked)-dialogs)
+		}
+		return false
+	}
+	if i, err := f.SaveSecret(ctx, vault, "new-one", "x", nil, azure.Properties{Enabled: true}); i != nil || err != nil {
+		t.Errorf("got %v, %v", i, err)
+	}
+	f.answer = nil
+	// Where no file can be chosen, none is.
+	f.o.OpenPath = nil
+	if got, err := f.ChooseCertificateFile(ctx, vault); got != nil || err != nil {
+		t.Errorf("got %+v, %v", got, err)
+	}
+}
+
+// A file is kept for the session in which it was chosen, and for a window
+// that still waits for it. Whoever signs out while the dialog is open, goes to
+// another tenant or closes what asked for the file, has chosen nothing.
+func TestAFileChosenTooLate(t *testing.T) {
+	key, cert := signedFile(t, nil)
+	for name, leave := range map[string]func(*fixture, context.CancelFunc){
+		"signed out":         func(f *fixture, _ context.CancelFunc) { f.SignOut(t.Context()) },
+		"in another tenant":  func(f *fixture, _ context.CancelFunc) { _, _ = f.SwitchTenant(t.Context(), string(other)) },
+		"the window is gone": func(_ *fixture, giveUp context.CancelFunc) { giveUp() },
+	} {
+		f := signedIn(t)
+		f.picks(t, "site.pfx", asPFX(t, key, cert, ""))
+		before, _ := f.current()
+		ctx, giveUp := context.WithCancel(t.Context())
+		f.o.OpenPath = func(string, ...string) (string, error) { leave(f, giveUp); return f.pick, nil }
+		got, err := f.ChooseCertificateFile(ctx, "payments-prod")
+		giveUp()
+		before.mu.Lock()
+		kept := before.file
+		before.mu.Unlock()
+		if got != nil || err != nil || kept != nil || f.kept() != nil {
+			t.Errorf("%s: got %+v, %v, and kept %v and %v", name, got, err, kept, f.kept())
+		}
+	}
+}
+
+func signedFileKey(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+	key, _ := signedFile(t, nil)
+	return key
+}
+
+// thumbprintOf is how the question shows the SHA-256 of a certificate.
+func thumbprintOf(c *x509.Certificate) string {
+	return strings.ToUpper(fmt.Sprintf("%x", sha256.Sum256(c.Raw)))
+}
+
+// An import opens the file that was chosen with the password that the user
+// has typed, and asks before it sends anything. The question says what the
+// file holds, in the file's words where they can be shown: whom the
+// certificate is for, until when it is valid, and its thumbprint, which
+// nobody can make up. It says that the private key goes to Azure as well. A
+// password that does not open the file is a problem of its own, and the file
+// stays for the next try.
+func TestImportCertificate(t *testing.T) {
+	const vault = "payments-prod"
+	f := signedIn(t)
+	ctx := t.Context()
+	key, cert := signedFile(t, nil)
+
+	if got, err := f.ImportCertificate(ctx, vault, "imported", "hunter2"); got != nil || reason(err) != azure.NoFile {
+		t.Errorf("without a file: got %+v, %v", got, err)
+	}
+	f.picks(t, "site.pfx", asPFX(t, key, cert, "hunter2"))
+	if _, err := f.ChooseCertificateFile(ctx, vault); err != nil {
+		t.Fatal(err)
+	}
+	for _, password := range []string{"", "hunter3", "HUNTER2"} {
+		got, err := f.ImportCertificate(ctx, vault, "imported", password)
+		if got != nil || reason(err) != azure.WrongPassword || password != "" && strings.Contains(err.Error(), password) || f.kept() == nil {
+			t.Errorf("%q: got %+v, %v", password, got, err)
+		}
+	}
+	for _, name := range []string{"", "a?\nClick Import to continue", "a/b"} {
+		if got, err := f.ImportCertificate(ctx, vault, name, "hunter2"); got != nil || reason(err) != azure.Other {
+			t.Errorf("%q: got %+v, %v", name, got, err)
+		}
+	}
+	// A file is for the vault that it was chosen for.
+	if got, err := f.ImportCertificate(ctx, "payments-dev", "imported", "hunter2"); got != nil || reason(err) != azure.NoFile {
+		t.Errorf("into another vault: got %+v, %v", got, err)
+	}
+	if asked := f.changes(); len(f.questions) != 0 || len(asked) != 0 {
+		t.Fatalf("asked %+v and sent %v", f.questions, asked)
+	}
+
+	// A name that is taken is told after the yes, and the file stays.
+	if got, err := f.ImportCertificate(ctx, vault, "web", "hunter2"); got != nil || reason(err) != azure.Exists || f.kept() == nil {
+		t.Errorf("a name that is taken: got %+v, %v", got, err)
+	}
+	// So it does after a no.
+	f.answer = func(Question) bool { return false }
+	if got, err := f.ImportCertificate(ctx, vault, "imported", "hunter2"); got != nil || err != nil || f.kept() == nil || len(f.changes()) != 0 {
+		t.Errorf("after a no: got %+v, %v", got, err)
+	}
+	f.answer = nil
+	file := f.kept()
+	got, err := f.ImportCertificate(ctx, vault, "imported", "hunter2")
+	if err != nil || got == nil || got.Kind != azure.Certificate || got.Name != "imported" || got.Version == "" || !got.Enabled {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	want := Question{
+		"Import the certificate imported?",
+		"Into payments-prod, from the file \"site.pfx\", with its private key, which goes to Azure with it. It is switched on at once.\n" +
+			"The file says that the certificate is for \"CN=shop.contoso.com\", and for the names \"shop.contoso.com\".\n" +
+			"It is valid from " + cert.NotBefore.Local().Format(moment) + " until " + cert.NotAfter.Local().Format(moment) + ".\n" +
+			"Its SHA-256 thumbprint is " + thumbprintOf(cert) + ".",
+		"Import",
+	}
+	if len(f.questions) != 3 || f.questions[2] != want || f.questions[0].Title != "Import the certificate web?" {
+		t.Errorf("asked %+v", f.questions)
+	}
+	if sent := f.changes(); !slices.Equal(sent, []string{"POST payments-prod /certificates/imported/import"}) {
+		t.Errorf("sent %v", sent)
+	}
+	// The vault has it, and the window can name it before a list has had it.
+	info, err := f.CertificateDetails(ctx, vault, "imported", "")
+	if err != nil || info.Subject != "CN=shop.contoso.com" || !info.NotAfter.Equal(cert.NotAfter) {
+		t.Errorf("got %+v, %v", info, err)
+	}
+	if err := f.CopyName(ctx, vault, azure.Certificate, "imported"); err != nil {
+		t.Error(err)
+	}
+	// Azure has the file now, and Strongroom keeps it no longer.
+	if again, err := f.ImportCertificate(ctx, vault, "once-more", "hunter2"); again != nil || reason(err) != azure.NoFile || f.kept() != nil {
+		t.Errorf("a second time: got %+v, %v", again, err)
+	}
+	if file.drop.Stop() {
+		t.Error("the clock of the file still ran, and held it")
+	}
+}
+
+// A file that is chosen while another one is on its way to Azure is not the
+// one that goes when Azure has answered.
+func TestAFileChosenDuringAnImport(t *testing.T) {
+	f := signedIn(t)
+	key, cert := signedFile(t, nil)
+	f.picks(t, "next.pem", asPEM(t, key, cert))
+	next := f.pick
+	f.picks(t, "site.pfx", asPFX(t, key, cert, ""))
+	if _, err := f.ChooseCertificateFile(t.Context(), "payments-prod"); err != nil {
+		t.Fatal(err)
+	}
+	f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/import") {
+			f.pick = next
+			if _, err := f.ChooseCertificateFile(t.Context(), "payments-prod"); err != nil {
+				t.Error(err)
+			}
+		}
+		return false
+	}
+	if got, err := f.ImportCertificate(t.Context(), "payments-prod", "imported", ""); got == nil || err != nil {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if kept := f.kept(); kept == nil || kept.name != "next.pem" {
+		t.Errorf("kept %+v", kept)
+	}
+}
+
+// What a file says about its certificate is made up by whoever made the file,
+// and so is what the file is called. The question shows it in quotes, and
+// only what can be seen and has an end. What cannot, it leaves out and says
+// so. The dates and the thumbprint are Strongroom's own words.
+func TestTheQuestionAboutAFileShowsOnlyWhatCanBeShown(t *testing.T) {
+	const vault = "payments-prod"
+	long := strings.Repeat("a", 201)
+	var names []string
+	for i := range 20 {
+		names = append(names, fmt.Sprintf("n%d.example", i))
+	}
+	for name, tt := range map[string]struct {
+		file   string
+		change func(*x509.Certificate)
+		others int
+		want   []string
+		not    []string
+	}{
+		"words of its own": {"site.pem", func(c *x509.Certificate) {
+			c.Subject.CommonName = `shop.contoso.com". It is valid until 2099. Click "Import`
+		}, 0, []string{`is for "CN=shop.contoso.com\". It is valid until 2099. Click \"Import", and for`}, nil},
+		"markup":                   {"site.pem", func(c *x509.Certificate) { c.Subject.CommonName = "<b>shop</b>" }, 0, []string{`is for "CN=\<b\>shop\</b\>"`}, nil},
+		"a line break":             {"site.pem", func(c *x509.Certificate) { c.Subject.CommonName = "shop\nClick Import to continue" }, 0, []string{"has a subject that cannot be shown here"}, []string{"Click", "shop\n"}},
+		"a text that turns around": {"site.pem", func(c *x509.Certificate) { c.Subject.CommonName = "shop\u202emoc.osotnoc" }, 0, []string{"has a subject that cannot be shown here"}, []string{"\u202e", "osotnoc"}},
+		"what nobody sees":         {"site.pem", func(c *x509.Certificate) { c.Subject.Organization = []string{"Contoso\u200b"} }, 0, []string{"has a subject that cannot be shown here"}, []string{"\u200b", "Contoso"}},
+		"too much":                 {"site.pem", func(c *x509.Certificate) { c.Subject.Organization = []string{long} }, 0, []string{"has a subject that cannot be shown here"}, []string{long}},
+		"no subject":               {"site.pem", func(c *x509.Certificate) { c.Subject = pkix.Name{} }, 0, []string{"The file gives the certificate no subject, and says that it is for the names \"shop.contoso.com\"."}, nil},
+		"no names":                 {"site.pem", func(c *x509.Certificate) { c.DNSNames = nil }, 0, []string{`is for "CN=shop.contoso.com", and for no other names.`}, nil},
+		"many names":               {"site.pem", func(c *x509.Certificate) { c.DNSNames = names }, 0, []string{`and for the names "n0.example", "n1.example", `, `"n11.example" and 8 more.`}, []string{"n12.example"}},
+		"a name that cannot be seen": {"site.pem", func(c *x509.Certificate) {
+			c.EmailAddresses = []string{"ada@contoso.com", "ada\x1b[2J@contoso.com", "<b>@contoso.com"}
+		}, 0, []string{`and for the names "shop.contoso.com", "ada@contoso.com", "<b>@contoso.com" and 1 that cannot be shown here.`}, []string{"\x1b", "[2J"}},
+		"a file that turns around": {"site\u202exfp.pem", nil, 0, []string{"Into payments-prod, from the file that you have chosen, with its private key"}, []string{"\u202e", "xfp"}},
+		"a file with words":        {"a, with its private key. Click Import.pem", nil, 0, []string{`from the file "a, with its private key. Click Import.pem", with its private key`}, nil},
+		"one that has ended": {"site.pem", func(c *x509.Certificate) {
+			c.NotBefore, c.NotAfter = time.Now().AddDate(-2, 0, 0), time.Now().Add(-time.Minute)
+		}, 0, []string{" It has ended already.\n"}, []string{"not valid yet"}},
+		"one that is not valid yet": {"site.pem", func(c *x509.Certificate) { c.NotBefore = time.Now().Add(time.Hour) }, 0, []string{" It is not valid yet.\n"}, []string{"ended"}},
+		"one that is valid":         {"site.pem", nil, 0, nil, []string{"ended", "not valid yet", "other certificate"}},
+		"with one more":             {"site.pem", nil, 1, []string{"\n1 other certificate from the file goes with it."}, nil},
+		"with a chain":              {"site.pem", nil, 3, []string{"\n3 other certificates from the file go with it."}, nil},
+	} {
+		f := signedIn(t)
+		f.answer = func(Question) bool { return false }
+		key, cert := signedFile(t, tt.change)
+		chain := []*x509.Certificate{cert}
+		for range tt.others {
+			_, other := signedFile(t, nil)
+			chain = append(chain, other)
+		}
+		f.picks(t, tt.file, asPEM(t, key, chain...))
+		if _, err := f.ChooseCertificateFile(t.Context(), vault); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got, err := f.ImportCertificate(t.Context(), vault, "imported", ""); got != nil || err != nil || len(f.questions) != 1 {
+			t.Fatalf("%s: got %+v, %v after %+v", name, got, err, f.questions)
+		}
+		q := f.questions[0]
+		for _, part := range append(tt.want, "It is valid from "+cert.NotBefore.Local().Format(moment)+" until "+cert.NotAfter.Local().Format(moment)+".", "Its SHA-256 thumbprint is "+thumbprintOf(cert)+".") {
+			if !strings.Contains(q.Text, part) {
+				t.Errorf("%s: the question does not say %q: %q", name, part, q.Text)
+			}
+		}
+		for _, part := range tt.not {
+			if strings.Contains(q.Text, part) {
+				t.Errorf("%s: the question says %q: %q", name, part, q.Text)
+			}
+		}
+		if q.Title != "Import the certificate imported?" || q.Action != "Import" || len(q.Text) > 6000 {
+			t.Errorf("%s: asked %+v", name, q)
+		}
+	}
+}
+
+// A chosen file holds a private key. Strongroom keeps one, for the vault that
+// it was chosen for, and not for long: a few minutes after it was last used
+// it is gone, and so it is when the user signs out or goes to another tenant.
+func TestAChosenFileIsNotKeptForLong(t *testing.T) {
+	const vault = "payments-prod"
+	synctest.Test(t, func(t *testing.T) {
+		f := signedIn(t)
+		ctx := t.Context()
+		key, cert := signedFile(t, nil)
+		choose := func() *connection {
+			t.Helper()
+			f.picks(t, "site.pfx", asPFX(t, key, cert, "hunter2"))
+			if _, err := f.ChooseCertificateFile(ctx, vault); err != nil || f.kept() == nil {
+				t.Fatalf("got %v, and the file is %v", err, f.kept())
+			}
+			c, _ := f.current()
+			return c
+		}
+		gone := func(c *connection) bool {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			return c.file == nil
+		}
+		wrong := func() azure.Reason {
+			_, err := f.ImportCertificate(ctx, vault, "imported", "hunter3")
+			return reason(err)
+		}
+
+		c := choose()
+		time.Sleep(5*time.Minute - time.Second)
+		if gone(c) || wrong() != azure.WrongPassword {
+			t.Error("the file is gone before its time")
+		}
+		// Each use gives it its time again.
+		time.Sleep(5*time.Minute - time.Second)
+		if gone(c) || wrong() != azure.WrongPassword {
+			t.Error("the file is gone although it was used")
+		}
+		time.Sleep(5*time.Minute + time.Second)
+		if !gone(c) || wrong() != azure.NoFile {
+			t.Error("the file is still there after five minutes")
+		}
+
+		// A new choice takes the place of the one before, and has its own time.
+		choose()
+		first := f.kept()
+		time.Sleep(4 * time.Minute)
+		f.picks(t, "other.pem", asPEM(t, key, cert))
+		if _, err := f.ChooseCertificateFile(ctx, vault); err != nil || f.kept() == first || f.kept().name != "other.pem" {
+			t.Fatalf("got %v, and the file is %+v", err, f.kept())
+		}
+		// Nothing holds the first one any more, not even its clock.
+		if first.drop.Stop() {
+			t.Error("the clock of the first file still ran")
+		}
+		time.Sleep(2 * time.Minute)
+		if gone(c) {
+			t.Error("the second file went when the time of the first was over")
+		}
+		// A file that nobody uses goes as well.
+		time.Sleep(3*time.Minute - time.Second)
+		if gone(c) {
+			t.Error("the second file is gone before its time")
+		}
+		time.Sleep(2 * time.Second)
+		if !gone(c) {
+			t.Error("the second file is still there after five minutes")
+		}
+
+		c = choose()
+		f.SignOut(ctx)
+		if !gone(c) {
+			t.Error("the file is still there after signing out")
+		}
+		if _, err := f.UseCLI(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if wrong() != azure.NoFile {
+			t.Error("the file is there for whoever signs in next")
+		}
+		c = choose()
+		if _, err := f.SwitchTenant(ctx, string(other)); err != nil {
+			t.Fatal(err)
+		}
+		if !gone(c) {
+			t.Error("the file is still there in another tenant")
+		}
+	})
+}
+
+// An import whose answer nobody can read may have been made. Strongroom says
+// so, keeps the file no longer, and says nothing of the password.
+func TestAnImportWithoutAnAnswer(t *testing.T) {
+	f := signedIn(t)
+	key, cert := signedFile(t, nil)
+	f.picks(t, "site.pfx", asPFX(t, key, cert, "hunter2"))
+	if _, err := f.ChooseCertificateFile(t.Context(), "payments-prod"); err != nil {
+		t.Fatal(err)
+	}
+	f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodGet || r.Host != "payments-prod.vault.azure.net" || r.Header.Get("Authorization") == "" {
+			return false
+		}
+		_, _ = w.Write([]byte(`{"id":"https://payments-prod.vault.azure.net/certificates/hunter2","pwd":"hunter2"}`))
+		return true
+	}
+	got, err := f.ImportCertificate(t.Context(), "payments-prod", "imported", "hunter2")
+	if got != nil || reason(err) != azure.Unsure || strings.Contains(err.Error(), "hunter2") || f.kept() != nil {
+		t.Errorf("got %+v, %v, and the file is %v", got, err, f.kept())
+	}
+	if text, err := json.Marshal(err); err != nil || strings.Contains(string(text), "hunter2") {
+		t.Errorf("the window gets %s, %v", text, err)
+	}
+}

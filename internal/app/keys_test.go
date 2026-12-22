@@ -428,7 +428,7 @@ func TestNewKeyVersion(t *testing.T) {
 // hold a key.
 func TestAKeyChangeWithoutAnAnswer(t *testing.T) {
 	const bundle = `{"key":{"kid":"https://payments-prod.vault.azure.net/keys/signing/` + "11111111111111111111111111111111" + `","kty":"RSA","n":"bW9kdWx1cw","e":"AQAB","d":"cHJpdmF0ZQ"}}`
-	for _, name := range []string{"a deletion of a key", "a deletion of a certificate", "a new key", "a new version of a key"} {
+	for _, name := range []string{"a deletion of a key", "a deletion of a certificate", "a new key", "a new version of a key", "a new certificate", "an imported certificate"} {
 		for how, answer := range map[string]struct {
 			status      int
 			body        string
