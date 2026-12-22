@@ -484,6 +484,51 @@ test("a key that got no new version says why, by its versions", async () => {
   expect(details("signing").queryByRole("alert")).toBeNull();
 });
 
+// The key may have a version then that the list in its details does not show. Go cannot tell another version that
+// somebody wants from one that was asked for twice.
+test("after no clear answer, a key gets no other version until its versions have been read again", async () => {
+  const user = await open("payments-prod", "signing");
+  await waitFor(() => expect(versions()).toHaveLength(2));
+  const button = () => details("signing").getByRole("button", { name: "New version" });
+  const why = "Its versions have to be read again first: it may have a new one already.";
+  const waiting: (() => void)[] = [];
+  const real = go.Versions.getMockImplementation()!;
+  go.Versions.mockImplementation(async (...args) => {
+    await new Promise<void>((resolve) => waiting.push(resolve));
+    return real(...args);
+  });
+  go.NewKeyVersion.mockRejectedValueOnce(trouble(Reason.Unsure));
+  await user.click(button());
+  expect((await details("signing").findByRole("alert")).textContent).toMatch(/Look at its versions before you try again\./);
+  expect(versions()).toHaveLength(2); // those from before
+  expect([button().getAttribute("aria-disabled"), button().title]).toEqual(["true", why]);
+  await user.click(button());
+  await rightClick(user, await row("signing"));
+  expect([entry("New version").getAttribute("aria-disabled"), entry("New version").title]).toEqual(["true", why]);
+  await user.click(entry("New version"));
+  await user.keyboard("{Escape}");
+  // Whoever looks at something else meanwhile has done with what the details said. The key may still have that version.
+  await user.click(await row("db-password"));
+  await user.click(await row("signing"));
+  expect(details("signing").queryByRole("alert")).toBeNull();
+  expect([button().getAttribute("aria-disabled"), button().title]).toEqual(["true", why]);
+  await user.click(button());
+  expect(go.NewKeyVersion).toHaveBeenCalledOnce();
+  // Versions that could not be read say nothing about it.
+  go.Versions.mockRejectedValueOnce(trouble(Reason.Unreachable));
+  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  expect((await details("signing").findByRole("alert")).textContent).toMatch(/^No answer from payments-prod/);
+  expect(button().getAttribute("aria-disabled")).toBe("true");
+  await user.click(details("signing").getByRole("button", { name: "Try again" }));
+  await later(200);
+  expect(button().getAttribute("aria-disabled")).toBe("true");
+  await act(async () => waiting.splice(0).forEach((arrive) => arrive()));
+  await waitFor(() => expect(button().getAttribute("aria-disabled")).not.toBe("true"));
+  expect(button().title).toBe("");
+  await user.click(button());
+  expect(go.NewKeyVersion).toHaveBeenCalledTimes(2);
+});
+
 // The answer can come minutes after the yes.
 test("whoever has turned to something else while a key gets its new version stays there", async () => {
   contents["payments-prod"].push(item(Kind.Key, "wrapping"));
@@ -799,7 +844,9 @@ test("what goes wrong with a new version or a deletion while something else is o
     let answer!: (e: Error) => void;
     call.mockImplementationOnce(() => new Promise((_, reject) => (answer = reject)) as never);
     await user.click(await row(called));
-    await user.click(await details(called).findByRole("button", { name: label }));
+    const button = await details(called).findByRole("button", { name: label });
+    await waitFor(() => expect(button.getAttribute("aria-disabled")).not.toBe("true")); // after no clear answer, its versions are read first
+    await user.click(button);
     await user.click(await row("api-token"));
     await act(async () => answer(problem));
     const line = screen.getByText(said).closest("p")!;

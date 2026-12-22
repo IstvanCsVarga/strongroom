@@ -82,6 +82,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const [removal, setRemoval] = useState<Removal | null>(null);
   const [restoring, setRestoring] = useState<Restoring | null>(null);
   const [renewing, setRenewing] = useState<Renewing | null>(null);
+  const [unseen, setUnseen] = useState<string[]>([]); // keys that may have a new version since their versions were read: there was no clear answer
   const [news, setNews] = useState<{ text: string; bin?: boolean; wrong?: boolean } | null>(null); // what has come of something that the user wanted
   // What the deleted items say while they are not on screen: what is on its way there, or what has come of it. That can
   // be minutes after it was asked for. It is not news: nothing else takes it away, and it takes nothing else away.
@@ -362,6 +363,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
       setRenewing({ name: key, problem });
       // It may have worked all the same, or the key is not what the window shows any more.
       if ([Reason.Unsure, Reason.NotFound, Reason.Other].includes(problem.reason)) refresh();
+      if (problem.reason === Reason.Unsure) setUnseen((old) => [...old.filter((k) => k !== key), key]);
       apart({ kind: Kind.Key, name: key }, problem, "got a new version: it may have one.", "got no new version");
       return false;
     }
@@ -591,7 +593,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
                   )
                 )}
               </Table>
-              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} turned={turned} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item)} removal={removal?.of === id(item) ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} renew={() => renew(item.name)} renewing={item.kind === Kind.Key && renewing?.name === item.name ? renewing : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
+              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} turned={turned} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item)} removal={removal?.of === id(item) ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} renew={() => renew(item.name)} renewing={item.kind === Kind.Key && renewing?.name === item.name ? renewing : undefined} seen={item.kind === Kind.Key && unseen.includes(item.name) ? () => setUnseen((old) => old.filter((k) => k !== item.name)) : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
             </div>
             {/* Below the list and across it, so that the rows stay where they are. What is selected is certain, also in a list that is not
                 complete. It is in one element with the list, so the keyboard goes on in the list when the bar goes away with it. */}

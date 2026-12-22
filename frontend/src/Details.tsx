@@ -30,6 +30,8 @@ type Props = {
   /** renew has a key get a new version like its current one, and tells whether it has. */
   renew: () => Promise<boolean>;
   renewing?: Renewing; // if it is about this item
+  /** seen is there for a key that may have a version which nobody has seen, and is called once its versions have been read again. */
+  seen?: () => void;
   menu?: { at: At; close: () => void }; // if the menu of this item was asked for, and where
   close: () => void;
 };
@@ -44,7 +46,7 @@ export type Restoring = { name: string; version: string; problem?: Problem };
 export type Renewing = { name: string; problem?: Problem };
 
 /** Details is the panel about one item. Its value is hidden, and gone with it. */
-export function Details({ vault, item, version: wanted = "", turned, again, made, write, copy, remove, removal, restore, restoring, renew, renewing, menu, close }: Props) {
+export function Details({ vault, item, version: wanted = "", turned, again, made, write, copy, remove, removal, restore, restoring, renew, renewing, seen, menu, close }: Props) {
   const app = useContext(AppContext);
   const versions = useLoad("versions", () => service.Versions(vault, item.kind, item.name), { again, wait: pause });
   const [chosen, choose] = useState<Item | null>(null); // a version, or null for the current one
@@ -83,8 +85,15 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
   // that is like when it asks, so there is nothing to choose here.
   const ownKey = item.kind === Kind.Key && !item.managed;
   const making = renewing && !renewing.problem;
+  // After no clear answer the key may have a version that the list here does not show. Until that list has been
+  // read again, it gets no other one: Go could not tell that one from a version that was asked for twice.
+  const unread = !!seen && (versions.busy || !!versions.problem);
+  useEffect(() => {
+    if (seen && !unread) seen();
+  }, [!!seen, unread]);
+  const before = unread ? "Its versions have to be read again first: it may have a new one already." : undefined;
   // An older version that is open makes way for the new one, unless the user has turned to another one meanwhile.
-  const renewKey = () => waiting || void renew().then((done) => done && choose((now) => (now?.version === version ? null : now)));
+  const renewKey = () => waiting || unread || void renew().then((done) => done && choose((now) => (now?.version === version ? null : now)));
   const deleting = removal && !removal.problem;
   // One change of an item is on its way at a time: a key that is on its way out gets no version.
   const waiting = making || deleting;
@@ -112,7 +121,7 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
               { label: "Copy to a vault…", run: copy },
             ]
           : [],
-        ownKey ? [{ label: making ? "Asking Azure…" : "New version", off: waiting, run: renewKey }] : [],
+        ownKey ? [{ label: making ? "Asking Azure…" : "New version", off: waiting || unread, why: before, run: renewKey }] : [],
         [{ label: "Open in the Azure portal", run: openPortal }],
         // Azure looks after the key and the secret of a certificate, and deletes them with it.
         item.managed ? [] : [{ label: deleting ? "Asking Azure…" : `Delete ${item.kind}`, danger: true, off: waiting, run: remove }],
@@ -218,7 +227,7 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
           <div className="titled">
             <h3 id="versions">Versions</h3>
             {ownKey && (
-              <button aria-disabled={waiting} onClick={renewKey}>
+              <button aria-disabled={waiting || unread} title={before} onClick={renewKey}>
                 {making ? "Asking Azure…" : "New version"}
               </button>
             )}
