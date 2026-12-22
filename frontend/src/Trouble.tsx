@@ -161,12 +161,14 @@ type TroubleProps = {
   kind?: Kind;
   /** fix is something that Strongroom can do about it here. */
   fix?: Action;
+  /** first is something else that the user can do about it here, which comes before the rest, and a sentence that says what it is. */
+  first?: Action & { text: string };
   retry?: () => void;
   /** says is what the problem means where it happened, if that is not what it usually means. */
   says?: Pick<Help, "title" | "text">;
 };
 
-export function Trouble({ problem, vault = "", change, role, kind, fix, retry, says }: TroubleProps) {
+export function Trouble({ problem, vault = "", change, role, kind, fix, first, retry, says }: TroubleProps) {
   const { title, text, action = fix } = { ...help(problem, vault, useContext(AppContext), change, role, kind), ...says };
   return (
     <div className="trouble" role="alert">
@@ -177,10 +179,16 @@ export function Trouble({ problem, vault = "", change, role, kind, fix, retry, s
           {text}
           {fix && " If you manage it yourself, you can do that here."}
         </p>
-        {(action || retry) && (
+        {first && <p>{first.text}</p>}
+        {(first || action || retry) && (
           <div className="buttons">
+            {first && (
+              <button type="button" className="primary" onClick={first.run}>
+                {first.label}
+              </button>
+            )}
             {action && (
-              <button type="button" className="primary" onClick={action.run}>
+              <button type="button" className={first ? undefined : "primary"} onClick={action.run}>
                 {action.label}
               </button>
             )}

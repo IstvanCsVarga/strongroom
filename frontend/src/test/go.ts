@@ -3,8 +3,8 @@ import { vi, type Mock } from "vitest";
 import { Verdict, type Compared } from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/app/models";
 import type * as Real from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/app/service";
 import { Method } from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/auth/models";
-import { Kind, Reach, Reason, Setting } from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
-import type { Item, Look, Problem, State, Vault } from "../api"; // api itself needs this file
+import { Kind, Place, Reach, Reason, Setting } from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
+import type { EligibleRole, Item, Look, Problem, State, Vault } from "../api"; // api itself needs this file
 
 type Service = {
   [Name in keyof typeof Real]: (...args: Parameters<(typeof Real)[Name]>) => Promise<Awaited<ReturnType<(typeof Real)[Name]>>>;
@@ -30,6 +30,11 @@ export const days = (n: number) => new Date(Date.now() + n * day).toISOString();
 export const item = (kind: Kind, name: string, more: Partial<Item> = {}): Item => ({
   kind, name, version: "", enabled: true, created: days(-300), updated: days(-40), expires: null, notBefore: null,
   contentType: "", tags: null, managed: false, ...more,
+});
+
+/** role is one that somebody may activate for a time. Go makes up what stands for it. */
+export const role = (name: string, more: Partial<EligibleRole> = {}): EligibleRole => ({
+  handle: `handle of ${name}`, name, place: Place.InVault, where: "this vault", until: null, ...more,
 });
 
 /** trouble is how Go's errors arrive: as the cause of an Error. */

@@ -1,0 +1,148 @@
+import { useId, useRef, useState, type FormEvent } from "react";
+import { Outcome, Place, problem, Refusal, service, type Activation, type Eligibility, type EligibleRole, type Problem } from "./api";
+import { Dialog } from "./Dialog";
+import { date } from "./format";
+import type { Loaded } from "./hooks";
+import * as Icon from "./icons";
+import { Field } from "./SecretDialog";
+import { typed } from "./Sidebar";
+import { capital, Trouble } from "./Trouble";
+
+type Props = {
+  vault: string;
+  /** found is what Go has read for the refusal that the vault shows. Go activates nothing else for it. */
+  found: Loaded<Eligibility>;
+  /** active gets what Go says once a role is active. The vault can take some minutes to open then. */
+  active: (says: string) => void;
+  close: () => void;
+};
+
+// The times that a role can be asked for. Go takes 30 minutes to 8 hours.
+const times = [30, 60, 120, 240, 480];
+const span = (minutes: number) => (minutes < 60 ? `${minutes} minutes` : minutes === 60 ? "1 hour" : `${minutes / 60} hours`);
+
+/**
+ * ActivateDialog asks for a role that the user's company gives them for a time.
+ * The page only says which of the roles that Go has found, for how long and
+ * why. Go knows what the role is and where it is for, asks the user, and sends
+ * the request. While it does, the dialog stays: whoever left would never hear
+ * what Azure has made of the request.
+ */
+export function ActivateDialog({ vault, found, active, close }: Props) {
+  const roles = found.value?.roles ?? [];
+  const [wanted, want] = useState<EligibleRole>(); // until the user chooses, it is the first one, which reaches the least
+  const role = roles.find((r) => r.handle === wanted?.handle) ?? roles[0];
+  const [minutes, setMinutes] = useState(60);
+  const [why, setWhy] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [trouble, setTrouble] = useState<Problem | null>(null);
+  const [said, setSaid] = useState<Activation | null>(null); // what has become of a request after which the dialog stays
+  const submit = useRef<HTMLButtonElement>(null);
+  const label = useId();
+  // What was said is about the choice that it was said for.
+  const forget = () => {
+    setTrouble(null);
+    setSaid(null);
+  };
+
+  // Go asks the user before it sends anything, and checks all that it gets here.
+  const activate = (e: FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    submit.current!.focus(); // the fields are about to let go of the keyboard
+    setBusy(true);
+    forget();
+    service.ActivateRole(vault, role.handle, minutes, why).then(
+      (got) => {
+        setBusy(false);
+        if (!got) return; // the user has said no
+        if (got.outcome !== Outcome.Active && got.refusal !== Refusal.AlreadyActive) return setSaid(got);
+        active(got.message);
+        close();
+      },
+      (e) => {
+        setBusy(false);
+        setTrouble(problem(e));
+      },
+    );
+  };
+  const leave = () => busy || close();
+  return (
+    <Dialog title={`Activate a role for ${vault}`} close={leave} stay={busy}>
+      <p>A role stays active for the time that you choose, and Strongroom cannot end it before then. It asks you once more before it asks Azure for the role.</p>
+      <form onSubmit={activate}>
+        <fieldset disabled={busy}>
+          <fieldset role="radiogroup" aria-labelledby={label} className="roles">
+            <legend id={label}>Role</legend>
+            {roles.map((r) => (
+              <label key={r.handle}>
+                <input
+                  type="radio"
+                  name={label}
+                  checked={r === role}
+                  onChange={() => {
+                    want(r);
+                    forget();
+                  }}
+                />
+                <bdi>{r.name}</bdi>{" "}
+                <small>
+                  Active on <bdi>{r.where}</bdi>
+                  {r.place !== Place.InVault && ", not only on this vault"}.{date(r.until) && ` You can activate it until ${date(r.until)}.`}
+                </small>
+              </label>
+            ))}
+          </fieldset>
+          <Field label="Active for">
+            {(field) => (
+              <span className="select">
+                <select
+                  {...field}
+                  value={minutes}
+                  onChange={(e) => {
+                    setMinutes(Number(e.target.value));
+                    forget();
+                  }}
+                >
+                  {times.map((m) => (
+                    <option key={m} value={m}>
+                      {span(m)}
+                    </option>
+                  ))}
+                </select>
+                <Icon.Chevron />
+              </span>
+            )}
+          </Field>
+          <Field label="Reason, which Azure keeps with the activation" hint="Not every role wants one.">
+            {(field) => (
+              <input
+                {...field}
+                {...typed}
+                maxLength={500}
+                value={why}
+                onChange={(e) => {
+                  setWhy(e.target.value);
+                  forget();
+                }}
+              />
+            )}
+          </Field>
+        </fieldset>
+        {found.value?.problem && <p className="hint">{capital(found.value.problem.message)}</p>}
+        {trouble && <Trouble problem={trouble} />}
+        <div role="status" className="outcome">
+          {said && <p>{said.message}</p>}
+        </div>
+        <div className="buttons">
+          <button type="button" aria-disabled={busy} onClick={leave}>
+            Cancel
+          </button>
+          <button ref={submit} className="primary" aria-disabled={busy}>
+            {busy ? "Activating…" : "Activate…"}
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
