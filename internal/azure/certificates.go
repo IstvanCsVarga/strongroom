@@ -32,7 +32,7 @@ func (s CertificateSpec) Key() KeySpec {
 }
 
 // hostName is a name as DNS has it, which can begin with a star for all names
-// below it.
+// below it. CheckCertificate takes less: an address is written like this too.
 var hostName = regexp.MustCompile(`^(\*\.)?([0-9A-Za-z]([0-9A-Za-z-]{0,61}[0-9A-Za-z])?\.)*[0-9A-Za-z]([0-9A-Za-z-]{0,61}[0-9A-Za-z])?$`)
 
 // CheckCertificate has an error for a certificate that Strongroom does not
@@ -58,6 +58,16 @@ func CheckCertificate(spec CertificateSpec) error {
 	for _, name := range spec.Names {
 		if len(name) > 253 || !hostName.MatchString(name) {
 			return fmt.Errorf("%q is not a host name, such as www.example.com or *.example.com", name)
+		}
+		// An address is written as a host name is, and some programs read
+		// every name that ends in a number as one. No host name ends so.
+		if last := name[strings.LastIndexByte(name, '.')+1:]; strings.Trim(last, "0123456789") == "" {
+			return fmt.Errorf("%q ends in a number, as an address does. Strongroom makes a certificate for host names, such as www.example.com", name)
+		}
+		// A star in front of one part is for all that ends so, such as every
+		// name in com.
+		if strings.HasPrefix(name, "*.") && strings.Count(name, ".") == 1 {
+			return fmt.Errorf("%q would be for every host name that ends in %s. After the star, a host name has two parts or more, as *.example.com has", name, name[1:])
 		}
 	}
 	if spec.Months < 1 || spec.Months > 120 {

@@ -165,6 +165,9 @@ func TestCreateCertificateChecksWhatIsAskedFor(t *testing.T) {
 		wanted(func(s *CertificateSpec) {
 			s.Names = []string{"localhost", "a.example", "*.a.example", "xn--bcher-kva.example", "A-1.B-2.example", "1.example", strings.Repeat("a", 63) + ".example", "a.b.c.d.e.f", "g", "h"}
 		}),
+		wanted(func(s *CertificateSpec) {
+			s.Names = []string{"192.0.2.example", "7.a", "a.7b", "a.b7", "*.7.example", "*.a.b", "a.0x7"}
+		}),
 	}
 	for _, spec := range good {
 		if err := CheckCertificate(spec); err != nil {
@@ -180,6 +183,11 @@ func TestCreateCertificateChecksWhatIsAskedFor(t *testing.T) {
 		"no size":                 {wanted(func(s *CertificateSpec) { s.Size = 2048 })},
 		"common name":             {},
 		"host name":               {},
+		// An address is no host name, and neither is what ends as one does:
+		// some programs read such a name as an address. A star in front of one
+		// part is for every name of that ending.
+		"ends in a number":       {},
+		"After the star, a host": {},
 		"up to 10 names": {wanted(func(s *CertificateSpec) {
 			for i := range 11 {
 				s.Names = append(s.Names, fmt.Sprintf("n%d.example", i))
@@ -202,6 +210,12 @@ func TestCreateCertificateChecksWhatIsAskedFor(t *testing.T) {
 		strings.Repeat("a", 64) + ".example", strings.Repeat("a.", 127) + "example",
 	} {
 		bad["host name"] = append(bad["host name"], wanted(func(s *CertificateSpec) { s.Names = []string{"fine.example", name} }))
+	}
+	for _, name := range []string{"192.0.2.7", "127.1", "1", "0", "a.7", "*.7", "*.a.7", "a.example.123"} {
+		bad["ends in a number"] = append(bad["ends in a number"], wanted(func(s *CertificateSpec) { s.Names = []string{"fine.example", name} }))
+	}
+	for _, name := range []string{"*.com", "*.localhost", "*.a", "*.xn--p1ai"} {
+		bad["After the star, a host"] = append(bad["After the star, a host"], wanted(func(s *CertificateSpec) { s.Names = []string{name, "fine.example"} }))
 	}
 	for words, specs := range bad {
 		if len(specs) == 0 {
