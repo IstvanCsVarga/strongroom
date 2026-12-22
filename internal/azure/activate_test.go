@@ -235,22 +235,94 @@ func TestEligibleInPages(t *testing.T) {
 }
 
 // Somebody with very many roles does not make Strongroom ask Azure about each
-// of them: it looks at the first twenty that Azure names.
+// of them: it looks at the first twenty that Azure names. One of the others
+// may be the role that opens the vault, so it says that it has stopped there.
 func TestEligibleWithManyRoles(t *testing.T) {
-	var may []*fakeazure.Eligible
-	for range 25 {
-		may = append(may, eligible(uuid.NewV4().String(), inGroup))
+	reader := []string{"Microsoft.KeyVault/vaults/secrets/getSecret/action"}
+	told := &Problem{Reason: Other, Message: "Azure has more roles for you here than Strongroom looks at. It looked at the first 20 only, so one that opens this vault may be missing. The Azure portal has them all"}
+	for name, tt := range map[string]struct {
+		roles int      // that open the vault, and
+		after []string // what the role allows that Azure names after them
+		found int
+		why   *Problem
+	}{
+		"as many as it looks at":        {20, nil, 20, nil},
+		"one more":                      {21, nil, 20, told},
+		"many more":                     {25, nil, 20, told},
+		"one that opens the vault last": {0, reader, 0, told},
+		"few":                           {3, reader, 4, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var may []*fakeazure.Eligible
+			for range cmp.Or(tt.roles, 20) {
+				may = append(may, eligible(uuid.NewV4().String(), inSubscription))
+			}
+			last := eligible(uuid.NewV4().String(), "")
+			v := refused(append(may, last)...)
+			last.Scope = v.ID()
+			if tt.after == nil {
+				v.Eligible = may
+			}
+			client, az, known := listed(t, v)
+			for i, e := range may {
+				az.Roles[e.Role] = &fakeazure.Role{Name: "Reader " + string(rune('A'+i))}
+				if tt.roles > 0 {
+					az.Roles[e.Role].DataActions = reader
+				}
+			}
+			az.Roles[last.Role] = &fakeazure.Role{Name: "The last one", DataActions: tt.after}
+			found, why, err := client.Eligible(t.Context(), known)
+			if err != nil || len(found) != tt.found {
+				t.Fatalf("got %q, %v", roles(found), err)
+			}
+			if got := Explain(why); (got == nil) != (tt.why == nil) || got != nil && *got != *tt.why {
+				t.Errorf("it says %+v, want %+v", got, tt.why)
+			}
+			if asked := asksAbout(az); len(asked) != 2+min(len(v.Eligible), 20) {
+				t.Errorf("asked %q", asked)
+			}
+		})
 	}
-	client, az, known := listed(t, refused(may...))
-	for i, e := range may {
-		az.Roles[e.Role] = &fakeazure.Role{Name: "Reader " + string(rune('A'+i)), DataActions: []string{"Microsoft.KeyVault/vaults/secrets/getSecret/action"}}
-	}
-	found, why, err := client.Eligible(t.Context(), known)
-	if err != nil || why != nil || len(found) != 20 {
-		t.Fatalf("got %q, %v, %v", roles(found), why, err)
-	}
-	if asked := asksAbout(az); len(asked) != 2+20 {
-		t.Errorf("asked %q", asked)
+}
+
+// What Azure calls a role is in the question. A role whose name cannot be
+// there as it is, is left out: the name is longer than Azure allows, or some
+// of it shows nothing or more than itself. If the role would open the vault,
+// Strongroom says that it has left one out, and never what the role is called.
+func TestEligibleWithANameThatCannotBeShown(t *testing.T) {
+	told := &Problem{Reason: Other, Message: "Strongroom leaves out a role whose name it cannot show: the name is longer than 512 characters, or not all of it can be seen. The Azure portal can activate it"}
+	for name, tt := range map[string]struct {
+		name    string
+		actions []string
+		want    []string
+		why     *Problem
+	}{
+		"as long as Azure allows":    {strings.Repeat("x", 512), []string{"Microsoft.KeyVault/vaults/*"}, []string{strings.Repeat("x", 512) + ", resource-group, RG-Shared", "Key Vault Administrator, subscription, Production"}, nil},
+		"longer":                     {strings.Repeat("x", 513), []string{"Microsoft.KeyVault/vaults/*"}, []string{"Key Vault Administrator, subscription, Production"}, told},
+		"none":                       {"", []string{"Microsoft.KeyVault/vaults/*"}, []string{"Key Vault Administrator, subscription, Production"}, told},
+		"spaces":                     {"  ", []string{"Microsoft.KeyVault/vaults/*"}, []string{"Key Vault Administrator, subscription, Production"}, told},
+		"with a line break":          {"Reader\non this vault only", []string{"Microsoft.KeyVault/vaults/*"}, []string{"Key Vault Administrator, subscription, Production"}, told},
+		"that turns around":          {"Reader\u202e", []string{"Microsoft.KeyVault/vaults/*"}, []string{"Key Vault Administrator, subscription, Production"}, told},
+		"that nobody sees":           {"\u3164", []string{"Microsoft.KeyVault/vaults/*"}, []string{"Key Vault Administrator, subscription, Production"}, told},
+		"with more than is seen":     {"Reader\U000e0121\U000e0122", []string{"Microsoft.KeyVault/vaults/*"}, []string{"Key Vault Administrator, subscription, Production"}, told},
+		"of a role that opens none":  {"Reader\non this vault only", nil, []string{"Key Vault Administrator, subscription, Production"}, nil},
+		"too long, and opening none": {strings.Repeat("x", 513), []string{"Microsoft.Storage/*"}, []string{"Key Vault Administrator, subscription, Production"}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, az, known := listed(t, refused(eligible(custom, inGroup), eligible(fakeazure.Administrator, inSubscription)))
+			az.Roles[custom] = &fakeazure.Role{Name: tt.name, DataActions: tt.actions}
+			found, why, err := client.Eligible(t.Context(), known)
+			if got := roles(found); err != nil || !slices.Equal(got, tt.want) {
+				t.Errorf("got %q, %v; want %q", got, err, tt.want)
+			}
+			got := Explain(why)
+			if (got == nil) != (tt.why == nil) || got != nil && *got != *tt.why {
+				t.Errorf("it says %+v, want %+v", got, tt.why)
+			}
+			if got != nil && tt.name != "" && strings.Contains(got.Message, tt.name) {
+				t.Errorf("it says %q", got.Message)
+			}
+		})
 	}
 }
 
@@ -390,8 +462,9 @@ func TestEligibleNeedsRoles(t *testing.T) {
 }
 
 // What Azure says about a role ends up in a question to the user and in the
-// address of a request. So a role is left out if its name could pass for
-// something else, or if it is not where Azure keeps such things.
+// address of a request. So a role is left out if it is not where Azure keeps
+// such things, and a place whose name could pass for something else is called
+// by its ID.
 func TestEligibleReadsWithCare(t *testing.T) {
 	const role = "/providers/Microsoft.Authorization/roleDefinitions/" + fakeazure.SecretsUser
 	schedule := inGroup + "/providers/Microsoft.Authorization/roleEligibilitySchedules/" + uuid.NewV4().String()
@@ -405,13 +478,6 @@ func TestEligibleReadsWithCare(t *testing.T) {
 		"a role of a management group":     {inManagement, inManagement + role, schedule, "Key Vault Secrets User", "", []string{"Key Vault Secrets User, management-group, contoso"}},
 		"a place with an odd name":         {inManagement, role, schedule, "Key Vault Secrets User", "Contoso\nand nothing else", []string{"Key Vault Secrets User, management-group, contoso"}},
 		"a place with a long name":         {inManagement, role, schedule, "Key Vault Secrets User", strings.Repeat("x", 129), []string{"Key Vault Secrets User, management-group, contoso"}},
-		"a role without a name":            {inGroup, inSubscription + role, schedule, "", "", nil},
-		"a name with a line break":         {inGroup, inSubscription + role, schedule, "Reader\non this vault only", "", nil},
-		"a name that turns around":         {inGroup, inSubscription + role, schedule, "Reader\u202e", "", nil},
-		"a name that is too long":          {inGroup, inSubscription + role, schedule, strings.Repeat("x", 129), "", nil},
-		"a name that nobody sees":          {inGroup, inSubscription + role, schedule, "\u3164", "", nil},
-		"a name with more than is seen":    {inGroup, inSubscription + role, schedule, "Reader\U000e0121\U000e0122", "", nil},
-		"a name of spaces":                 {inGroup, inSubscription + role, schedule, "  ", "", nil},
 		"a place whose name nobody sees":   {inManagement, role, schedule, "Key Vault Secrets User", "\u2800", []string{"Key Vault Secrets User, management-group, contoso"}},
 		"a role from elsewhere":            {inGroup, "/subscriptions/00000000-0000-0000-0000-00000000000b" + role, schedule, "Key Vault Secrets User", "", nil},
 		"a role that is an address":        {inGroup, "https://evil.example" + role, schedule, "Key Vault Secrets User", "", nil},

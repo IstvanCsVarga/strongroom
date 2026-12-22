@@ -215,6 +215,9 @@ const (
 	maxRoles = 20
 )
 
+// Azure allows no longer name for a role.
+const maxName = 512
+
 // schedules reads one of Azure's two lists of the user's roles that are for
 // the vault or for something above it: all pages of it.
 func (c *Client) schedules(ctx context.Context, v Vault, list string) ([]schedule, error) {
@@ -335,7 +338,11 @@ func (c *Client) eligible(ctx context.Context, v Vault) (roles []Eligible, why, 
 		}
 		seen[k] = true
 		d, asked := known[k.role]
-		if !asked && len(known) < maxRoles {
+		if !asked && len(known) == maxRoles {
+			why = cmp.Or[error](why, &finding{Other, fmt.Sprintf("Azure has more roles for you here than Strongroom looks at. It looked at the first %d only, so one that opens this vault may be missing. The Azure portal has them all", maxRoles)})
+			continue
+		}
+		if !asked {
 			d = new(definition)
 			if _, no, err := nothing(c.manage(ctx, http.MethodGet, definitions+k.role, "2022-04-01", nil, d)); err != nil {
 				return nil, nil, err
@@ -354,7 +361,8 @@ func (c *Client) eligible(ctx context.Context, v Vault) (roles []Eligible, why, 
 			why = cmp.Or[error](why, &finding{Other, "Strongroom leaves out a role that Azure gives you with a condition. The Azure portal can activate it"})
 			continue
 		}
-		if !Shown(d.Properties.Name, 128) {
+		if !Shown(d.Properties.Name, maxName) {
+			why = cmp.Or[error](why, &finding{Other, fmt.Sprintf("Strongroom leaves out a role whose name it cannot show: the name is longer than %d characters, or not all of it can be seen. The Azure portal can activate it", maxName)})
 			continue
 		}
 		if place == InManagement && Shown(p.Expanded.Scope.Name, 128) {
