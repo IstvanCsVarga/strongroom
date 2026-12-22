@@ -548,6 +548,41 @@ func TestEveryChangeHasAnEndForTheFirstListOfVaults(t *testing.T) {
 	}
 }
 
+// Nor is anybody asked for a session that is over. Whoever signs out, or signs
+// in to another tenant, while a change still reads what it needs before its
+// question has left that change behind: a yes to it would count for nothing,
+// and the question would be about a vault of the session before.
+func TestASessionThatIsOverAsksNothing(t *testing.T) {
+	for what, leave := range map[string]func(*fixture){
+		"signed out":     func(f *fixture) { f.SignOut(t.Context()) },
+		"another tenant": func(f *fixture) { _, _ = f.SwitchTenant(t.Context(), string(other)) },
+	} {
+		for name, c := range changes {
+			t.Run(what+"/"+name, func(t *testing.T) {
+				// The session has no list of vaults yet, so every change reads that first.
+				f := start(t, "")
+				asked, let := make(chan struct{}), make(chan struct{})
+				f.o.HTTP = egress.New(slow{f.azure, "ResourceGraph", sync.OnceFunc(func() { close(asked) }), let})
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				done, ended := false, make(chan struct{})
+				go func() {
+					done, _ = c.do(f, t.Context())
+					close(ended)
+				}()
+				<-asked
+				leave(f)
+				close(let)
+				<-ended
+				if done || len(f.questions) != 0 || len(f.changes()) != 0 {
+					t.Errorf("got %v, asked %d times and sent %v", done, len(f.questions), f.changes())
+				}
+			})
+		}
+	}
+}
+
 // Nobody is asked anything for a call that is over: no window waits for its
 // answer, a yes to it counts for nothing, and its question is in the way of
 // what the user does next.
