@@ -3,6 +3,7 @@ import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type
 import { ActivateDialog } from "./ActivateDialog";
 import type { Target } from "./address";
 import { Kind, problem as explain, Reason, service, tried, until, type Eligibility, type Item, type Problem, type Saved, type Vault } from "./api";
+import { CertificateDialog } from "./CertificateDialog";
 import { ChangeDialog, complete, told, type Changing, type Report } from "./ChangeDialog";
 import { AppContext, noFiles } from "./context";
 import { ColumnsDialog } from "./ColumnsDialog";
@@ -102,7 +103,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
   const [more, setMore] = useState(none); // all the selected ones, if they are several
   const [sought, seek] = useState(goal); // until the user turns to something else
   const [writing, write] = useState<Writing | null>(null);
-  const [forging, forge] = useState(false); // a new key
+  const [forging, forge] = useState<"" | "key" | "certificate">(""); // what is about to be made: a key or a certificate
   const [saved, setSaved] = useState<Item>();
   const [removal, setRemoval] = useState<Removal | null>(null);
   const [restoring, setRestoring] = useState<Restoring | null>(null);
@@ -480,6 +481,13 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
     setCame(now);
     setNews({ text: now.map(outcome).join(" "), wrong: now.some((c) => !c.item) });
   }, [again, lists[Kind.Key], lists[Kind.Certificate]]);
+  // Azure has taken the request for a certificate, and Go has stopped looking before it knew what has become of
+  // it. Go's words say to look again in a while. The vault is read once, for a certificate that is there by now,
+  // and nobody looks again and again for the user.
+  const begun = (says: string) => {
+    setNews({ text: says, wrong: true });
+    refresh();
+  };
   /** unlisted is why the list of a kind could not be read since something of that kind came into doubt, if it could not. */
   const unlisted = (kind: Kind) => (doubts.some((d) => d.kind === kind) && lists[kind].read === again ? lists[kind].problem : undefined);
   // A key and a certificate say what they are: a secret can have their name.
@@ -681,7 +689,14 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
               New secret
             </button>
           )}
-          {!nothing && <NewMenu entries={[{ label: "New key…", run: () => forge(true) }]} />}
+          {!nothing && (
+            <NewMenu
+              entries={[
+                { label: "New key…", run: () => forge("key") },
+                { label: "New certificate…", run: () => forge("certificate") },
+              ]}
+            />
+          )}
           {!nothing && (
             <button className="quiet" aria-label="Save secrets to a file" title={forbidden || "Save the secrets in the list to a file"} aria-disabled={!canExport} onClick={() => canExport && toFile(own)}>
               <Icon.Download />
@@ -870,7 +885,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
         <DeletedDialog vault={name} shown={active && looking} back={back} tell={(text, wrong) => say(text ? { text, wrong } : null)} close={() => look(false)} />
         {active && guarded && <ProtectionDialog vault={name} close={() => guard(false)} />}
         {active && writing && <SecretDialog vault={name} {...writing} saved={save} many={many} close={() => write(null)} />}
-        {active && forging && <KeyDialog vault={name} doubts={doubts} unread={unlisted(Kind.Key)} came={came} doubt={doubt} made={forged} refresh={refresh} close={() => forge(false)} />}
+        {active && forging === "key" && <KeyDialog vault={name} doubts={doubts} unread={unlisted(Kind.Key)} came={came} doubt={doubt} made={forged} refresh={refresh} close={() => forge("")} />}
+        {active && forging === "certificate" && <CertificateDialog vault={name} doubts={doubts} unread={unlisted(Kind.Certificate)} came={came} doubt={doubt} made={forged} begun={begun} refresh={refresh} close={() => forge("")} />}
       </section>
       {/* While Go creates secrets, only these two can stop it and say what it has done. They are not in what is hidden with the tab, so they stay whatever becomes of that. The workspace keeps a vault that opens late from taking over meanwhile. */}
       {importing && <ImportDialog vault={name} changed={refresh} close={() => setImporting(false)} />}

@@ -1543,7 +1543,7 @@ legend {
   padding-right: 34px;
   font: 12px/18px var(--mono);
 }
-.typed textarea {
+.field textarea {
   display: block;
   height: auto;
   padding-block: 4px;

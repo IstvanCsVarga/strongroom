@@ -120,7 +120,7 @@ test("a button beside New secret opens a menu with what else can be made", async
   await user.click(button);
   expect(screen.getByRole("menu", { name: "Create something else" })).toBeTruthy();
   expect(button.getAttribute("aria-expanded")).toBe("true");
-  expect(within(menu()!).getAllByRole("menuitem").map((e) => e.textContent)).toEqual(["New key…"]);
+  expect(within(menu()!).getAllByRole("menuitem").map((e) => e.textContent)).toEqual(["New key…", "New certificate…"]);
   expect(document.activeElement).toBe(entry("New key…"));
   // The keyboard goes back to where it came from.
   await user.keyboard("{Escape}");
