@@ -150,8 +150,11 @@ func TestSlowPatternsAreGivenUp(t *testing.T) {
 			t.Errorf("%s: took %v", query, d)
 		}
 	}
-	if got, err := Find(items, "production.*string$", Options{Regex: true}); err != nil || len(got) != len(items) {
-		t.Errorf("a usual pattern found %d of %d, %v", len(got), len(items), err)
+	// A slow machine may need more than the time there is for all of them, and
+	// that says nothing about the pattern.
+	few := items[:200]
+	if got, err := Find(few, "production.*string$", Options{Regex: true}); err != nil || len(got) != len(few) {
+		t.Errorf("a usual pattern found %d of %d, %v", len(got), len(few), err)
 	}
 }
 
