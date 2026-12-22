@@ -42,10 +42,10 @@ type Deletable struct {
 
 // NotChanged is the error for a secret that is there and stays as it is,
 // because of what it is. Nothing was sent for it. Managed says that it belongs
-// to a certificate.
+// to a certificate, and Already that it is as it was to become.
 type NotChanged struct {
-	Err     error
-	Managed bool
+	Err              error
+	Managed, Already bool
 }
 
 func (e *NotChanged) Error() string { return e.Err.Error() }
@@ -62,7 +62,7 @@ func (c *Client) Deletable(ctx context.Context, vault, name string) (Deletable, 
 	case len(versions) == 0:
 		return Deletable{}, gone(vault, name)
 	case versions[0].Managed:
-		return Deletable{}, &NotChanged{fmt.Errorf("%s belongs to a certificate, and goes when that is deleted", name), true}
+		return Deletable{}, &NotChanged{Err: fmt.Errorf("%s belongs to a certificate, and goes when that is deleted", name), Managed: true}
 	case !versions[0].recovery.Possible:
 		return Deletable{}, fmt.Errorf("%s does not keep what is deleted, so %s would be gone for good. Strongroom only deletes what can be brought back. Somebody who manages the vault can switch on soft delete", vault, name)
 	}

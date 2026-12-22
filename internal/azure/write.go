@@ -289,6 +289,32 @@ func (c *Client) UpdateSecret(ctx context.Context, vault, name, version string, 
 	return i, nil
 }
 
+// Enable switches the current version of a secret on or off, and sends nothing
+// else about it. It is for several secrets that a list of the vault has just
+// had, so it has two minutes, as DeleteListed has. Nothing is sent for a secret
+// that is switched so already, nor for one that belongs to a certificate: both
+// are a NotChanged.
+func (c *Client) Enable(ctx context.Context, vault, name string, enabled bool) error {
+	ctx, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	versions, err := c.Versions(ctx, vault, Secret, name)
+	switch {
+	case err != nil:
+		return late(ctx, err)
+	case len(versions) == 0:
+		return gone(vault, name)
+	case versions[0].Managed:
+		return &NotChanged{Err: fmt.Errorf("%s belongs to a certificate, and Strongroom leaves those as they are", name), Managed: true}
+	// As for older: Azure lists versions from the same second in an order of its own.
+	case len(versions) > 1 && versions[0].Created.Equal(versions[1].Created):
+		return fmt.Errorf("the two newest versions of %s are from the same second, and only a value would tell which of them is the current one. Open the secret and change the version that you mean", name)
+	case versions[0].Enabled == enabled:
+		return &NotChanged{Err: fmt.Errorf("%s is like that already", name), Already: true}
+	}
+	_, err = c.UpdateSecret(ctx, vault, name, versions[0].Version, Properties{Enabled: !enabled}, Properties{Enabled: enabled})
+	return err
+}
+
 // changedDate returns nil if there is nothing to change, and the SDK's null if
 // the date should go.
 func changedDate(from, to *time.Time) *time.Time {

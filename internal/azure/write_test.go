@@ -670,6 +670,95 @@ func TestUpdateSecretNeedsAVersion(t *testing.T) {
 	}
 }
 
+// "Switch these off." Whoever does that to several secrets has no version on
+// the screen. It is the current version of each that is switched, the other
+// versions stay as they are, and nothing else about the secret is sent: what
+// somebody else changes at the same time stays.
+func TestEnable(t *testing.T) {
+	const current = "22222222222222222222222222222222"
+	later := t0.AddDate(1, 0, 0)
+	a := secret("a")
+	a.Versions = nil
+	for i := range 30 { // more than a page of them
+		a.Versions = append(a.Versions, &fakeazure.Version{ID: fakeazure.VersionID(), Value: "old", Created: t0.Add(time.Duration(i) * time.Minute)})
+	}
+	now := &fakeazure.Version{ID: current, Value: "new", Created: t0.Add(time.Hour), ContentType: "text/plain", NotBefore: t0, Expires: later, Tags: map[string]string{"team": "payments"}}
+	a.Versions = append(a.Versions[:12:12], append([]*fakeazure.Version{now}, a.Versions[12:]...)...) // wherever Azure lists it
+	v := vault("myvault")
+	v.Secrets = []*fakeazure.Object{a}
+	az := fakeazure.New(v)
+	var sent []string
+	az.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodPatch && r.Header.Get("Authorization") != "" {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			sent = append(sent, r.URL.Path+" "+string(body))
+			// Somebody else changes it at the same moment. The fake is locked while it asks.
+			now.ContentType, now.Tags = "application/json", map[string]string{"team": "payments", "owner": "ada"}
+		}
+		return false
+	}
+	client, _ := connect(az)
+	for _, on := range []bool{false, true} {
+		if err := client.Enable(t.Context(), "myvault", "a", on); err != nil {
+			t.Fatalf("%v: %v", on, err)
+		}
+		versions, err := client.Versions(t.Context(), "myvault", Secret, "a")
+		if err != nil || len(versions) != 31 || versions[0].Version != current {
+			t.Fatalf("%v: got %+v, %v", on, versions, err)
+		}
+		sameProperties(t, versions[0], Properties{Enabled: on, NotBefore: &t0, Expires: &later, ContentType: "application/json", Tags: map[string]string{"team": "payments", "owner": "ada"}})
+		if slices.ContainsFunc(versions[1:], func(i Item) bool { return !i.Enabled }) {
+			t.Errorf("%v: an older version is switched off", on)
+		}
+	}
+	if want := []string{
+		"/secrets/a/" + current + ` {"attributes":{"enabled":false}}`,
+		"/secrets/a/" + current + ` {"attributes":{"enabled":true}}`,
+	}; !slices.Equal(sent, want) {
+		t.Errorf("sent %q, want %q", sent, want)
+	}
+}
+
+// Nothing is sent for a secret that is switched as wanted already, nor for
+// one that belongs to a certificate, and whoever switches several can tell
+// both from trouble. If the two newest versions are from the same second, only
+// a value would tell which of them is the current one, and switching the other
+// would look as if it had worked.
+func TestEnableLeavesOthersAlone(t *testing.T) {
+	v := vault("myvault")
+	v.Secrets = []*fakeazure.Object{
+		secret("on"), secret("off", &fakeazure.Version{Value: "x", Disabled: true}),
+		secret("web", &fakeazure.Version{Value: "x", Managed: true}),
+		secret("twins", &fakeazure.Version{Value: "x", Created: t0}, &fakeazure.Version{Value: "y", Created: t0}, &fakeazure.Version{Value: "z", Created: t0.Add(-time.Hour)}),
+	}
+	az := fakeazure.New(v)
+	client, _ := connect(az)
+	for name, tt := range map[string]struct {
+		secret           string
+		on               bool
+		managed, already bool
+	}{
+		"on already":      {"on", true, false, true},
+		"off already":     {"off", false, false, true},
+		"a certificate's": {"web", false, true, false},
+	} {
+		var stays *NotChanged
+		if err := client.Enable(t.Context(), "myvault", tt.secret, tt.on); !errors.As(err, &stays) || stays.Managed != tt.managed || stays.Already != tt.already {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+	if err := client.Enable(t.Context(), "myvault", "twins", false); err == nil || !strings.Contains(err.Error(), "same second") || errors.As(err, new(*NotChanged)) {
+		t.Errorf("two newest versions: got %v", err)
+	}
+	if p := Explain(client.Enable(t.Context(), "myvault", "nothing", false)); p == nil || p.Reason != NotFound {
+		t.Errorf("got %+v", p)
+	}
+	if c := changes(az); len(c) != 0 {
+		t.Errorf("sent %v", c)
+	}
+}
+
 // twice is a secret with an older version, which has this ID, and a current one.
 func twice(name, older string) *fakeazure.Object {
 	return secret(name, &fakeazure.Version{ID: older, Value: "x", Created: t0, Updated: t0}, &fakeazure.Version{Value: "y", Created: t0.Add(time.Hour), Updated: t0.Add(time.Hour)})
@@ -701,7 +790,8 @@ func TestWritesAreRefused(t *testing.T) {
 	_, err7 := client.CopySecret(t.Context(), "myvault", "a", "myvault", "b")
 	err8 := purge(t, client, Secret, "old")
 	err9 := client.DeleteListed(t.Context(), "myvault", "a")
-	for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8, err9} {
+	err10 := client.Enable(t.Context(), "myvault", "a", false)
+	for i, err := range []error{err1, err2, err3, err4, err5, err6, err7, err8, err9, err10} {
 		if p := Explain(err); p == nil || p.Reason != NoRole {
 			t.Errorf("%d: got %+v", i, p)
 		}
@@ -750,7 +840,8 @@ func TestWritesCheckNames(t *testing.T) {
 		_, err11 := client.Purgeable(t.Context(), tt[0], Secret, tt[1])
 		err12 := client.Purge(t.Context(), tt[0], Secret, tt[1], DeletedItem{})
 		err13 := client.DeleteListed(t.Context(), tt[0], tt[1])
-		if err2 == nil || err3 == nil || err4 == nil || err5 == nil || err6 == nil || err7 == nil || err8 == nil || err9 == nil || err10 == nil || err11 == nil || err12 == nil || err13 == nil {
+		err14 := client.Enable(t.Context(), tt[0], tt[1], false)
+		if err2 == nil || err3 == nil || err4 == nil || err5 == nil || err6 == nil || err7 == nil || err8 == nil || err9 == nil || err10 == nil || err11 == nil || err12 == nil || err13 == nil || err14 == nil {
 			t.Errorf("wrote %v", tt)
 		}
 	}
@@ -994,6 +1085,7 @@ func TestChangesWithoutAnAnswer(t *testing.T) {
 		"CopySecret":    {func(c *Client, _ Vault) error { return item(c.CopySecret(t.Context(), "myvault", "a", "myvault", "b")) }, true, false},
 		"DeleteSecret":  {func(c *Client, _ Vault) error { return c.DeleteSecret(t.Context(), "myvault", "a", Deletable{1, 90}) }, true, false},
 		"DeleteListed":  {func(c *Client, _ Vault) error { return c.DeleteListed(t.Context(), "myvault", "a") }, true, false},
+		"Enable":        {func(c *Client, _ Vault) error { return c.Enable(t.Context(), "myvault", "a", false) }, true, false},
 		"RecoverSecret": {func(c *Client, _ Vault) error { return c.Recover(t.Context(), "myvault", Secret, "old") }, false, false},
 		"PurgeSecret":   {func(c *Client, _ Vault) error { return purge(t, c, Secret, "old") }, true, false},
 		"recover a key": {func(c *Client, _ Vault) error { return c.Recover(t.Context(), "myvault", Key, "old-key") }, false, false},
@@ -1118,6 +1210,7 @@ func TestAChangeWhoseAnswerNeverEnds(t *testing.T) {
 			return item(c.CopySecret(ctx, "myvault", "a", "myvault", "b"))
 		}, 2},
 		"DeleteListed": {func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", "a") }, 0},
+		"Enable":       {func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", "a", false) }, 1},
 	} {
 		change := tt.change
 		t.Run(name, func(t *testing.T) {
@@ -1179,6 +1272,7 @@ func TestAReadForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 			return item(c.CreateSecret(ctx, "myvault", "b", "hunter2", Properties{Enabled: true}))
 		}, versions, true},
 		"DeleteListed, the versions": {func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", "a") }, looks, true},
+		"Enable, the versions":       {func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", "a", false) }, looks, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
