@@ -3,8 +3,8 @@ import { vi, type Mock } from "vitest";
 import { Verdict, type Compared } from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/app/models";
 import type * as Real from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/app/service";
 import { Method } from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/auth/models";
-import { Kind, Reach, Reason, Setting } from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
-import type { Item, Look, Problem, State, Vault } from "../api"; // api itself needs this file
+import { Kind, Place, Reach, Reason, Setting } from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
+import type { EligibleRole, Item, Look, Problem, State, Vault } from "../api"; // api itself needs this file
 
 type Service = {
   [Name in keyof typeof Real]: (...args: Parameters<(typeof Real)[Name]>) => Promise<Awaited<ReturnType<(typeof Real)[Name]>>>;
@@ -32,6 +32,11 @@ export const item = (kind: Kind, name: string, more: Partial<Item> = {}): Item =
   contentType: "", tags: null, managed: false, ...more,
 });
 
+/** role is one that somebody may activate for a time, and that opens all of a vault, with the values of its secrets. Go makes up what stands for it. */
+export const role = (name: string, more: Partial<EligibleRole> = {}): EligibleRole => ({
+  handle: `handle of ${name}`, name, place: Place.InVault, where: "this vault", reads: [Kind.Secret, Kind.Key, Kind.Certificate], values: true, until: null, ...more,
+});
+
 /** trouble is how Go's errors arrive: as the cause of an Error. */
 export const trouble = (reason: Reason, more: Partial<Problem> = {}) => {
   const p: Problem = { reason, message: `azure says ${reason}`, address: "", public: false, tenant: "", signIn: "", intercepted: false, ...more };
@@ -57,7 +62,7 @@ const compared = (one: string, other: string): Compared[] => {
 };
 
 const company: Service = {
-  Settings: async () => ({ theme: "system", clipboardSeconds: 30, pins: [], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {}, rules: { app: false, updates: "", clipboardSeconds: 0, noFiles: false, unclear: "" } }),
+  Settings: async () => ({ theme: "system", clipboardSeconds: 30, pins: [], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {}, paneWidths: {}, columnWidths: {}, rules: { app: false, updates: "", clipboardSeconds: 0, noFiles: false, unclear: "" } }),
   Start: async () => next(ada),
   SignIn: async () => next(ada),
   UseCLI: async () => next(ada),
@@ -72,7 +77,9 @@ const company: Service = {
   SetClipboardSeconds: async () => {},
   SetPinned: async () => {},
   SetFolded: async () => {},
+  SetPaneWidth: async () => {},
   SetColumns: async () => {},
+  SetColumnWidth: async () => {},
   SetUpdates: async () => {},
   SetApp: async () => true,
   Update: async () => ({ version: "", ready: false, tried: false, problem: null }),
@@ -88,6 +95,8 @@ const company: Service = {
   // Nothing to activate, and whoever asks all the same says no.
   EligibleRoles: async () => ({ roles: [], problem: null }),
   ActivateRole: async () => null,
+  // And whoever asks for an access policy says no as well.
+  AllowMe: async () => null,
   Items: async (name, kind) => ({ items: (contents[name] ?? []).filter((i) => i.kind === kind), next: "" }),
   FindItems: async (name, query) => (contents[name] ?? []).filter((i) => i.name.includes(query.toLowerCase())).map((i) => `${i.kind}/${i.name}`),
   // Azure lists three vaults. They answer at once, and none refuses.
@@ -152,11 +161,26 @@ const company: Service = {
   },
   PurgeKey: async () => true,
   PurgeCertificate: async () => true,
+  DeleteKey: async (vault, name) => {
+    contents[vault] = contents[vault].filter((i) => i.kind !== Kind.Key || i.name !== name);
+    return true;
+  },
+  // A certificate goes with its key and its secret.
+  DeleteCertificate: async (vault, name) => {
+    contents[vault] = contents[vault].filter((i) => i.name !== name || (i.kind !== Kind.Certificate && !i.managed));
+    return true;
+  },
+  CreateKey: async (vault, { name, expires }) => {
+    const made = item(Kind.Key, name, { expires, version: "3".repeat(32), created: days(0), updated: days(0) });
+    contents[vault] = [...contents[vault], made];
+    return made;
+  },
+  NewKeyVersion: async (vault, name) => {
+    const made = { ...contents[vault].find((i) => i.kind === Kind.Key && i.name === name)!, created: days(0), updated: days(0) };
+    contents[vault] = contents[vault].map((i) => (i.kind === Kind.Key && i.name === name ? made : i));
+    return { ...made, version: "3".repeat(32) };
+  },
   // Whoever asks for one of these all the same says no.
-  DeleteKey: async () => false,
-  DeleteCertificate: async () => false,
-  CreateKey: async () => null,
-  NewKeyVersion: async () => null,
   CreateCertificate: async () => null,
   ChooseCertificateFile: async () => null,
   ImportCertificate: async () => null,
@@ -194,6 +218,7 @@ const company: Service = {
   ExportCertificate: async (_, name, _version, withKey) => ({ file: name + (withKey ? ".pfx" : ".crt"), seconds: withKey ? 30 : 0 }),
   CopyPassword: async () => 30,
   OpenPortal: async () => {},
+  OpenTerminal: async () => ["KEY_VAULT_NAME", "AZURE_SUBSCRIPTION_ID", "AZURE_TENANT_ID"],
   Protection: async () => ({ softDelete: Setting.On, days: 90, purgeProtection: true, roles: true, reach: Reach.Private, addresses: 0, subnets: 0, trusted: false }),
   OpenAdvice: async () => {},
 };

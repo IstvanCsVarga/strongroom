@@ -13,11 +13,13 @@ import (
 )
 
 // More of Azure's built-in roles. Only the first one lets somebody read what
-// is in a vault.
+// is in a vault. PlainReader is the one that Azure calls Reader.
 const (
-	Administrator = "00482a5a-887f-4fb3-b363-3b7fe8e74483"
-	Owner         = "8e3af657-a8ff-443c-a75c-2fe8c4bcb635"
-	Contributor   = "b24988ac-6180-42a0-ab88-20f7382dd24c"
+	Administrator    = "00482a5a-887f-4fb3-b363-3b7fe8e74483"
+	Owner            = "8e3af657-a8ff-443c-a75c-2fe8c4bcb635"
+	Contributor      = "b24988ac-6180-42a0-ab88-20f7382dd24c"
+	VaultContributor = "f25e0fa2-a7c8-4377-a976-54943a77a395"
+	PlainReader      = "acdd72a7-3385-48ef-bd42-f606fba81ae7"
 )
 
 // Role is what Azure says about a role.
@@ -25,7 +27,12 @@ type Role struct {
 	Name           string
 	DataActions    []string // what it lets people do with what is in a vault
 	NotDataActions []string
-	Hidden         bool // the user may not read it
+	// Actions are what it lets people do with the vault itself, such as
+	// "Microsoft.KeyVault/*". The fake only looks at them for a vault that
+	// names its roles in Manages, and does not show them.
+	Actions    []string
+	NotActions []string
+	Hidden     bool // the user may not read it
 }
 
 func builtInRoles() map[string]*Role {
@@ -33,9 +40,32 @@ func builtInRoles() map[string]*Role {
 		SecretsUser:   {Name: "Key Vault Secrets User", DataActions: []string{"Microsoft.KeyVault/vaults/secrets/getSecret/action", "Microsoft.KeyVault/vaults/secrets/readMetadata/action"}},
 		Reader:        {Name: "Key Vault Reader", DataActions: []string{"Microsoft.KeyVault/vaults/*/read", "Microsoft.KeyVault/vaults/secrets/readMetadata/action"}},
 		Administrator: {Name: "Key Vault Administrator", DataActions: []string{"Microsoft.KeyVault/vaults/*"}},
-		Owner:         {Name: "Owner"},
-		Contributor:   {Name: "Contributor"},
+		Owner:         {Name: "Owner", Actions: []string{"*"}},
+		// What Contributor and Reader have is from memory, and Contributor is not
+		// allowed some more that has nothing to do with a vault.
+		Contributor: {Name: "Contributor", Actions: []string{"*"}, NotActions: []string{"Microsoft.Authorization/*/Delete", "Microsoft.Authorization/*/Write", "Microsoft.Authorization/elevateAccess/Action"}},
+		PlainReader: {Name: "Reader", Actions: []string{"*/read"}},
+		VaultContributor: {
+			Name:       "Key Vault Contributor",
+			Actions:    []string{"Microsoft.Authorization/*/read", "Microsoft.Insights/alertRules/*", "Microsoft.KeyVault/*", "Microsoft.Resources/deployments/*", "Microsoft.Resources/subscriptions/resourceGroups/read", "Microsoft.Support/*"},
+			NotActions: []string{"Microsoft.KeyVault/locations/deletedVaults/purge/action", "Microsoft.KeyVault/hsmPools/*", "Microsoft.KeyVault/managedHsms/*"},
+		},
 	}
+}
+
+// may tells whether one of the roles that a vault names in Manages lets the
+// user do something with it.
+func (a *Azure) may(v *Vault, action string) bool {
+	covers := func(patterns []string) bool {
+		return slices.ContainsFunc(patterns, func(pattern string) bool {
+			ok, _ := regexp.MatchString("(?i)^"+strings.ReplaceAll(regexp.QuoteMeta(pattern), `\*`, ".*")+"$", action)
+			return ok
+		})
+	}
+	return slices.ContainsFunc(v.Manages, func(id string) bool {
+		role := a.Roles[id]
+		return role != nil && covers(role.Actions) && !covers(role.NotActions)
+	})
 }
 
 // Eligible is a role that the user may switch on for a time, as Privileged
@@ -69,11 +99,32 @@ type Eligible struct {
 
 func (e *Eligible) active() bool { return time.Since(e.Since) < e.For }
 
-// reads tells whether a role that the user has switched on opens the vault.
-func (a *Azure) reads(v *Vault) bool {
+// allows tells whether the role lets somebody do this with what is in a vault.
+// Azure does not care about case, and a star stands for anything.
+func (r *Role) allows(action string) bool {
+	has := func(pattern string) bool {
+		like, err := regexp.Compile("(?i)^" + strings.ReplaceAll(regexp.QuoteMeta(pattern), `\*`, ".*") + "$")
+		return err == nil && like.MatchString(action)
+	}
+	return slices.ContainsFunc(r.DataActions, has) && !slices.ContainsFunc(r.NotDataActions, has)
+}
+
+// reads tells whether a role that the user has switched on opens what the
+// vault has of a kind: "secrets", "keys" or "certificates". A role opens what
+// it lets people list, and nothing else. The value of a secret is not in a
+// list: a role gives that out only if it lets people read it. Each role takes
+// its own time to work, and what another one has opened stays open meanwhile.
+func (a *Azure) reads(v *Vault, kind string, value bool) bool {
+	action := "Microsoft.KeyVault/vaults/" + kind + "/read"
+	if kind == "secrets" {
+		action = "Microsoft.KeyVault/vaults/secrets/readMetadata/action"
+		if value {
+			action = "Microsoft.KeyVault/vaults/secrets/getSecret/action"
+		}
+	}
 	return slices.ContainsFunc(v.Eligible, func(e *Eligible) bool {
 		role := a.Roles[e.Role]
-		return e.active() && role != nil && len(role.DataActions) > 0
+		return e.active() && time.Since(e.Since) >= a.Propagation && role != nil && role.allows(action)
 	})
 }
 
@@ -298,11 +349,10 @@ func (a *Azure) activate(w http.ResponseWriter, r *http.Request) {
 	// by its whole ID.
 	linked := p.Linked[strings.LastIndex(p.Linked, "/")+1:]
 	var e *Eligible
-	var opens []*Vault
 	for _, v := range a.vaults {
 		for _, x := range v.Eligible {
 			if strings.EqualFold(x.Scope, scope) && strings.EqualFold(x.ID, linked) && strings.EqualFold(definitionID(x.Scope, x.Role), p.Role) && (x.Until.IsZero() || time.Now().Before(x.Until)) {
-				e, opens = x, append(opens, v)
+				e = x
 			}
 		}
 	}
@@ -340,9 +390,6 @@ func (a *Azure) activate(w http.ResponseWriter, r *http.Request) {
 	}
 	if status == "Provisioned" {
 		e.Since, e.For = time.Now(), wanted
-		for _, v := range opens {
-			v.changed = e.Since
-		}
 	}
 	id := r.PathValue("id")
 	reply(w, http.StatusCreated, map[string]any{

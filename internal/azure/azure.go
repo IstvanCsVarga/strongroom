@@ -29,6 +29,11 @@ import (
 
 // Client works with the vaults one user can reach in one tenant.
 type Client struct {
+	// Tenant is the one that the user is signed in to. Azure knows them by
+	// another object ID in each tenant, so who they are here says nothing about
+	// a vault that belongs to another one.
+	Tenant auth.TenantID
+
 	cred    azcore.TokenCredential
 	client  *http.Client
 	options policy.ClientOptions

@@ -423,6 +423,7 @@ func (a *Azure) manage(version, action string, do func(http.ResponseWriter, *htt
 	return func(w http.ResponseWriter, r *http.Request) {
 		v := a.vault(r.PathValue("name"))
 		scope, _, _ := strings.Cut(r.URL.Path, "/providers/Microsoft.Authorization/")
+		scope = strings.TrimSuffix(scope, "/accessPolicies/"+r.PathValue("kind"))
 		switch {
 		case tenantOf(r) == "":
 			fail(w, http.StatusUnauthorized, "AuthenticationFailed", "Authentication failed. The 'Authorization' header is missing.", "")
@@ -430,7 +431,7 @@ func (a *Azure) manage(version, action string, do func(http.ResponseWriter, *htt
 			fail(w, http.StatusBadRequest, "InvalidApiVersionParameter", "The api-version '"+r.URL.Query().Get("api-version")+"' is invalid.", "")
 		case v == nil || !strings.EqualFold(scope, v.ID()):
 			fail(w, http.StatusNotFound, "ResourceNotFound", "The Resource '"+scope+"' was not found.", "")
-		case v.Fixed && r.Method != http.MethodGet:
+		case r.Method != http.MethodGet && (v.Fixed || v.Manages != nil && !a.may(v, action)):
 			fail(w, http.StatusForbidden, "AuthorizationFailed", "The client '"+User+"' with object id '"+ObjectID+"' does not have authorization to perform action '"+action+"' over scope '"+scope+"' or the scope is invalid. If access was recently granted, please refresh your credentials.", "")
 		default:
 			do(w, r, v)
@@ -440,6 +441,7 @@ func (a *Azure) manage(version, action string, do func(http.ResponseWriter, *htt
 
 func (a *Azure) readVault(w http.ResponseWriter, _ *http.Request, v *Vault) {
 	properties := map[string]any{"enableRbacAuthorization": v.RBAC, "vaultUri": "https://" + v.Name + ".vault.azure.net/"}
+	properties["tenantId"], properties["accessPolicies"] = cmp.Or(v.Tenant, Tenant), v.policies()
 	if v.PublicAccess != "" {
 		properties["publicNetworkAccess"] = v.PublicAccess
 	}

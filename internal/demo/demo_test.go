@@ -1,6 +1,8 @@
 package demo_test
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,9 +33,9 @@ func TestALookInsideTheDemo(t *testing.T) {
 	if state := s.Start(t.Context()); !state.SignedIn {
 		t.Fatalf("not signed in: %+v", state)
 	}
-	listed, err := s.LookInside(t.Context(), 15)
+	listed, err := s.LookInside(t.Context(), 16)
 	look := s.Looked()
-	if err != nil || listed != 15 || look.Asked != 15 {
+	if err != nil || listed != 16 || look.Asked != 16 {
 		t.Fatalf("got %d and %+v, %v", listed, look, err)
 	}
 	found, err := s.FindInside("stripe-api-key", search.Options{}, "")
@@ -49,13 +51,13 @@ func TestALookInsideTheDemo(t *testing.T) {
 		why[r.Vault] = r.Problem.Reason
 	}
 	for vault, reason := range map[string]azure.Reason{
-		"people-prod": azure.NoRole, "billing-legacy": azure.NoPolicy, "finance-prod": azure.Firewall, "core-network-prod": azure.PrivateOnly, "reports-2019": azure.Unreachable,
+		"people-prod": azure.NoRole, "billing-legacy": azure.NoPolicy, "invoices-legacy": azure.NoPolicy, "finance-prod": azure.Firewall, "core-network-prod": azure.PrivateOnly, "reports-2019": azure.Unreachable,
 	} {
 		if why[vault] != reason {
 			t.Errorf("%s refused with %q, want %q", vault, why[vault], reason)
 		}
 	}
-	if len(why) != 5 {
+	if len(why) != 6 {
 		t.Errorf("refused: %v", why)
 	}
 }
@@ -75,7 +77,7 @@ func TestWhatExpiresInTheDemo(t *testing.T) {
 	if state := s.Start(t.Context()); !state.SignedIn {
 		t.Fatalf("not signed in: %+v", state)
 	}
-	if listed, err := s.LookInside(t.Context(), 15); err != nil || listed != 15 {
+	if listed, err := s.LookInside(t.Context(), 16); err != nil || listed != 16 {
 		t.Fatalf("got %d, %v", listed, err)
 	}
 	list := func(pattern string, expiry app.Expiry) []string {
@@ -396,6 +398,34 @@ func TestFoldingInTheDemo(t *testing.T) {
 	}
 }
 
+// "Which vaults do we have in the north?" Whoever tries the demo can filter the
+// list by region and see it change: development is in another one than the rest.
+func TestRegionsInTheDemo(t *testing.T) {
+	settings, err := store.Open(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := demo.Azure()
+	made.Delay = 0
+	s := app.New(app.Options{Auth: &demo.Auth{}, HTTP: egress.New(made), Store: settings, Demo: true})
+	state := s.Start(t.Context())
+	vaults, err := s.Vaults(t.Context())
+	if err != nil {
+		t.Fatalf("no vaults for %+v: %v", state, err)
+	}
+	in := map[string][]string{}
+	for _, v := range vaults {
+		in[v.Location] = append(in[v.Location], v.Name)
+		if north := v.Subscription == "Contoso Development"; north != (v.Location == "northeurope") {
+			t.Errorf("%s of %s is in %s", v.Name, v.Subscription, v.Location)
+		}
+	}
+	slices.Sort(in["northeurope"])
+	if len(in) != 2 || !slices.Equal(in["northeurope"], []string{"payments-dev", "sandbox", "web-dev"}) || len(in["westeurope"]) != len(vaults)-3 {
+		t.Errorf("the vaults are in %v", in)
+	}
+}
+
 // "A deleted secret has the name that I need." Whoever tries the demo can purge
 // one where a vault lets them, and sees why not where it has purge protection,
 // as production has, and where they may not change anything.
@@ -656,8 +686,8 @@ func TestNewCertificatesInTheDemo(t *testing.T) {
 // "The vault refuses me until I have activated my role." Whoever tries the demo
 // finds a vault like that, with a role for its resource group that wants a
 // reason and is not given for a whole day's work, and a wider one that somebody
-// has to approve. Once the first is active, the vault opens after a while, as
-// in Azure.
+// has to approve. Once the first is active, the vault opens its secrets after a
+// while, as in Azure. Its keys and certificates take the wider role.
 func TestARoleForATimeInTheDemo(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		settings, err := store.Open(filepath.Join(t.TempDir(), "settings.json"))
@@ -679,12 +709,20 @@ func TestARoleForATimeInTheDemo(t *testing.T) {
 			return err != nil
 		}
 		found, err := s.EligibleRoles(t.Context(), "people-prod")
-		if err != nil || found.Problem != nil || len(found.Roles) != 2 || !shut() {
+		if err != nil || found.Problem != nil || len(found.Roles) != 3 || !shut() {
 			t.Fatalf("got %+v, %v", found, err)
 		}
-		narrow, wide := found.Roles[0], found.Roles[1]
-		if narrow.Name != "Key Vault Secrets User" || narrow.Where != "the whole resource group rg-people" || wide.Name != "Key Vault Administrator" || wide.Where != "the whole subscription Contoso Production" || wide.Until == nil {
+		names, narrow, wide := found.Roles[0], found.Roles[1], found.Roles[2]
+		if names.Name != "Key Vault Reader" || names.Where != "this vault" || narrow.Name != "Key Vault Secrets User" || narrow.Where != "the whole resource group rg-people" || wide.Name != "Key Vault Administrator" || wide.Where != "the whole subscription Contoso Production" || wide.Until == nil {
 			t.Errorf("got %+v", found.Roles)
+		}
+		// The narrow one opens a part of the vault only, and says so. The one for the vault alone lists all and reads no value.
+		all := []azure.Kind{azure.Secret, azure.Key, azure.Certificate}
+		if !slices.Equal(narrow.Reads, []azure.Kind{azure.Secret}) || !slices.Equal(wide.Reads, all) || !slices.Equal(names.Reads, all) {
+			t.Errorf("they read %q, %q and %q", narrow.Reads, wide.Reads, names.Reads)
+		}
+		if names.Values || !narrow.Values || !wide.Values {
+			t.Errorf("values: %v, %v and %v", names.Values, narrow.Values, wide.Values)
 		}
 		for _, tt := range []struct {
 			handle  string
@@ -713,9 +751,219 @@ func TestARoleForATimeInTheDemo(t *testing.T) {
 		if page, err := s.Items(t.Context(), "people-prod", azure.Secret, ""); err != nil || len(page.Items) == 0 {
 			t.Errorf("the vault has stayed shut: %+v, %v", page, err)
 		}
-		// Only what waits for somebody is left to ask for.
-		if found, err := s.EligibleRoles(t.Context(), "people-prod"); err != nil || len(found.Roles) != 1 || found.Roles[0].Name != wide.Name {
+		// The role reads secrets and nothing else, so the rest stays shut.
+		for _, kind := range []azure.Kind{azure.Key, azure.Certificate} {
+			if page, err := s.Items(t.Context(), "people-prod", kind, ""); err == nil || !strings.Contains(err.Error(), "not authorized") {
+				t.Errorf("%s: got %+v, %v", kind, page, err)
+			}
+		}
+		// The two that are left would open them.
+		if found, err := s.EligibleRoles(t.Context(), "people-prod"); err != nil || len(found.Roles) != 2 || found.Roles[0].Name != names.Name || found.Roles[1].Name != wide.Name || len(found.Roles[1].Reads) != 3 {
 			t.Errorf("got %+v, %v", found, err)
+		}
+	})
+}
+
+// "I have given myself access, and the vault is still shut." Azure takes a
+// while to act on roles that somebody was given, and on a new rule of a vault's
+// firewall. The demo takes a while too, so whoever tries it sees the vault wait
+// and then open by itself.
+func TestAccessTakesAWhileInTheDemo(t *testing.T) {
+	for vault, change := range map[string]func(*app.Service, context.Context, string) (bool, error){
+		"people-prod":  (*app.Service).GrantAccess,
+		"finance-prod": (*app.Service).AllowAddress,
+	} {
+		t.Run(vault, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				settings, err := store.Open(filepath.Join(t.TempDir(), "settings.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				made := demo.Azure()
+				made.Delay = 0
+				s := app.New(app.Options{Auth: &demo.Auth{}, HTTP: egress.New(made), Store: settings, Demo: true, Confirm: func(app.Question) bool { return true }})
+				if state := s.Start(t.Context()); !state.SignedIn {
+					t.Fatalf("not signed in: %+v", state)
+				}
+				shut := func() bool {
+					_, err := s.Items(t.Context(), vault, azure.Secret, "")
+					return err != nil
+				}
+				if !shut() {
+					t.Fatal("the vault is open before anything was done about it")
+				}
+				if ok, err := change(s, t.Context(), vault); !ok || err != nil {
+					t.Fatalf("got %v, %v", ok, err)
+				}
+				if !shut() {
+					t.Error("the vault has opened at once, which Azure never does")
+				}
+				time.Sleep(time.Minute)
+				if shut() {
+					t.Error("the vault has stayed shut")
+				}
+			})
+		})
+	}
+}
+
+// "The old vault refuses me, and roles do nothing there." Whoever tries the
+// demo finds a vault that still uses access policies and has none for them.
+// They may change the vault, so they can give themselves a policy for what
+// they tick. The vault opens after a moment, for that and for nothing else,
+// and what it tells about the others' access is as it was.
+func TestAnAccessPolicyInTheDemo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		settings, err := store.Open(filepath.Join(t.TempDir(), "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		made := demo.Azure()
+		made.Delay = 0
+		var asked []app.Question
+		s := app.New(app.Options{Auth: &demo.Auth{}, HTTP: egress.New(made), Store: settings, Demo: true, Confirm: func(q app.Question) bool {
+			asked = append(asked, q)
+			return true
+		}})
+		if state := s.Start(t.Context()); !state.SignedIn {
+			t.Fatalf("not signed in: %+v", state)
+		}
+		const vault = "invoices-legacy"
+		shut := func(kind azure.Kind) bool {
+			_, err := s.Items(t.Context(), vault, kind, "")
+			return err != nil
+		}
+		if !shut(azure.Secret) {
+			t.Fatal("the vault is open before anybody has a policy")
+		}
+		got, err := s.AllowMe(t.Context(), vault, []azure.Want{{Kind: azure.Secret, Level: azure.Read}, {Kind: azure.Certificate, Level: azure.Read}})
+		if err != nil || got == nil || !got.Changed {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+		want := "ada@contoso.com gets an access policy on this vault. It allows:\nSecrets: read (get, list).\nCertificates: read (get, list).\n" +
+			"Reading secrets also opens the private key of each certificate that can be exported, because Key Vault keeps it as a secret.\n" +
+			"Whoever manages the vault can see the policy, and can change or remove it."
+		if len(asked) != 1 || asked[0].Title != "Give yourself an access policy on invoices-legacy?" || asked[0].Text != want {
+			t.Errorf("asked %+v", asked)
+		}
+		if !shut(azure.Secret) {
+			t.Error("the vault has opened at once")
+		}
+		time.Sleep(time.Minute)
+		if page, err := s.Items(t.Context(), vault, azure.Secret, ""); err != nil || len(page.Items) == 0 {
+			t.Errorf("the vault has stayed shut: %+v, %v", page, err)
+		}
+		if shut(azure.Certificate) || !shut(azure.Key) {
+			t.Error("the vault lets the user see something else than what they ticked")
+		}
+		// Asking for the same once more changes nothing, and asks nothing.
+		if got, err := s.AllowMe(t.Context(), vault, []azure.Want{{Kind: azure.Secret, Level: azure.Read}}); err != nil || got == nil || got.Changed || len(asked) != 1 {
+			t.Errorf("got %+v, %v after asking %+v", got, err, asked[1:])
+		}
+	})
+}
+
+// One of the roles in the demo shows what is in the vault and reads no
+// secret's value, as Key Vault Reader does in Azure.
+func TestARoleThatShowsNamesInTheDemo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		settings, err := store.Open(filepath.Join(t.TempDir(), "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		made := demo.Azure()
+		made.Delay = 0
+		s := app.New(app.Options{Auth: &demo.Auth{}, HTTP: egress.New(made), Store: settings, Demo: true, Confirm: func(app.Question) bool { return true }})
+		if state := s.Start(t.Context()); !state.SignedIn {
+			t.Fatalf("not signed in: %+v", state)
+		}
+		found, err := s.EligibleRoles(t.Context(), "people-prod")
+		if err != nil || len(found.Roles) == 0 || found.Roles[0].Name != "Key Vault Reader" || found.Roles[0].Values {
+			t.Fatalf("got %+v, %v", found, err)
+		}
+		if got, err := s.ActivateRole(t.Context(), "people-prod", found.Roles[0].Handle, 60, ""); err != nil || got == nil || got.Outcome != azure.Active {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+		time.Sleep(time.Minute)
+		for _, kind := range []azure.Kind{azure.Secret, azure.Key, azure.Certificate} {
+			if page, err := s.Items(t.Context(), "people-prod", kind, ""); err != nil {
+				t.Errorf("%s: got %+v, %v", kind, page, err)
+			}
+		}
+		page, err := s.Items(t.Context(), "people-prod", azure.Secret, "")
+		if err != nil || len(page.Items) == 0 {
+			t.Fatalf("got %+v, %v", page, err)
+		}
+		if value, err := s.Reveal(t.Context(), "people-prod", page.Items[0].Name, ""); err == nil || value != "" || !strings.Contains(err.Error(), "not authorized") {
+			t.Errorf("the value: got %v", err)
+		}
+	})
+}
+
+// "I see the secrets, and not what is in them." Whoever has activated the role
+// that shows names finds the two that read values, although the vault does not
+// refuse any more. The narrow one gives a value out after a while, when
+// somebody asks for it again. What the first role has opened stays open
+// meanwhile: a role that is on its way takes nothing away.
+func TestARoleThatReadsValuesInTheDemo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		settings, err := store.Open(filepath.Join(t.TempDir(), "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		made := demo.Azure()
+		made.Delay = 0
+		s := app.New(app.Options{Auth: &demo.Auth{}, HTTP: egress.New(made), Store: settings, Demo: true, Confirm: func(app.Question) bool { return true }})
+		if state := s.Start(t.Context()); !state.SignedIn {
+			t.Fatalf("not signed in: %+v", state)
+		}
+		found, err := s.EligibleRoles(t.Context(), "people-prod")
+		if err != nil || len(found.Roles) == 0 || found.Roles[0].Name != "Key Vault Reader" {
+			t.Fatalf("got %+v, %v", found, err)
+		}
+		if got, err := s.ActivateRole(t.Context(), "people-prod", found.Roles[0].Handle, 60, ""); err != nil || got == nil || got.Outcome != azure.Active {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+		time.Sleep(time.Minute)
+		page, err := s.Items(t.Context(), "people-prod", azure.Secret, "")
+		if err != nil || len(page.Items) == 0 {
+			t.Fatalf("got %+v, %v", page, err)
+		}
+		// What the window gets of a refusal is its JSON, and it offers a role for this reason only.
+		refused := func() bool {
+			value, err := s.Reveal(t.Context(), "people-prod", page.Items[0].Name, "")
+			text, _ := json.Marshal(err)
+			if err != nil && (value != "" || !strings.Contains(string(text), `"reason":"no-role"`)) {
+				t.Errorf("the value: got %s", text)
+			}
+			return err != nil
+		}
+		if !refused() {
+			t.Fatal("the role that shows names has read a value")
+		}
+		// The vault is open, and Go finds the roles for it all the same: those that are not active yet.
+		found, err = s.EligibleRoles(t.Context(), "people-prod")
+		if err != nil || found.Problem != nil || len(found.Roles) != 2 {
+			t.Fatalf("got %+v, %v", found, err)
+		}
+		narrow, wide := found.Roles[0], found.Roles[1]
+		if narrow.Name != "Key Vault Secrets User" || !slices.Equal(narrow.Reads, []azure.Kind{azure.Secret}) || !narrow.Values || wide.Name != "Key Vault Administrator" || !wide.Values {
+			t.Errorf("got %+v", found.Roles)
+		}
+		if got, err := s.ActivateRole(t.Context(), "people-prod", narrow.Handle, 60, "on call"); err != nil || got == nil || got.Outcome != azure.Active {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+		for _, kind := range []azure.Kind{azure.Secret, azure.Key, azure.Certificate} {
+			if _, err := s.Items(t.Context(), "people-prod", kind, ""); err != nil {
+				t.Errorf("%s have closed while the second role is on its way: %v", kind, err)
+			}
+		}
+		if !refused() {
+			t.Error("the value has come at once, which Azure never does")
+		}
+		time.Sleep(time.Minute)
+		if refused() {
+			t.Error("the value has stayed closed")
 		}
 	})
 }

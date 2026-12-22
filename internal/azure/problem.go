@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
@@ -39,6 +40,9 @@ const (
 	SignIn      Reason = "sign-in"    // Azure wants to hear from the user
 	NoCLI       Reason = "no-cli"     // the Azure CLI is not installed
 	OtherUser   Reason = "other-user" // the Azure CLI is signed in as someone else by now
+	// UnknownRole is Strongroom's own no to a role that it has not read for the
+	// vault, or not in this session. Reading the vault's roles again helps.
+	UnknownRole Reason = "unknown-role"
 	Other       Reason = "other"
 	// WrongPassword is for a file with a certificate that its password does
 	// not open, or that needs one.
@@ -89,11 +93,25 @@ func Explain(err error) *Problem {
 	if errors.As(err, &intercepted) {
 		return &Problem{Reason: Intercepted, Message: intercepted.Error()}
 	}
-	var network net.Error
-	if errors.As(err, &network) || errors.Is(err, io.ErrUnexpectedEOF) {
+	if offline(err) {
 		return &Problem{Reason: Unreachable, Message: err.Error()}
 	}
 	return &Problem{Reason: Other, Message: err.Error()}
+}
+
+// offline tells whether it was the network that failed. Go says of every error
+// of the system whether it is a timeout, as it does of those of the network. So
+// a full disk, a file that may not be read and a program that may not run look
+// the same at first. The network wraps such an error in one of its own, which
+// is then found before it.
+func offline(err error) bool {
+	var network net.Error
+	if errors.As(err, &network) {
+		if _, system := network.(syscall.Errno); !system {
+			return true
+		}
+	}
+	return errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 // errorCode is what Azure calls an error, or empty if it is not from Azure.

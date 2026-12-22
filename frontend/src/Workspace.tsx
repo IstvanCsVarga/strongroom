@@ -1,9 +1,10 @@
-import { useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useContext, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import type { Target } from "./address";
 import { service } from "./api";
 import { CompareDialog } from "./CompareDialog";
 import { AppContext } from "./context";
 import { Behind } from "./Dialog";
+import { Edge, sizes, useDragged } from "./Edge";
 import { enter, shortcut, useKeys, useLoad } from "./hooks";
 import * as Icon from "./icons";
 import { InsideDialog } from "./InsideDialog";
@@ -11,9 +12,11 @@ import { asks, Menu, pointer, under, type At } from "./Menu";
 import { SettingsDialog } from "./SettingsDialog";
 import { Sidebar } from "./Sidebar";
 import { TenantDialog } from "./TenantDialog";
-import { VaultView, type Goal } from "./VaultView";
+import { soon, VaultView, type Goal } from "./VaultView";
 
 const scrollTo = (tab: HTMLElement | null) => tab?.scrollIntoView({ block: "nearest", inline: "nearest" });
+
+const usual = 256; // of the list of vaults, as in the style sheet
 
 /** Workspace is the window once somebody is signed in: vaults, and open ones in tabs. */
 export function Workspace({ notices }: { notices: ReactNode }) {
@@ -30,9 +33,35 @@ export function Workspace({ notices }: { notices: ReactNode }) {
   const [copied, setCopied] = useState({ to: "", times: 0 }); // the vault that secrets were copied to last
   const [compared, compare] = useState(""); // the vault that is compared from the list of vaults
   const [menu, setMenu] = useState<{ tab: string; at: At } | null>(null); // of a tab
+  // Until when Azure can take to act on a role that reads values, which the user has got for a vault. The role is
+  // theirs whether the vault's tab is open or not, so this is kept here. It goes with all of the workspace when
+  // somebody signs out, or when the session changes to another account or tenant.
+  const [due, setDue] = useState<Record<string, number>>({});
+  // A copy that Azure has refused in that time is refused for that, as far as anybody knows. The bar with the
+  // clipboard is told so here, and not by the vault: it is true whichever vault is in view, and when the tab of
+  // this one is closed.
+  const awaited = app.uncopied && app.uncopied.at < (due[app.uncopied.vault] ?? 0) ? app.uncopied.vault : "";
+  useEffect(() => {
+    if (!awaited) return;
+    app.explain(awaited, { says: soon });
+    return () => app.explain(awaited);
+  }, [awaited]);
   const search = useRef<HTMLInputElement>(null);
   const inView = useRef(active); // for what is called long after it was made
   inView.current = active;
+
+  const [wide, setWide] = useState(innerWidth); // the window
+  useEffect(() => {
+    const measure = () => setWide(innerWidth);
+    addEventListener("resize", measure);
+    return () => removeEventListener("resize", measure);
+  }, []);
+  const side = useDragged((width: number) => service.SetPaneWidth("sidebar", width));
+  const chosen = side.dragged ?? app.settings.paneWidths?.sidebar ?? 0;
+  // The list of a vault keeps its room, with the details at their narrowest beside it. A window that is too
+  // small for that wins over what was chosen, but makes the list of vaults no narrower than it is by itself.
+  const most = Math.max(usual, Math.min(sizes.sidebar[1], wide - sizes.list - sizes.details[0]));
+  const width = Math.min(chosen || usual, most);
 
   /** view makes a tab the active one. However it got there, the user has looked at it then. */
   const view = (tab: string) => {
@@ -100,8 +129,9 @@ export function Workspace({ notices }: { notices: ReactNode }) {
   };
 
   return (
-    <div className="workspace">
+    <div className="workspace" style={chosen ? ({ "--sidebar": `${width}px` } as CSSProperties) : undefined}>
       <Sidebar vaults={vaults} tabs={tabs} active={active} open={open} search={search} ask={setDialog} look={setInside} compare={(name) => compare(name.toLowerCase())} />
+      <Edge label="Width of the list of vaults" value={width} min={sizes.sidebar[0]} max={most} follow={side.follow} keep={side.keep} />
       <main>
         <div className="tabs" role="tablist" aria-label="Open vaults" onKeyDown={keys}>
           {tabs.map((tab) => (
@@ -139,8 +169,11 @@ export function Workspace({ notices }: { notices: ReactNode }) {
               stale={copied.to === tab ? copied.times : 0}
               copied={arrived}
               active={tab === active}
+              room={wide - width}
               visits={visits}
               goal={goal?.vault === tab ? goal : null}
+              due={due[tab] ?? 0}
+              delay={(until) => setDue((old) => ({ ...old, [tab]: until }))}
             />
           ))}
           {/* The dialog that an open vault has a button for. It is a vault's dialog as that one is, so it is in main with it. */}

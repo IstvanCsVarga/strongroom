@@ -7,7 +7,7 @@ import { reset } from "./go";
 
 vi.mock("../../bindings/github.com/IstvanCsVarga/strongroom/internal/app/service", async () => (await import("./go")).wails);
 
-// jsdom has no dialogs and no layout.
+// jsdom has no dialogs and no layout, and nothing there can hold on to the pointer.
 HTMLDialogElement.prototype.showModal = function () {
   this.open = true;
 };
@@ -15,6 +15,7 @@ HTMLDialogElement.prototype.close = function () {
   this.open = false;
 };
 Element.prototype.scrollIntoView = () => {};
+Element.prototype.setPointerCapture = () => {};
 globalThis.ResizeObserver = class {
   observe() {}
   unobserve() {}

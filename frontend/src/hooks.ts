@@ -14,8 +14,12 @@ type Answer<T> = { key: string; again: string; value?: T; problem?: Problem; bus
  * called. An empty key stands for nothing. It drops answers that nobody waits
  * for any more, and never returns what was loaded for another key. If only again
  * has changed, it returns the old value until there is a new one.
+ *
+ * It also loads again when looks changes. That only asks whether the answer is
+ * another one by now, as reload does: what there is stays until then, also a
+ * problem.
  */
-export function useLoad<T>(key: string, load: () => CancellablePromise<T>, { again = "", wait = 0 } = {}): Loaded<T> {
+export function useLoad<T>(key: string, load: () => CancellablePromise<T>, { again = "", wait = 0, looks = 0 } = {}): Loaded<T> {
   const [answer, setAnswer] = useState<Answer<T>>({ key, again, busy: true });
   const [tries, setTries] = useState(0);
   const now = answer.key !== key ? { busy: true } : answer.again !== again ? { value: answer.value, busy: true } : answer;
@@ -33,7 +37,7 @@ export function useLoad<T>(key: string, load: () => CancellablePromise<T>, { aga
       clearTimeout(timer);
       stop.abort();
     };
-  }, [key, again, tries]);
+  }, [key, again, tries, looks]);
   const reload = useCallback(() => setTries((n) => n + 1), []);
   return { ...now, reload };
 }
@@ -153,8 +157,11 @@ export const mac = navigator.userAgent.includes("Mac");
 export const character = (e: KeyboardEvent) =>
   e.key.length > 1 || e.key <= "~" ? e.key.toLowerCase() : e.code === "Comma" ? "," : e.code.replace("Key", "").toLowerCase();
 
-/** useKeys runs what belongs to a shortcut, such as "mod+k". Dialogs come first. */
-export function useKeys(keys: Record<string, () => void>) {
+/**
+ * useKeys runs what belongs to a shortcut, such as "mod+k". Dialogs come first.
+ * A key that is held down comes again and again, and what runs can tell by the event.
+ */
+export function useKeys(keys: Record<string, (e: KeyboardEvent) => void>) {
   const latest = useRef(keys);
   latest.current = keys;
   useEffect(() => {
@@ -171,12 +178,21 @@ export function useKeys(keys: Record<string, () => void>) {
       const run = latest.current[name];
       if (!run || document.querySelector("dialog[open]")) return;
       e.preventDefault();
-      run();
+      run(e);
     };
     window.addEventListener("keydown", pressed);
     return () => window.removeEventListener("keydown", pressed);
   }, []);
 }
+
+/**
+ * unheld keeps Enter from pressing a button while the key is still down. Enter presses again and again while it is
+ * held, and the keyboard can come to a button meanwhile, when what had it goes away. Nobody has pressed the key
+ * for that button then.
+ */
+export const unheld = (e: Pick<KeyboardEvent, "key" | "repeat" | "preventDefault">) => {
+  if (e.key === "Enter" && e.repeat) e.preventDefault();
+};
 
 /** enter goes to a field, ready to replace what it says. */
 export const enter = (field: HTMLInputElement | null) => {

@@ -73,6 +73,9 @@ func Azure() *fakeazure.Azure {
 	yes, no := true, false
 	vault := func(name, subscription, group string, change func(*fakeazure.Vault)) *fakeazure.Vault {
 		v := &fakeazure.Vault{Name: name, Subscription: names[subscription], SubscriptionID: subscription, ResourceGroup: group, Location: "westeurope", RBAC: &yes}
+		if subscription == development {
+			v.Location = "northeurope" // with one region for all, nobody would see the filter by region do anything
+		}
 		if change != nil {
 			change(v)
 		}
@@ -86,12 +89,14 @@ func Azure() *fakeazure.Azure {
 		vault("identity-prod", production, "rg-identity-prod", web),
 		vault("data-platform-prod", production, "rg-data-prod", large),
 		// The user has to activate a role before they can read this one. The
-		// narrow role wants a reason and is not for a whole day's work, and
-		// somebody has to approve the wide one.
+		// narrow role wants a reason, is not for a whole day's work and opens the
+		// secrets only. Somebody has to approve the wide one, which opens the rest.
+		// The one for the vault alone shows all that is in it, and no secret's value.
 		vault("people-prod", production, "rg-people", func(v *fakeazure.Vault) {
 			web(v)
 			v.Refuse = fakeazure.NoRole
 			v.Eligible = []*fakeazure.Eligible{
+				{ID: "e3a9d4c1-6b2f-4d0a-b8c7-1f5e9a7d3c62", Role: fakeazure.Reader, Scope: v.ID(), Place: v.Name},
 				{ID: "5c6f2a0e-7d1b-4b7e-9a57-2f0c3d1e8a41", Role: fakeazure.SecretsUser, Scope: "/subscriptions/" + production + "/resourceGroups/rg-people", Place: "rg-people", Reason: true, Longest: 4 * time.Hour},
 				{ID: "b1d5c7f3-2e4a-4c8d-8f3b-6a9e0d2c4b75", Role: fakeazure.Administrator, Scope: "/subscriptions/" + production, Place: names[production], Until: time.Now().AddDate(0, 3, 0), Status: "PendingApproval"},
 			}
@@ -103,6 +108,17 @@ func Azure() *fakeazure.Azure {
 		}),
 		vault("core-network-prod", production, "rg-network", func(v *fakeazure.Vault) { v.Refuse, v.PublicAccess = fakeazure.PrivateOnly, "Disabled" }),
 		vault("billing-legacy", production, "rg-billing", func(v *fakeazure.Vault) { v.Refuse, v.RBAC = fakeazure.NoPolicy, &no }),
+		// From before roles as well. Its access policies name a team and a
+		// service, and not the user. But the user may change the vault, and so
+		// can give themselves a policy.
+		vault("invoices-legacy", production, "rg-billing", func(v *fakeazure.Vault) {
+			web(v)
+			v.Refuse, v.RBAC, v.Manages = fakeazure.NoPolicy, &no, []string{fakeazure.VaultContributor}
+			v.Policies = []*fakeazure.Policy{
+				{ObjectID: "3d9a6c1e-5b7f-4e2a-9c84-1f0b6d7a2e53", Permissions: map[string][]string{"secrets": {"get", "list", "set", "delete"}, "keys": {"get", "list"}, "certificates": {"get", "list"}}},
+				{ObjectID: "a84e2f6b-0c3d-4a19-b7e5-9d2c1f8a6b40", Permissions: map[string][]string{"secrets": {"get"}}},
+			}
+		}),
 		vault("reports-2019", production, "rg-billing", func(v *fakeazure.Vault) { v.Refuse, v.RBAC = fakeazure.Gone, nil }),
 		vault("payments-stg", staging, "rg-payments-stg", func(v *fakeazure.Vault) { drifted(v); v.ReadOnly, v.Fixed = true, true }),
 		vault("web-stg", staging, "rg-web-stg", web),
@@ -116,7 +132,7 @@ func Azure() *fakeazure.Azure {
 		vault("fabrikam-shop", partner, "rg-shop", func(v *fakeazure.Vault) { web(v); v.Tenant = fabrikam }),
 	)
 	a.Delay = 120 * time.Millisecond
-	a.Propagation = 20 * time.Second // the real one takes minutes
+	a.Propagation = 20 * time.Second // the real one takes minutes for a role, and less for an access policy
 	a.Tenants = []map[string]string{
 		{"tenantId": fakeazure.Tenant, "displayName": "Contoso", "defaultDomain": "contoso.com"},
 		{"tenantId": fabrikam, "displayName": "Fabrikam", "defaultDomain": "fabrikam.com"},

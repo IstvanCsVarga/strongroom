@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"net/http"
@@ -75,17 +76,18 @@ func TestEligibleRoles(t *testing.T) {
 		handles[r.Handle] = true
 		got.Roles[i].Handle = ""
 	}
+	secrets, all := []azure.Kind{azure.Secret}, []azure.Kind{azure.Secret, azure.Key, azure.Certificate}
 	want := []EligibleRole{
-		{Name: "Key Vault Secrets User", Place: azure.InVault, Where: "this vault"},
-		{Name: "Key Vault Administrator", Place: azure.InGroup, Where: "the whole resource group rg (shared)", Until: &until},
-		{Name: "Key Vault Secrets User", Place: azure.InSubscription, Where: "the whole subscription Production"},
-		{Name: "Key Vault Reader", Place: azure.InManagement, Where: "the whole management group Contoso"},
+		{Name: "Key Vault Secrets User", Place: azure.InVault, Where: "this vault", Reads: secrets, Values: true},
+		{Name: "Key Vault Administrator", Place: azure.InGroup, Where: "the whole resource group rg (shared)", Reads: all, Values: true, Until: &until},
+		{Name: "Key Vault Secrets User", Place: azure.InSubscription, Where: "the whole subscription Production", Reads: secrets, Values: true},
+		{Name: "Key Vault Reader", Place: azure.InManagement, Where: "the whole management group Contoso", Reads: all}, // it shows the names of secrets only
 	}
 	if !reflect.DeepEqual(got.Roles, want) {
 		t.Errorf("got %+v", got.Roles)
 	}
 	text, err := json.Marshal(got)
-	if err != nil || !strings.HasPrefix(string(text), `{"roles":[{"handle":"","name":"Key Vault Secrets User","place":"vault","where":"this vault","until":null},{"handle":"","name":"Key Vault Administrator","place":"resource-group","where":"the whole resource group rg (shared)","until":"2027-03-04T05:06:07Z"},`) || !strings.HasSuffix(string(text), `],"problem":null}`) {
+	if err != nil || !strings.HasPrefix(string(text), `{"roles":[{"handle":"","name":"Key Vault Secrets User","place":"vault","where":"this vault","reads":["secret"],"values":true,"until":null},{"handle":"","name":"Key Vault Administrator","place":"resource-group","where":"the whole resource group rg (shared)","reads":["secret","key","certificate"],"values":true,"until":"2027-03-04T05:06:07Z"},`) || !strings.Contains(string(text), `"name":"Key Vault Reader","place":"management-group","where":"the whole management group Contoso","reads":["secret","key","certificate"],"values":false,`) || !strings.HasSuffix(string(text), `],"problem":null}`) {
 		t.Errorf("the window gets %s, %v", text, err)
 	}
 	for _, secret := range []string{fakeazure.ObjectID, "/subscriptions/", "/providers/", wide.ID, fakeazure.Administrator, "00000000-0000-0000-0000-00000000000a"} {
@@ -195,7 +197,7 @@ func TestActivateRoleAsksTheTruth(t *testing.T) {
 			}
 		})
 		got, err := f.ActivateRole(t.Context(), "payments-prod", f.offered(t, "payments-prod")[0].Handle, tt.minutes, tt.why)
-		const active = "The role is active. Azure can take some minutes until the vault opens."
+		const active = "The role is active. Azure can take some minutes until it works."
 		if err != nil || got == nil || *got != (Activation{Outcome: azure.Active, Message: active}) {
 			t.Fatalf("%s: got %+v, %v", tt.scope, got, err)
 		}
@@ -219,6 +221,75 @@ func TestActivateRoleAsksTheTruth(t *testing.T) {
 	}
 }
 
+// A role opens what it reads, and nothing else. What Go tells the window about
+// a role is what the made-up Azure does for it then, kind by kind, and for the
+// values of secrets.
+func TestARoleOpensWhatItReads(t *testing.T) {
+	const custom, getter = "cccccccc-0000-0000-0000-000000000002", "cccccccc-0000-0000-0000-000000000003"
+	all := []azure.Kind{azure.Secret, azure.Key, azure.Certificate}
+	for name, tt := range map[string]struct {
+		role   string
+		opens  []azure.Kind
+		values bool
+	}{
+		"Key Vault Secrets User":     {fakeazure.SecretsUser, []azure.Kind{azure.Secret}, true},
+		"Key Vault Reader":           {fakeazure.Reader, all, false}, // it shows the secrets by name
+		"Key Vault Administrator":    {fakeazure.Administrator, all, true},
+		"one that somebody has made": {custom, []azure.Kind{azure.Key, azure.Certificate}, false},
+		// Whoever may read a value and may not list sees no secret in Strongroom.
+		"one that reads values and lists nothing": {getter, nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := signedIn(t)
+			f.azure.Change(func() {
+				f.azure.Roles[custom] = &fakeazure.Role{Name: "Custom", DataActions: []string{"Microsoft.KeyVault/Vaults/*"}, NotDataActions: []string{"Microsoft.KeyVault/vaults/secrets/*"}}
+				f.azure.Roles[getter] = &fakeazure.Role{Name: "Getter", DataActions: []string{"Microsoft.KeyVault/vaults/secrets/getSecret/action"}}
+			})
+			f.eligible(role(tt.role, inGroup))
+			open := func() (kinds []azure.Kind) {
+				for _, kind := range all {
+					if _, err := f.Items(t.Context(), "payments-prod", kind, ""); err == nil {
+						kinds = append(kinds, kind)
+					} else if reason(err) != azure.NoRole {
+						t.Errorf("%s: got %v", kind, err)
+					}
+				}
+				return kinds
+			}
+			if got := open(); len(got) != 0 {
+				t.Fatalf("before: %q are open", got)
+			}
+			offered := f.offered(t, "payments-prod")
+			if tt.opens == nil {
+				if len(offered) != 0 {
+					t.Errorf("got %+v", offered)
+				}
+				return
+			}
+			if len(offered) != 1 || !slices.Equal(offered[0].Reads, tt.opens) || offered[0].Values != tt.values {
+				t.Fatalf("got %+v", offered)
+			}
+			if got, err := f.ActivateRole(t.Context(), "payments-prod", offered[0].Handle, 60, "x"); err != nil || got == nil || got.Outcome != azure.Active {
+				t.Fatalf("got %+v, %v", got, err)
+			}
+			if got := open(); !slices.Equal(got, tt.opens) {
+				t.Errorf("%q are open, and Go has said %q", got, tt.opens)
+			}
+			if !slices.Contains(tt.opens, azure.Secret) {
+				return
+			}
+			// The versions of a secret are a list as well. Its value is not.
+			if versions, err := f.Versions(t.Context(), "payments-prod", azure.Secret, "api-key-00"); err != nil || len(versions) == 0 {
+				t.Errorf("the versions: got %v, %v", versions, err)
+			}
+			value, err := f.Reveal(t.Context(), "payments-prod", "api-key-00", "")
+			if tt.values && (err != nil || value == "") || !tt.values && (reason(err) != azure.NoRole || value != "") {
+				t.Errorf("the value: got %v, and Go has said %v", err, tt.values)
+			}
+		})
+	}
+}
+
 // What stands for a role is only good for the vault that it was read for, in
 // the session that has read it, until that vault's roles are read again. So
 // the window cannot make Go switch on anything that Go has not just found for
@@ -235,11 +306,20 @@ func TestActivateRoleOnlyTakesWhatGoHasRead(t *testing.T) {
 	old := f.offered(t, "payments-prod")[0].Handle
 	mine := f.offered(t, "payments-prod")[0].Handle
 	theirs := f.offered(t, "payments-stg")[0].Handle
+	// Go says so with a reason of its own. The window looks for the roles again
+	// for that reason, and does not have to read Go's sentence for it.
 	refused := func(vault, handle string) {
 		t.Helper()
 		got, err := f.ActivateRole(t.Context(), vault, handle, 60, "x")
-		if got != nil || reason(err) != azure.Other || !strings.Contains(err.Error(), "Look for the roles") {
+		if got != nil || reason(err) != azure.UnknownRole || !strings.Contains(err.Error(), "Look for the roles") {
 			t.Errorf("%s with %q: got %+v, %v", vault, handle, got, err)
+		}
+		var told failure
+		if !errors.As(err, &told) {
+			return
+		}
+		if text, _ := json.Marshal(told.Problem); !strings.HasPrefix(string(text), `{"reason":"unknown-role","message":"Strongroom has not found this role for `) {
+			t.Errorf("the window gets %s", text)
 		}
 	}
 	for _, made := range []string{
@@ -285,7 +365,8 @@ func TestActivateRoleChecksWhatTheWindowSends(t *testing.T) {
 	f.eligible(e)
 	handle := f.offered(t, "payments-prod")[0].Handle
 	for _, minutes := range []int{0, -1, -60, 1, 29, 481, 600, 1440, math.MaxInt, math.MinInt} {
-		if got, err := f.ActivateRole(t.Context(), "payments-prod", handle, minutes, "x"); got != nil || err == nil || !strings.Contains(err.Error(), "30 minutes") {
+		// Go knows the role, so its no has no reason that has the window look for the roles again.
+		if got, err := f.ActivateRole(t.Context(), "payments-prod", handle, minutes, "x"); got != nil || reason(err) != azure.Other || !strings.Contains(err.Error(), "30 minutes") {
 			t.Errorf("%d minutes: got %+v, %v", minutes, got, err)
 		}
 	}
@@ -294,7 +375,7 @@ func TestActivateRoleChecksWhatTheWindowSends(t *testing.T) {
 		// What nobody sees, although Go calls it printable, and spaces alone.
 		"\u3164", "\u2800", "a\u034f", "a\ufe0f", "on call\U000e0158\U000e0165\U000e015e\U000e0164\U000e0155\U000e0162\U000e0122", " ", strings.Repeat(" ", 500),
 	} {
-		if got, err := f.ActivateRole(t.Context(), "payments-prod", handle, 60, why); got != nil || err == nil || !strings.Contains(err.Error(), "reason") {
+		if got, err := f.ActivateRole(t.Context(), "payments-prod", handle, 60, why); got != nil || reason(err) != azure.Other || !strings.Contains(err.Error(), "reason") {
 			t.Errorf("%q: got %+v, %v", why, got, err)
 		}
 	}
@@ -364,6 +445,8 @@ func TestActivateRoleQuotesWhatOthersWrite(t *testing.T) {
 }
 
 // What Azure made of the request is told in words that say what to do next.
+// The role of this test reads secrets only, so none of them says that the
+// vault opens.
 func TestActivateRoleSaysWhatHappened(t *testing.T) {
 	for name, tt := range map[string]struct {
 		set  func(*fakeazure.Eligible)
@@ -387,7 +470,7 @@ func TestActivateRoleSaysWhatHappened(t *testing.T) {
 		"somebody said no": {func(e *fakeazure.Eligible) { e.Status = "Denied" }, "x",
 			Activation{azure.Refused, azure.Denied, "Azure says that the request was denied. Ask whoever approves this role."}},
 		"it is on already": {func(e *fakeazure.Eligible) { e.Since, e.For = time.Now(), time.Hour }, "x",
-			Activation{azure.Refused, azure.AlreadyActive, "Azure says that this role is active already. It can take some minutes until the vault opens."}},
+			Activation{azure.Refused, azure.AlreadyActive, "Azure says that this role is active already. It can take some minutes until it works."}},
 		"not eligible any more": {func(e *fakeazure.Eligible) { e.Until = time.Now() }, "x",
 			Activation{azure.Refused, azure.NotEligible, "Azure says that you are not eligible for this role any more. Ask whoever gave it to you."}},
 	} {
@@ -403,6 +486,9 @@ func TestActivateRoleSaysWhatHappened(t *testing.T) {
 			}
 			if sent := f.activations(); len(sent) != 1 || len(f.questions) != 1 {
 				t.Errorf("sent %v after asking %+v", sent, f.questions)
+			}
+			if strings.Contains(got.Message, "vault opens") {
+				t.Errorf("it says %q for a role that opens the secrets only", got.Message)
 			}
 			text, _ := json.Marshal(got)
 			for _, secret := range []string{fakeazure.ObjectID, "/subscriptions/", e.ID, "RoleAssignment", "Rule", "claims"} {
@@ -497,7 +583,7 @@ func TestActivateRoleOneAtATime(t *testing.T) {
 	var offered []EligibleRole
 	again := func(when string) {
 		for _, r := range offered {
-			if got, err := f.ActivateRole(t.Context(), "payments-prod", r.Handle, 60, "x"); got != nil || err == nil || !strings.Contains(err.Error(), "another role") {
+			if got, err := f.ActivateRole(t.Context(), "payments-prod", r.Handle, 60, "x"); got != nil || reason(err) != azure.Other || !strings.Contains(err.Error(), "another role") {
 				t.Errorf("%s, %s: got %+v, %v", when, r.Name, got, err)
 			}
 		}

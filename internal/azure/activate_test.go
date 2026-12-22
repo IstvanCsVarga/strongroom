@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -106,6 +107,10 @@ func TestEligible(t *testing.T) {
 	if found[0].Until != nil || found[1].Until == nil || !found[1].Until.Equal(until) {
 		t.Errorf("until %v and %v", found[0].Until, found[1].Until)
 	}
+	// Each says what of the vault it opens.
+	if secrets, all := []Kind{Secret}, []Kind{Secret, Key, Certificate}; !slices.Equal(found[0].Reads, secrets) || !slices.Equal(found[1].Reads, all) || !slices.Equal(found[2].Reads, secrets) {
+		t.Errorf("they read %q, %q and %q", found[0].Reads, found[1].Reads, found[2].Reads)
+	}
 	// The vault's settings, the two lists, and each role once.
 	if asked := asksAbout(az); len(asked) != 2+5 {
 		t.Errorf("asked %q", asked)
@@ -114,6 +119,41 @@ func TestEligible(t *testing.T) {
 		if !strings.HasPrefix(r, "GET ") && !strings.Contains(r, "ResourceGraph") {
 			t.Errorf("sent %s", r)
 		}
+	}
+}
+
+// Two management groups above a vault can be called the same. A role for one
+// of them would read like a role for the other, in the dialog and in the
+// question. So every role for such a group says the ID of its group as well,
+// which no other group has.
+func TestEligibleInManagementGroupsOfOneName(t *testing.T) {
+	const other, third = "/providers/Microsoft.Management/managementGroups/Contoso-EU", "/providers/Microsoft.Management/managementGroups/root"
+	one, two, apart, alone, plain := eligible(fakeazure.Reader, inManagement), eligible(fakeazure.Reader, other), eligible(fakeazure.SecretsUser, other), eligible(fakeazure.Administrator, third), eligible(fakeazure.Administrator, inSubscription)
+	one.Place, two.Place, apart.Place, alone.Place = "Platform", "Platform", "Platform", "Tenant Root Group"
+	// The same group in other letters is the same group.
+	again := eligible(fakeazure.Reader, strings.ToUpper(third))
+	again.Place = "Tenant Root Group"
+	client, _, known := listed(t, refused(one, two, apart, alone, again, plain))
+	found, why, err := client.Eligible(t.Context(), known)
+	if err != nil || why != nil {
+		t.Fatalf("got %v, %v", why, err)
+	}
+	want := []string{
+		"Key Vault Administrator, subscription, Production",
+		"Key Vault Administrator, management-group, Tenant Root Group", // the only group of its name
+		"Key Vault Secrets User, management-group, Platform (Contoso-EU)",
+		"Key Vault Reader, management-group, Platform (contoso)",
+		"Key Vault Reader, management-group, Platform (Contoso-EU)",
+		"Key Vault Reader, management-group, Tenant Root Group",
+	}
+	if got := roles(found); !slices.Equal(got, want) {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+	// A group without a name that can be shown has its ID for one. That is not said twice.
+	one.Place, two.Place = "contoso-eu\n", "contoso"
+	found, _, err = client.Eligible(t.Context(), known)
+	if got := roles(found); err != nil || len(got) != 6 || !slices.Equal(got[3:5], []string{"Key Vault Reader, management-group, contoso", "Key Vault Reader, management-group, contoso (Contoso-EU)"}) || got[2] != "Key Vault Secrets User, management-group, Platform" {
+		t.Errorf("got %q, %v", got, err)
 	}
 }
 
@@ -238,7 +278,7 @@ func TestEligibleInPages(t *testing.T) {
 // of them: it looks at the first twenty that Azure names. One of the others
 // may be the role that opens the vault, so it says that it has stopped there.
 func TestEligibleWithManyRoles(t *testing.T) {
-	reader := []string{"Microsoft.KeyVault/vaults/secrets/getSecret/action"}
+	reader := []string{"Microsoft.KeyVault/vaults/secrets/readMetadata/action"}
 	told := &Problem{Reason: Other, Message: "Azure has more roles for you here than Strongroom looks at. It looked at the first 20 only, so one that opens this vault may be missing. The Azure portal has them all"}
 	for name, tt := range map[string]struct {
 		roles int      // that open the vault, and
@@ -616,54 +656,138 @@ func TestShown(t *testing.T) {
 	}
 }
 
-// What a role lets people do is written in patterns.
-func TestRolesThatRead(t *testing.T) {
-	for _, tt := range []struct {
-		data, not []string
-		want      bool
-	}{
-		{[]string{"*"}, nil, true},
-		{[]string{"Microsoft.KeyVault/*"}, nil, true},
-		{[]string{"Microsoft.KeyVault/vaults/*"}, nil, true},
-		{[]string{"Microsoft.KeyVault/vaults/*/read"}, nil, true},
-		{[]string{"microsoft.keyvault/vaults/secrets/getsecret/action"}, nil, true},
-		{[]string{"Microsoft.KeyVault/vaults/secrets/readMetadata/action"}, nil, true},
-		{[]string{"Microsoft.KeyVault/vaults/keys/read"}, nil, true},
-		{[]string{"Microsoft.KeyVault/vaults/certificates/read"}, nil, true},
-		{[]string{"Microsoft.KeyVault/vaults/*"}, []string{"Microsoft.KeyVault/vaults/secrets/*"}, true}, // keys and certificates are left
-		{[]string{"*/read"}, nil, true},
-		{nil, nil, false},
-		{[]string{""}, nil, false},
-		{[]string{"Microsoft.Storage/*"}, nil, false},
-		{[]string{"Microsoft.KeyVault/vaults/secrets/setSecret/action", "Microsoft.KeyVault/vaults/secrets/delete"}, nil, false},
-		{[]string{"Microsoft.KeyVault/vaults/keys/readX"}, nil, false},
-		{[]string{"Microsoft.KeyVault/vaults/keys"}, nil, false},
-		{[]string{"X*Microsoft.KeyVault/vaults/keys/read"}, nil, false},
-		{[]string{"Microsoft.KeyVault/vaults/*"}, []string{"Microsoft.KeyVault/*"}, false},
-		{[]string{"*"}, []string{"*"}, false},
-	} {
-		var d definition
-		d.Properties.Permissions = []permission{{Data: tt.data, Not: tt.not}}
-		if got := d.reads(); got != tt.want {
-			t.Errorf("%q without %q: got %v", tt.data, tt.not, got)
-		}
+// A role that lists the secrets shows their names. Their values are another
+// thing, which Key Vault Reader does not have. The window says which role
+// reads them, and of the roles for one place those come first.
+func TestEligibleSaysWhichRolesReadValues(t *testing.T) {
+	const lister, getter = custom, purger
+	v := refused()
+	v.Eligible = []*fakeazure.Eligible{
+		eligible(fakeazure.Reader, inGroup), eligible(fakeazure.SecretsUser, inGroup), eligible(fakeazure.Administrator, inGroup),
+		eligible(fakeazure.Reader, v.ID()), eligible(lister, inSubscription), eligible(getter, inSubscription),
 	}
-	// A role can have several parts. What one of them takes away, it takes from
-	// what it gives itself, and not from what another part gives.
-	const get = "Microsoft.KeyVault/vaults/secrets/getSecret/action"
+	client, az, known := listed(t, v)
+	az.Roles[lister] = &fakeazure.Role{Name: "Lister", DataActions: []string{"Microsoft.KeyVault/vaults/*"}, NotDataActions: []string{"Microsoft.KeyVault/vaults/secrets/getSecret/action"}}
+	// One that reads values and lists no secrets shows none, so it reads no value in Strongroom.
+	az.Roles[getter] = &fakeazure.Role{Name: "Getter", DataActions: []string{"Microsoft.KeyVault/vaults/secrets/getSecret/action", "Microsoft.KeyVault/vaults/keys/read"}}
+	found, why, err := client.Eligible(t.Context(), known)
+	if err != nil || why != nil {
+		t.Fatalf("got %v, %v", why, err)
+	}
+	var got []string
+	for _, r := range found {
+		got = append(got, fmt.Sprintf("%s, %s, %q, %v", r.Role, r.Place, r.Reads, r.Values))
+	}
+	want := []string{
+		`Key Vault Reader, vault, ["secret" "key" "certificate"], false`,
+		`Key Vault Administrator, resource-group, ["secret" "key" "certificate"], true`,
+		`Key Vault Secrets User, resource-group, ["secret"], true`,
+		`Key Vault Reader, resource-group, ["secret" "key" "certificate"], false`,
+		`Getter, subscription, ["key"], false`,
+		`Lister, subscription, ["secret" "key" "certificate"], false`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
+// Whether a role reads the value of a secret is written in the same patterns
+// as what it lists, and what a part of the role takes away counts the same.
+func TestRolesThatReadValues(t *testing.T) {
+	const list, get = "Microsoft.KeyVault/vaults/secrets/readMetadata/action", "Microsoft.KeyVault/vaults/secrets/getSecret/action"
 	for _, tt := range []struct {
 		parts []permission
 		want  bool
 	}{
-		{[]permission{{Data: []string{get}}, {Not: []string{"*"}}}, true},
-		{[]permission{{Data: []string{get}, Not: []string{get}}, {Data: []string{get}}}, true},
-		{[]permission{{Data: []string{get}, Not: []string{get}}, {Data: []string{"Microsoft.Storage/*"}}}, false},
-		{[]permission{{}, {Data: []string{"*"}}}, true},
+		{[]permission{{Data: []string{"*"}}}, true},
+		{[]permission{{Data: []string{"Microsoft.KeyVault/vaults/secrets/*"}}}, true},
+		{[]permission{{Data: []string{list, "microsoft.keyvault/vaults/secrets/getsecret/action"}}}, true}, // Key Vault Secrets User
+		{[]permission{{Data: []string{"Microsoft.KeyVault/vaults/*/read", list}}}, false},                  // Key Vault Reader
+		{[]permission{{Data: []string{list}}}, false},
+		{[]permission{{Data: []string{get}}}, false}, // it lists none
+		{[]permission{{Data: []string{"Microsoft.KeyVault/vaults/*"}, Not: []string{get}}}, false},
+		{[]permission{{Data: []string{"Microsoft.KeyVault/vaults/*"}, Not: []string{"Microsoft.KeyVault/vaults/secrets/get*"}}}, false},
+		{[]permission{{Data: []string{list}}, {Data: []string{get}}}, true},
+		{[]permission{{Data: []string{list, get}, Not: []string{get}}, {Data: []string{"Microsoft.Storage/*"}}}, false},
+		{[]permission{{Data: []string{list, get}, Not: []string{get}}, {Data: []string{get}}}, true},
+		{nil, false},
 	} {
 		var d definition
 		d.Properties.Permissions = tt.parts
-		if got := d.reads(); got != tt.want {
+		if got := d.values(); got != tt.want {
 			t.Errorf("%+v: got %v", tt.parts, got)
+		}
+	}
+}
+
+// What a role lets people do is written in patterns, and it is for each kind
+// by itself: a role can read secrets and no keys.
+func TestRolesThatRead(t *testing.T) {
+	const all = "secret key certificate"
+	read := func(parts ...permission) string {
+		var d definition
+		d.Properties.Permissions = parts
+		var kinds []string
+		for _, k := range d.reads() {
+			kinds = append(kinds, string(k))
+		}
+		return strings.Join(kinds, " ")
+	}
+	for _, tt := range []struct {
+		data, not []string
+		want      string
+	}{
+		{[]string{"*"}, nil, all},
+		{[]string{"Microsoft.KeyVault/*"}, nil, all},
+		{[]string{"Microsoft.KeyVault/vaults/*"}, nil, all},
+		{[]string{"Microsoft.KeyVault/vaults/*/read", "Microsoft.KeyVault/vaults/secrets/readMetadata/action"}, nil, all}, // Key Vault Reader
+		{[]string{"Microsoft.KeyVault/vaults/*/read"}, nil, "key certificate"},
+		{[]string{"microsoft.keyvault/vaults/secrets/readmetadata/action"}, nil, "secret"},
+		{[]string{"Microsoft.KeyVault/vaults/secrets/readMetadata/action"}, nil, "secret"},
+		// To read a value is not to list: Strongroom shows what it can list.
+		{[]string{"Microsoft.KeyVault/vaults/secrets/getSecret/action"}, nil, ""},
+		{[]string{"Microsoft.KeyVault/vaults/secrets/getSecret/action", "Microsoft.KeyVault/vaults/keys/read"}, nil, "key"},
+		{[]string{"Microsoft.KeyVault/vaults/secrets/getSecret/action", "Microsoft.KeyVault/vaults/secrets/readMetadata/action"}, nil, "secret"}, // Key Vault Secrets User
+		{[]string{"Microsoft.KeyVault/vaults/keys/read"}, nil, "key"},
+		{[]string{"Microsoft.KeyVault/vaults/certificates/read"}, nil, "certificate"},
+		{[]string{"Microsoft.KeyVault/vaults/certificates/read", "Microsoft.KeyVault/vaults/secrets/*"}, nil, "secret certificate"},
+		{[]string{"Microsoft.KeyVault/vaults/*"}, []string{"Microsoft.KeyVault/vaults/secrets/*"}, "key certificate"},
+		{[]string{"Microsoft.KeyVault/vaults/*"}, []string{"Microsoft.KeyVault/vaults/keys/*", "Microsoft.KeyVault/vaults/certificates/read"}, "secret"},
+		{[]string{"*/read"}, nil, "key certificate"},
+		// With two stars, what is between them counts where it comes first.
+		{[]string{"Microsoft.KeyVault/*/*/read"}, nil, "key certificate"},
+		{[]string{"*/*/*/read*"}, nil, all},
+		{[]string{"Microsoft.KeyVault/*/secrets/*/read"}, nil, ""},
+		{nil, nil, ""},
+		{[]string{""}, nil, ""},
+		{[]string{"Microsoft.Storage/*"}, nil, ""},
+		{[]string{"Microsoft.KeyVault/vaults/secrets/setSecret/action", "Microsoft.KeyVault/vaults/secrets/delete"}, nil, ""},
+		{[]string{"Microsoft.KeyVault/vaults/keys/readX"}, nil, ""},
+		{[]string{"Microsoft.KeyVault/vaults/keys"}, nil, ""},
+		{[]string{"X*Microsoft.KeyVault/vaults/keys/read"}, nil, ""},
+		{[]string{"Microsoft.KeyVault/vaults/*"}, []string{"Microsoft.KeyVault/*"}, ""},
+		{[]string{"*"}, []string{"*"}, ""},
+	} {
+		if got := read(permission{Data: tt.data, Not: tt.not}); got != tt.want {
+			t.Errorf("%q without %q: got %q, want %q", tt.data, tt.not, got, tt.want)
+		}
+	}
+	// A role can have several parts. What one of them takes away, it takes from
+	// what it gives itself, and not from what another part gives.
+	const list, keys = "Microsoft.KeyVault/vaults/secrets/readMetadata/action", "Microsoft.KeyVault/vaults/keys/read"
+	for _, tt := range []struct {
+		parts []permission
+		want  string
+	}{
+		{[]permission{{Data: []string{list}}, {Not: []string{"*"}}}, "secret"},
+		{[]permission{{Data: []string{list}, Not: []string{list}}, {Data: []string{list}}}, "secret"},
+		{[]permission{{Data: []string{list}, Not: []string{list}}, {Data: []string{"Microsoft.Storage/*"}}}, ""},
+		{[]permission{{}, {Data: []string{"*"}}}, all},
+		{[]permission{{Data: []string{keys}}, {Data: []string{list}}}, "secret key"},
+		{[]permission{{Data: []string{"*"}, Not: []string{keys}}, {Data: []string{keys}}}, all},
+	} {
+		if got := read(tt.parts...); got != tt.want {
+			t.Errorf("%+v: got %q, want %q", tt.parts, got, tt.want)
 		}
 	}
 }

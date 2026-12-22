@@ -267,3 +267,108 @@ func TestColumns(t *testing.T) {
 		}
 	}
 }
+
+// How wide the user has made the panes of the window and the columns of the
+// lists. What is not there is as wide as it is by itself.
+func TestWidths(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s, _ := Open(path)
+	if got := s.Get(); got.PaneWidths == nil || len(got.PaneWidths) != 0 || got.ColumnWidths == nil || len(got.ColumnWidths) != 0 {
+		t.Errorf("starts with %v and %v", got.PaneWidths, got.ColumnWidths)
+	}
+	if err := errors.Join(
+		s.SetPaneWidth("sidebar", 300), s.SetPaneWidth("details", 400), s.SetPaneWidth("details", 0),
+		s.SetColumnWidth("tags", 320), s.SetColumnWidth("type", 160), s.SetColumnWidth("type", 0), s.SetColumnWidth("tags", 300),
+	); err != nil {
+		t.Fatal(err)
+	}
+	panes, columns := map[string]int{"sidebar": 300}, map[string]int{"tags": 300}
+	same := func(got Settings) bool {
+		return maps.Equal(got.PaneWidths, panes) && maps.Equal(got.ColumnWidths, columns)
+	}
+	if got := s.Get(); !same(got) {
+		t.Fatalf("got %v and %v, want %v and %v", got.PaneWidths, got.ColumnWidths, panes, columns)
+	}
+	if again, err := Open(path); err != nil || !same(again.Get()) {
+		t.Errorf("got %+v, %v after a restart", again.Get(), err)
+	}
+	got := s.Get()
+	got.PaneWidths["details"], got.ColumnWidths["tags"] = 400, 64
+	if got := s.Get(); !same(got) {
+		t.Errorf("caller changed the stored settings to %v and %v", got.PaneWidths, got.ColumnWidths)
+	}
+}
+
+// An older Strongroom has written a file without them, and people edit it by
+// hand. What no pane or column can be is as if it was not there.
+func TestOddWidths(t *testing.T) {
+	type widths = map[string]int
+	for saved, want := range map[string][2]widths{
+		`{"theme":"dark","columns":["tags"]}`:     {{}, {}},
+		`{"paneWidths":null,"columnWidths":null}`: {{}, {}},
+		// Of nothing that there is, too narrow, and too wide.
+		`{"paneWidths":{"tabs":300,"":300},"columnWidths":{"value":200,"name":300}}`:                                                             {{}, {}},
+		`{"paneWidths":{"sidebar":199,"details":299},"columnWidths":{"expires":79,"updated":87,"created":87,"type":115,"tags":63}}`:              {{}, {}},
+		`{"paneWidths":{"sidebar":-200,"details":0},"columnWidths":{"expires":-80,"updated":0}}`:                                                 {{}, {}},
+		`{"paneWidths":{"sidebar":481,"details":2001},"columnWidths":{"expires":481,"updated":481,"created":481,"type":481,"tags":99999999999}}`: {{}, {}},
+		// As narrow and as wide as each can be.
+		`{"paneWidths":{"sidebar":200,"details":300},"columnWidths":{"expires":80,"updated":88,"created":88,"type":116,"tags":64}}`:      {{"sidebar": 200, "details": 300}, {"expires": 80, "updated": 88, "created": 88, "type": 116, "tags": 64}},
+		`{"paneWidths":{"sidebar":480,"details":2000},"columnWidths":{"expires":480,"updated":480,"created":480,"type":480,"tags":480}}`: {{"sidebar": 480, "details": 2000}, {"expires": 480, "updated": 480, "created": 480, "type": 480, "tags": 480}},
+		`{"paneWidths":{"sidebar":480,"details":299},"columnWidths":{"expires":80,"created":87}}`:                                        {{"sidebar": 480}, {"expires": 80}},
+	} {
+		path := filepath.Join(t.TempDir(), "settings.json")
+		if err := os.WriteFile(path, []byte(saved), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(path)
+		got := s.Get()
+		if err != nil || got.PaneWidths == nil || got.ColumnWidths == nil || !maps.Equal(got.PaneWidths, want[0]) || !maps.Equal(got.ColumnWidths, want[1]) {
+			t.Errorf("%s: got %v and %v, %v, want %v", saved, got.PaneWidths, got.ColumnWidths, err, want)
+		}
+	}
+	// The rest of an older file is as it was.
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(path, []byte(`{"theme":"dark","clipboardSeconds":60,"pins":["payments"],"columns":["tags"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if got := s.Get(); err != nil || got.Theme != "dark" || got.ClipboardSeconds != 60 || !slices.Equal(got.Pins, []string{"payments"}) || !slices.Equal(got.Columns, []string{"tags"}) {
+		t.Errorf("got %+v, %v", got, err)
+	}
+	if err := s.SetPaneWidth("sidebar", 240); err != nil || s.Get().PaneWidths["sidebar"] != 240 {
+		t.Errorf("got %v, %v", s.Get().PaneWidths, err)
+	}
+}
+
+// A width that is no whole number of pixels is like any other value of the
+// wrong kind: the file cannot be read, so all of it is kept aside and the
+// settings start anew. Nothing of it is taken, so nobody has to guess which
+// part of it was meant.
+func TestWidthsOfAnotherKind(t *testing.T) {
+	for _, widths := range []string{
+		`"paneWidths":{"sidebar":300.5}`, `"paneWidths":{"sidebar":"300"}`, `"paneWidths":[300]`,
+		`"columnWidths":{"tags":99999999999999999999}`, `"columnWidths":{"tags":true}`, `"columnWidths":"wide"`,
+	} {
+		content := `{"theme":"dark","pins":["payments"],` + widths + `,"columns":["tags"]}`
+		path := filepath.Join(t.TempDir(), "settings.json")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(path)
+		if err == nil || !strings.Contains(err.Error(), path+".bad") {
+			t.Errorf("%s: got %v, want to hear where the file went", widths, err)
+		}
+		if b, _ := os.ReadFile(path + ".bad"); string(b) != content {
+			t.Errorf("%s: kept %q aside", widths, b)
+		}
+		if got := s.Get(); got.Theme != "system" || len(got.Pins) != 0 || !slices.Equal(got.Columns, []string{"expires", "updated"}) || len(got.PaneWidths) != 0 || len(got.ColumnWidths) != 0 {
+			t.Errorf("%s: starts with %+v", widths, got)
+		}
+		if err := s.SetPaneWidth("sidebar", 300); err != nil {
+			t.Errorf("%s: cannot save: %v", widths, err)
+		}
+		if again, err := Open(path); err != nil || again.Get().PaneWidths["sidebar"] != 300 {
+			t.Errorf("%s: got %v, %v after a restart", widths, again.Get().PaneWidths, err)
+		}
+	}
+}

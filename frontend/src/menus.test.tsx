@@ -7,7 +7,7 @@ import { Menu } from "./Menu";
 import { ada, contents, days, go, item, next, trouble, vault as listed } from "./test/go";
 import { later, open, start } from "./test/setup";
 
-const settings = { theme: "system", clipboardSeconds: 30, pins: [] as string[], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {}, rules: { app: false, updates: "", clipboardSeconds: 0, noFiles: false, unclear: "" } };
+const settings = { theme: "system", clipboardSeconds: 30, pins: [] as string[], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {}, paneWidths: {}, columnWidths: {}, rules: { app: false, updates: "", clipboardSeconds: 0, noFiles: false, unclear: "" } };
 
 /** rightClick presses the other button of the mouse, at a place in the window if one is given. */
 const rightClick = (user: UserEvent, target: Element, coords?: { clientX: number; clientY: number }) => user.pointer({ keys: "[MouseRight]", target, coords });
@@ -643,7 +643,7 @@ test("a right click on a vault offers what the buttons do, and does not open the
   await screen.findByRole("button", { name: "payments-prod" });
   await rightClick(user, vault("payments-prod"));
   expect(screen.getByRole("menu", { name: "payments-prod" })).toBeTruthy();
-  expect(entries()).toEqual(["Open", "Pin", "Copy name", "Copy address", "Compare with another vault…", "Open in the Azure portal", "Look inside all vaults"]);
+  expect(entries()).toEqual(["Open", "Pin", "Copy name", "Copy address", "Compare with another vault…", "Open in the Azure portal", "Open a terminal", "Look inside all vaults"]);
   expect(within(menu()!).getAllByRole("separator")).toHaveLength(3);
   expect(tabs()).toEqual([]);
   expect(go.Items).not.toHaveBeenCalled();
@@ -744,7 +744,7 @@ test("a vault that Azure does not list has no entry for the portal", async () =>
   const user = start();
   await screen.findByRole("button", { name: "payments-prod" });
   await rightClick(user, vault("build-agents"));
-  expect(entries()).toEqual(["Open", "Unpin", "Copy name", "Copy address", "Compare with another vault…", "Look inside all vaults"]);
+  expect(entries()).toEqual(["Open", "Unpin", "Copy name", "Copy address", "Compare with another vault…", "Open a terminal", "Look inside all vaults"]);
 });
 
 // A pin is kept for all tenants, and the page can pin any name. Go copies the name and
@@ -848,7 +848,7 @@ test("without a list of vaults there is nothing to look inside", async () => {
   go.Vaults.mockResolvedValue([]);
   const user = start();
   await rightClick(user, await screen.findByRole("button", { name: "build-agents" }));
-  expect(entries()).toEqual(["Open", "Unpin", "Copy name", "Copy address", "Compare with another vault…"]);
+  expect(entries()).toEqual(["Open", "Unpin", "Copy name", "Copy address", "Compare with another vault…", "Open a terminal"]);
 });
 
 test("the menu of a vault looks inside all vaults for what was typed, as the button does", async () => {
@@ -1006,8 +1006,8 @@ test("what is not a secret that people look after has less in its menu", async (
   const user = await open("payments-prod");
   const less = ["Copy name", "Copy address", "Open in the Azure portal"];
   for (const [name, offered] of [
-    ["signing", less],
-    ["pay", less],
+    ["signing", ["Copy name", "Copy address", "New version", "Open in the Azure portal", "Delete key"]],
+    ["pay", [...less, "Delete certificate"]],
     ["left-behind", ["Copy valueCtrl+Shift+C", "Show value", ...less]], // Azure looks after this one, for a certificate
   ] as const) {
     await rightClick(user, await row(name));

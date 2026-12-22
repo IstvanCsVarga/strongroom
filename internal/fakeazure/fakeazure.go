@@ -66,6 +66,10 @@ type Azure struct {
 	// KeepDates leaves dates alone that a request wants to remove. Microsoft
 	// does not say which way the real one does it.
 	KeepDates bool
+	// ReplacesPolicies makes more permissions for somebody who has an access
+	// policy take the place of what they had. Without it they are added to it.
+	// Microsoft does not say which way the real one does it.
+	ReplacesPolicies bool
 	// Intercept, if set, may answer a request itself by returning true.
 	Intercept func(w http.ResponseWriter, r *http.Request) bool
 	// Roles is what Azure says about each role, by ID. It starts with some of
@@ -100,9 +104,11 @@ type Vault struct {
 	Refuse         string
 	ReadOnly       bool           // the user may not change secrets
 	Fixed          bool           // the user may not change who can use the vault
+	Manages        []string       // the roles that say what the user may change about the vault, by ID. Anything if nil
 	PublicAccess   string         // publicNetworkAccess, which old vaults do not have
 	Network        map[string]any // networkAcls in the management API
 	Roles          []string       // what the user has been given, by ID
+	Policies       []*Policy      // its access policies, which only count where Refuse is NoPolicy
 	Eligible       []*Eligible    // what the user may switch on for a time, here or above
 	Secrets        []*Object
 	Keys           []*Object
@@ -117,7 +123,7 @@ type Vault struct {
 	Protected           bool // nobody can purge what is deleted, as with purge protection
 	NoPurge             bool // the user may not purge, whatever else they may do
 
-	changed time.Time // when its roles or its firewall changed
+	changed time.Time // when its roles, its access policies or its firewall changed
 	making  []*making // the certificates that it was asked to make
 	asked   int       // how many such requests it has taken
 }
@@ -166,6 +172,7 @@ func New(vaults ...*Vault) *Azure {
 	const vault = "/subscriptions/{sub}/resourceGroups/{group}/providers/Microsoft.KeyVault/vaults/{name}"
 	a.arm.HandleFunc("GET "+vault, a.manage("2026-02-01", "Microsoft.KeyVault/vaults/read", a.readVault))
 	a.arm.HandleFunc("PATCH "+vault, a.manage("2026-02-01", "Microsoft.KeyVault/vaults/write", a.changeVault))
+	a.arm.HandleFunc("PUT "+vault+"/accessPolicies/{kind}", a.manage("2026-02-01", "Microsoft.KeyVault/vaults/accessPolicies/write", a.changePolicies))
 	a.arm.HandleFunc("PUT "+vault+"/providers/Microsoft.Authorization/roleAssignments/{id}", a.manage("2022-04-01", "Microsoft.Authorization/roleAssignments/write", a.assignRole))
 	a.arm.HandleFunc("GET "+vault+"/providers/Microsoft.Authorization/roleEligibilityScheduleInstances", a.manage(pimVersion, "Microsoft.Authorization/roleEligibilityScheduleInstances/read", a.eligible))
 	a.arm.HandleFunc("GET "+vault+"/providers/Microsoft.Authorization/roleAssignmentScheduleInstances", a.manage(pimVersion, "Microsoft.Authorization/roleAssignmentScheduleInstances/read", a.assigned))
@@ -262,7 +269,8 @@ func (v *Vault) ID() string {
 
 func (a *Azure) authorize(w http.ResponseWriter, r *http.Request, v *Vault) {
 	tenant := cmp.Or(v.Tenant, Tenant)
-	if from := tenantOf(r); from != tenant {
+	from, who := tokenOf(r)
+	if from != tenant {
 		w.Header().Set("WWW-Authenticate", `Bearer authorization="https://login.microsoftonline.com/`+tenant+`", resource="https://vault.azure.net"`)
 		message := "AKV10000: Request is missing a Bearer or PoP token."
 		if from != "" {
@@ -273,9 +281,14 @@ func (a *Azure) authorize(w http.ResponseWriter, r *http.Request, v *Vault) {
 	}
 	caller := "appid=04b07795-8ddb-461a-bbee-02f9e1bf7b46;oid=" + ObjectID + ";iss=https://sts.windows.net/" + tenant + "/"
 	at := v.Name + ";location=" + v.Location
-	kind, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	kind, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	// A secret by its name, or one of its versions, comes with its value.
+	value := kind == "secrets" && r.Method == http.MethodGet && rest != "" && !strings.HasSuffix(rest, "/versions")
 	refuse := v.Refuse
-	if time.Since(v.changed) >= a.Propagation && (refuse == NoRole && (v.hasReadRoles() || a.reads(v)) || refuse == Firewall && v.lets(Address)) {
+	settled := time.Since(v.changed) >= a.Propagation
+	what, permission := needs(r)
+	roles := v.RBAC != nil && *v.RBAC // or the vault's access policies decide
+	if refuse == NoRole && (settled && v.hasReadRoles() || a.reads(v, strings.TrimPrefix(kind, "deleted"), value)) || refuse == Firewall && settled && v.lets(Address) || refuse == NoPolicy && settled && !roles && v.allows(who, what, permission) {
 		refuse = ""
 	}
 	if refuse == "" && v.ReadOnly && r.Method != http.MethodGet {
@@ -296,9 +309,13 @@ func (a *Azure) authorize(w http.ResponseWriter, r *http.Request, v *Vault) {
 	case "":
 		a.data.ServeHTTP(w, r)
 	case NoRole:
-		fail(w, http.StatusForbidden, "Forbidden", "Caller is not authorized to perform action on resource.\r\nIf role assignments, deny assignments or role definitions were changed recently, please observe propagation time.\r\nCaller: "+caller+"\r\nAction: 'Microsoft.KeyVault/vaults/"+kind+"/readMetadata/action'\r\nResource: '"+strings.ToLower(v.ID())+"'\r\nAssignment: (not found)\r\nDenyAssignmentId: null\r\nDecisionReason: null \r\nVault: "+at+"\r\n", NoRole)
+		action := kind + "/readMetadata/action"
+		if value {
+			action = "secrets/getSecret/action"
+		}
+		fail(w, http.StatusForbidden, "Forbidden", "Caller is not authorized to perform action on resource.\r\nIf role assignments, deny assignments or role definitions were changed recently, please observe propagation time.\r\nCaller: "+caller+"\r\nAction: 'Microsoft.KeyVault/vaults/"+action+"'\r\nResource: '"+strings.ToLower(v.ID())+"'\r\nAssignment: (not found)\r\nDenyAssignmentId: null\r\nDecisionReason: null \r\nVault: "+at+"\r\n", NoRole)
 	case NoPolicy:
-		fail(w, http.StatusForbidden, "Forbidden", "The user, group or application '"+caller+"' does not have "+kind+" list permission on key vault '"+at+"'. For help resolving this issue, please see https://go.microsoft.com/fwlink/?linkid=2125287", NoPolicy)
+		fail(w, http.StatusForbidden, "Forbidden", "The user, group or application '"+caller+"' does not have "+what+" "+permission+" permission on key vault '"+at+"'. For help resolving this issue, please see https://go.microsoft.com/fwlink/?linkid=2125287", NoPolicy)
 	case Firewall:
 		fail(w, http.StatusForbidden, "Forbidden", "Client address is not authorized and caller is not a trusted service.\r\nClient address: "+Address+"\r\nCaller: "+caller+"\r\nVault: "+at, Firewall)
 	case PrivateOnly:

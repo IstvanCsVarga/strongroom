@@ -12,17 +12,22 @@
 </picture>
 
 - **Find a vault by typing a part of its name.** All vaults that Azure shows you are listed at once, across subscriptions. Paste the address of a secret, and you are there.
+- **Filter the vaults by subscription, resource group and region.** The list then shows those that fit, also among the pinned ones, and together with what you type.
 - **Find a secret without knowing its vault.** When you ask for it, Strongroom reads the lists of all your vaults, which have names, dates and tags, and keeps the names to search in, with when each thing expires and whether it is enabled. It reads no value for that, and tells you which vaults did not let it look.
 - **See what expires, in all vaults at once.** The same look lists what has expired and what expires in the next 30 days, each with the nearest to today first, and what has no expiry date at all. What is disabled says so.
 - **Copy a secret without showing it.** The clipboard is cleared after 30 seconds, or after a time that you choose.
-- **See secrets, keys and certificates** with their versions, dates and tags, in the columns that you choose. Search forgives typos, and takes regular expressions.
+- **See secrets, keys and certificates** with their versions, dates and tags, in the columns that you choose. Drag the line between two headings to make a column wider or narrower. Search forgives typos, and takes regular expressions.
+- **Give each part of the window the room that you want.** Drag the edge of the list of vaults or of an item's details, or move it with the arrow keys. A double click puts it back.
 - **Create and change secrets.** Strongroom can make up a strong value for you, and import many secrets from a CSV file, or save them to one. If somebody saved a wrong value, make an older version the current one again. Save certificates as files, also as a `.pfx` with the private key.
 - **Copy secrets to another vault.** One secret, or all that the list shows, goes there with its current value, content type, tags and dates, and no value passes through a file. What the other vault has already stays as it is. Under another name, a copy can stay in its vault.
 - **Compare two vaults.** Strongroom puts their secrets side by side, and marks what only one of them has and where expiry, state, content type or tags differ. When you ask for it, it reads the values and tells you which are the same and which are not, without showing one. What is missing can be copied over.
 - **Delete secrets, and bring them back.** Strongroom only deletes what Azure still keeps for a while.
+- **Make keys, and delete keys and certificates.** A new key is an RSA or an EC key, of the size or on the curve that you choose. A key gets a new version of its own kind, and its older versions stay, so what was encrypted with them can still be read. A certificate is deleted with its key and its secret. As with a secret, Strongroom only deletes what Azure still keeps for a while.
 - **Work on several secrets at once.** Select rows with a click while you hold ⌘ or Shift, on Windows and Linux Ctrl or Shift, then copy them to another vault, save them to a file, switch them on or off, or delete them. Strongroom asks once for all of them. One question before it switches or deletes is for at most 50 secrets, and names each of them. Afterwards it names every secret that it has changed, the one where it stopped, those that it has not tried, and those that it has left as they are because they have changed since the question or have two versions from the same second. Of those that were switched so already, belong to a certificate, could not be brought back or are not in the vault, it says how many there are, with the first twelve names.
 - **See everything that is deleted in a vault.** One list has its deleted secrets, keys and certificates, with the day on which Azure removes each for good. Bring one back, or purge it if it holds a name that you need: Strongroom cannot undo that, and a vault with purge protection does not allow it.
 - **Learn why a vault refuses you.** If you manage it, you can give yourself access, or let your address through its firewall, right there.
+- **Activate a role that you only get for a time.** Where a vault from your list refuses you, and your company has a role for you in Microsoft Entra Privileged Identity Management that opens it or a part of it, choose the role right there, with how long you need it and why. Strongroom shows where the role will be active, and what it opens if that is not all of the vault, before it asks Azure for it.
+- **Open a terminal for a vault.** Your system's own terminal opens in a new window, with the vault's name in `KEY_VAULT_NAME`, its subscription in `AZURE_SUBSCRIPTION_ID` and your tenant in `AZURE_TENANT_ID`. `az` in it is your own, with its own sign-in: Strongroom gives the terminal no sign-in and no secret.
 - **Keep to the rules of your company.** An administrator can set for a whole computer which app Strongroom signs in as, that it does not look for new versions or does not install them, how long a copied secret stays at most, and that no secret goes into a file. The settings show what is set by your organization. [How to set such rules](docs/ADMINISTRATORS.md).
 
 Your company does not have to register an app for it, though [it can](docs/TROUBLESHOOTING.md#signing-in), and you do not need the Azure CLI.
@@ -97,8 +102,8 @@ What you can do in a vault depends on your roles there:
 | see a vault in the list | any role that can read it in the Azure portal, such as Reader |
 | read secrets | Key Vault Secrets User |
 | create, change, delete, bring back and purge secrets | Key Vault Secrets Officer |
-| bring back and purge deleted keys | Key Vault Crypto Officer |
-| bring back and purge deleted certificates | Key Vault Certificates Officer |
+| create keys and give them new versions, delete, bring back and purge keys | Key Vault Crypto Officer |
+| delete, bring back and purge certificates | Key Vault Certificates Officer |
 | see keys and certificates | Key Vault Reader |
 | save a certificate with its private key | Key Vault Certificate User |
 
@@ -120,6 +125,7 @@ Use Ctrl instead of ⌘ on Windows and Linux.
 | ⌘A | Select everything that the list shows, while the list has the keyboard |
 | ⌘ or ⇧ with a click, ⇧ with ↑ or ↓ | Select several rows |
 | ⌘W | Close the vault |
+| ⌘T | Open a terminal for the open vault |
 | ⌘, | Settings |
 | ⇧F10 | The menu that a right click opens |
 

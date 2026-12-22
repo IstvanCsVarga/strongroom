@@ -40,11 +40,11 @@ const mostCertificates = 10
 // megabyte of a file takes twenty seconds to read.
 var opening = 10 * time.Second
 
-// opens is taken while a file is being opened: one at a time. What a file
+// oneFile is taken while a file is being opened: one at a time. What a file
 // asks for cannot be stopped, so a file that asks for too much goes on after
 // OpenCertificate has given up on it. Like this it keeps one processor busy,
 // however often somebody tries.
-var opens = make(chan struct{}, 1)
+var oneFile = make(chan struct{}, 1)
 
 // openPFX opens a PKCS #12 file. The tests can make it stumble.
 var openPFX = pkcs12.DecodeChain
@@ -94,7 +94,7 @@ func OpenCertificate(ctx context.Context, file []byte, password string) (Importa
 	limit := time.NewTimer(opening)
 	defer limit.Stop()
 	select {
-	case opens <- struct{}{}:
+	case oneFile <- struct{}{}:
 	case <-limit.C:
 		return Importable{}, &finding{Other, "Strongroom is still at a file that took too long to open. Try again in a while, or quit Strongroom to end that"}
 	case <-ctx.Done():
@@ -106,7 +106,7 @@ func OpenCertificate(ctx context.Context, file []byte, password string) (Importa
 	}
 	done := make(chan result, 1)
 	go func() {
-		defer func() { <-opens }()
+		defer func() { <-oneFile }()
 		defer func() {
 			if recover() != nil {
 				done <- result{err: errNoFile}
