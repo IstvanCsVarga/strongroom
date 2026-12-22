@@ -158,6 +158,45 @@ func TestEligibleForARoleThatIsOn(t *testing.T) {
 	}
 }
 
+// Azure can give a role with a condition, which holds the role to a part of
+// what it names. The question could not say what such a role opens, and an
+// activation without the condition would ask for more than the user may have.
+// So Strongroom leaves the role out, and says that there is one.
+func TestEligibleWithACondition(t *testing.T) {
+	const condition = "@Resource[Microsoft.Storage/storageAccounts/blobServices/containers:ContainerName] StringEqualsIgnoreCase 'foo_storage_container'"
+	told := &Problem{Reason: Other, Message: "Strongroom leaves out a role that Azure gives you with a condition. The Azure portal can activate it"}
+	for name, tt := range map[string]struct {
+		role string
+		more []*fakeazure.Eligible
+		want []string
+		why  *Problem
+	}{
+		"alone":                   {fakeazure.SecretsUser, nil, nil, told},
+		"with another role":       {fakeazure.SecretsUser, []*fakeazure.Eligible{eligible(fakeazure.Administrator, inSubscription)}, []string{"Key Vault Administrator, subscription, Production"}, told},
+		"with the same role":      {fakeazure.SecretsUser, []*fakeazure.Eligible{eligible(fakeazure.SecretsUser, inSubscription)}, []string{"Key Vault Secrets User, subscription, Production"}, told},
+		"on a role for no vault":  {fakeazure.Owner, nil, nil, nil},
+		"on a role that is on":    {keeper, nil, nil, nil},
+		"on a role for elsewhere": {purger, nil, nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bound := eligible(tt.role, inGroup)
+			bound.Condition = condition
+			on := eligible(keeper, inSubscription)
+			on.Since, on.For = time.Now(), time.Hour
+			client, az, known := listed(t, refused(append([]*fakeazure.Eligible{bound, on}, tt.more...)...))
+			az.Roles[keeper] = &fakeazure.Role{Name: "Keeper", DataActions: []string{"Microsoft.KeyVault/vaults/*"}}
+			az.Roles[purger] = &fakeazure.Role{Name: "Purger", DataActions: []string{"Microsoft.KeyVault/vaults/secrets/purge/action"}}
+			found, why, err := client.Eligible(t.Context(), known)
+			if got := roles(found); err != nil || !slices.Equal(got, tt.want) {
+				t.Errorf("got %q, %v; want %q", got, err, tt.want)
+			}
+			if got := Explain(why); (got == nil) != (tt.why == nil) || got != nil && *got != *tt.why {
+				t.Errorf("it says %+v, want %+v", got, tt.why)
+			}
+		})
+	}
+}
+
 // Azure's lists come in pages.
 func TestEligibleInPages(t *testing.T) {
 	v := refused(eligible(fakeazure.SecretsUser, inManagement), eligible(fakeazure.Administrator, inGroup), eligible(keeper, inSubscription), eligible(fakeazure.Reader, inGroup))

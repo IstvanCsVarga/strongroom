@@ -29,8 +29,9 @@ type EligibleRole struct {
 // missing role.
 type Eligibility struct {
 	Roles []EligibleRole `json:"roles"` // the narrowest first
-	// Problem is why there are no roles, or not all, if Azure has refused to
-	// say. It is for whoever wonders, and nothing that the user has to act on.
+	// Problem is why there are no roles, or not all: Azure has refused to say,
+	// or Strongroom has left one out. It is for whoever wonders, and nothing
+	// that the user has to act on.
 	Problem *Problem `json:"problem"`
 }
 

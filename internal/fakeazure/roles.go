@@ -49,6 +49,8 @@ type Eligible struct {
 	Place string    // what Azure calls that place
 	Until time.Time // when the user stops being eligible, if ever
 	Group string    // the ID of the group that the user is eligible through, if any
+	// Condition holds the role to a part of what it names, if it is set.
+	Condition string
 
 	// What the role asks of whoever switches it on.
 	Longest time.Duration // how long it can be on: eight hours if zero
@@ -182,6 +184,9 @@ func (a *Azure) eligible(w http.ResponseWriter, r *http.Request, v *Vault) {
 		}
 		if !e.Until.IsZero() {
 			properties["endDateTime"] = e.Until.UTC().Format(time.RFC3339Nano)
+		}
+		if e.Condition != "" {
+			properties["condition"], properties["conditionVersion"] = e.Condition, "2.0"
 		}
 		items = append(items, map[string]any{
 			"properties": properties, "name": e.ID, "type": "Microsoft.Authorization/roleEligibilityScheduleInstances",

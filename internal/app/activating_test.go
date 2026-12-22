@@ -103,6 +103,17 @@ func TestEligibleRoles(t *testing.T) {
 	if text, _ := json.Marshal(none); err != nil || string(text) != `{"roles":[],"problem":null}` {
 		t.Errorf("got %s, %v", text, err)
 	}
+	// If Strongroom leaves a role out, it says so with the roles that it offers.
+	bound := role(fakeazure.SecretsUser, inSubscription)
+	bound.Condition = "@Resource[Microsoft.Storage/storageAccounts/blobServices/containers:ContainerName] StringEqualsIgnoreCase 'foo_storage_container'"
+	f.eligible(wide, bound)
+	some, err := f.EligibleRoles(t.Context(), "payments-prod")
+	if err != nil || len(some.Roles) != 1 || some.Roles[0].Name != "Key Vault Administrator" {
+		t.Errorf("got %+v, %v", some, err)
+	}
+	if text, _ := json.Marshal(some.Problem); string(text) != `{"reason":"other","message":"Strongroom leaves out a role that Azure gives you with a condition. The Azure portal can activate it","address":"","public":false,"tenant":"","signIn":"","intercepted":false}` {
+		t.Errorf("got %s", text)
+	}
 	// Azure's no comes with it, for whoever wonders why there is nothing.
 	f.eligible(wide)
 	f.azure.Change(func() {

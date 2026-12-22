@@ -198,7 +198,9 @@ type schedule struct {
 		Role     string `json:"roleDefinitionId"`
 		Schedule string `json:"roleEligibilityScheduleId"`
 		Until    string `json:"endDateTime"`
-		Expanded struct {
+		// Condition holds the role to a part of what it names, if Azure has one.
+		Condition string `json:"condition"`
+		Expanded  struct {
 			Scope struct {
 				Name string `json:"displayName"`
 			} `json:"scope"`
@@ -269,8 +271,9 @@ func nothing(err error) (roles []Eligible, why, failed error) {
 // first.
 //
 // If Azure refuses to say, there are none, and why tells the reason. It is
-// also why some are missing if Azure does not let the user read what a role
-// allows. All of this has two minutes.
+// also why some are missing: Azure does not let the user read what a role
+// allows, or Strongroom leaves out a role that would open the vault. All of
+// this has two minutes.
 func (c *Client) Eligible(ctx context.Context, v Vault) (roles []Eligible, why, err error) {
 	ctx, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
@@ -341,7 +344,17 @@ func (c *Client) eligible(ctx context.Context, v Vault) (roles []Eligible, why, 
 			}
 			known[k.role] = d
 		}
-		if d == nil || !Shown(d.Properties.Name, 128) || !d.reads() {
+		if d == nil || !d.reads() {
+			continue
+		}
+		// The role would open the vault. With a condition it is for a part of what
+		// it names only: the question could not say which part, and a request
+		// without the condition would ask for more than the user may have.
+		if p.Condition != "" {
+			why = cmp.Or[error](why, &finding{Other, "Strongroom leaves out a role that Azure gives you with a condition. The Azure portal can activate it"})
+			continue
+		}
+		if !Shown(d.Properties.Name, 128) {
 			continue
 		}
 		if place == InManagement && Shown(p.Expanded.Scope.Name, 128) {
