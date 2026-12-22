@@ -134,7 +134,8 @@ const (
 	Made       Making = "made"        // the certificate is there
 	Failed     Making = "failed"      // Azure could not make it
 	Cancelled  Making = "cancelled"   // somebody has stopped the making of it
-	InProgress Making = "in-progress" // Azure has not said yet how it has ended
+	InProgress Making = "in-progress" // Azure has said that it is still at it
+	Unseen     Making = "unseen"      // Azure has begun, and nobody has seen how far it is
 )
 
 // Creation is what has become of a certificate that Azure has said it makes.
@@ -153,8 +154,8 @@ type Creation struct {
 // comes within two minutes, nobody knows whether Azure makes the certificate,
 // and the error says so. After a yes, CreateCertificate looks how Azure gets
 // on until it says how that has ended, but not for good: see follow. Whatever
-// the looks say is a Creation and no error, and none of them sends the
-// request again.
+// the looks say is a Creation and no error, also that nobody has seen how it
+// went, and none of them sends the request again.
 func (c *Client) CreateCertificate(ctx context.Context, vault string, spec CertificateSpec) (Creation, error) {
 	if err := CheckCertificate(spec); err != nil {
 		return Creation{}, err
@@ -243,8 +244,11 @@ func pending(vault, name, id string) error {
 // follow looks how Azure gets on with a certificate that it has said it
 // makes, until Azure says how that has ended. It waits as settle does, and no
 // longer than two minutes, however slow the looks are. Azure has taken the
-// request, so whatever the looks say, the certificate is being made until one
-// of them says something else.
+// request, so whatever the looks say is no error. What follow tells is what
+// the last look has said. If that was nothing about this request, because
+// Azure refused the look, did not know the request or gave no answer, nobody
+// has seen how far Azure is: it is Unseen, and not InProgress, which only
+// Azure can say.
 //
 // A busy Azure is asked again, and so is one that does not know the request
 // yet. A look that names another certificate, or none, is not Azure's word
@@ -255,8 +259,9 @@ func pending(vault, name, id string) error {
 func (v *vaultClient) follow(ctx context.Context, vault, name, request string) (Creation, error) {
 	waiting, stop := context.WithTimeout(ctx, patience)
 	defer stop()
-	now := Creation{State: InProgress}
+	var now Creation
 	settle(waiting, func() bool {
+		now.State = Unseen // until this look says something: what the one before has said is over
 		op, err := v.certificates.GetCertificateOperation(waiting, name, nil)
 		if p := Explain(err); p != nil {
 			return p.Reason != NotFound && !busy(err)
@@ -272,8 +277,10 @@ func (v *vaultClient) follow(ctx context.Context, vault, name, request string) (
 			now.State, now.Why = Failed, why(op.CertificateOperation)
 		case "cancelled", "canceled":
 			now.State = Cancelled
+		case "inprogress":
+			now.State = InProgress
 		}
-		return now.State != InProgress
+		return now.State != InProgress && now.State != Unseen
 	})
 	if now.State != Made {
 		return now, nil

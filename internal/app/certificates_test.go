@@ -114,30 +114,44 @@ func TestCreateCertificate(t *testing.T) {
 // Azure makes a certificate in the background, and what becomes of it is no
 // error: the window hears whether it is there, why Azure could not make it,
 // that somebody has stopped it, or that Azure is still at it. Azure's reason
-// is told as a text on one line that has an end.
+// is told as a text on one line that has an end. That Azure is still at it is
+// Azure's word. Where the looks have not said how far it is, the window
+// hears that Azure has begun and that nobody has seen how it went.
 func TestCreateCertificateSaysWhatBecameOfIt(t *testing.T) {
 	spec := azure.CertificateSpec{Name: "new-cert", CommonName: "shop.contoso.com", Months: 12, Kind: "EC", Curve: "P-256"}
+	const unseen = "Azure has begun to make the certificate new-cert, and Strongroom could not see how that went. Look at the certificates of payments-prod again in a while."
 	for name, tt := range map[string]struct {
 		ends    string
 		why     string // what Azure says about it, if the test says so in its place
+		look    string // what every look gets, if the test answers in Azure's place: a status and a body
 		want    azure.Making
 		message string
 	}{
-		"it is there":         {"", "", azure.Made, "Azure has made the certificate new-cert."},
-		"it fails":            {fakeazure.Fails, "", azure.Failed, "Azure could not make the certificate new-cert. It says: The issuer could not sign the certificate."},
-		"it fails at large":   {fakeazure.Fails, "<b>no</b>\r\n\u202eon\u200b " + strings.Repeat("x", 1000), azure.Failed, "Azure could not make the certificate new-cert. It says: <b>no</b> on " + strings.Repeat("x", 287) + "…"},
-		"it fails in silence": {fakeazure.Fails, " \u200b", azure.Failed, "Azure could not make the certificate new-cert, and does not say why."},
-		"somebody stops it":   {fakeazure.Stopped, "", azure.Cancelled, "Somebody has stopped Azure while it made the certificate new-cert, so it is not there."},
-		"it does not end":     {fakeazure.Stalls, "", azure.InProgress, "Azure is still making the certificate new-cert. Look at the certificates of payments-prod again in a while."},
+		"it is there":         {"", "", "", azure.Made, "Azure has made the certificate new-cert."},
+		"it fails":            {fakeazure.Fails, "", "", azure.Failed, "Azure could not make the certificate new-cert. It says: The issuer could not sign the certificate."},
+		"it fails at large":   {fakeazure.Fails, "<b>no</b>\r\n\u202eon\u200b " + strings.Repeat("x", 1000), "", azure.Failed, "Azure could not make the certificate new-cert. It says: <b>no</b> on " + strings.Repeat("x", 287) + "…"},
+		"it fails in silence": {fakeazure.Fails, " \u200b", "", azure.Failed, "Azure could not make the certificate new-cert, and does not say why."},
+		"somebody stops it":   {fakeazure.Stopped, "", "", azure.Cancelled, "Somebody has stopped Azure while it made the certificate new-cert, so it is not there."},
+		"it does not end":     {fakeazure.Stalls, "", "", azure.InProgress, "Azure is still making the certificate new-cert. Look at the certificates of payments-prod again in a while."},
+		"nobody may look":     {"", "", `403 {"error":{"code":"Forbidden","message":"no","innererror":{"code":"AccessDenied"}}}`, azure.Unseen, unseen},
+		"nothing to look at":  {"", "", `404 {"error":{"code":"PendingCertificateNotFound","message":"gone"}}`, azure.Unseen, unseen},
+		"a busy Azure":        {"", "", `503 {"error":{"code":"ServiceUnavailable","message":"not now"}}`, azure.Unseen, unseen},
+		"a state of its own":  {"", "", `200 {"id":"https://payments-prod.vault.azure.net/certificates/new-cert/pending","request_id":"` + fakeazure.RequestID(1) + `","status":"waiting"}`, azure.Unseen, unseen},
+		"another request":     {"", "", `200 {"id":"https://payments-prod.vault.azure.net/certificates/new-cert/pending","request_id":"` + fakeazure.RequestID(2) + `","status":"inProgress"}`, azure.Unseen, unseen},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := signedIn(t)
 				f.azure.Ends = tt.ends
-				if tt.why != "" {
+				if tt.why != "" || tt.look != "" {
 					f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
 						if r.Header.Get("Authorization") == "" || !strings.HasSuffix(r.URL.Path, "/pending") {
 							return false
+						}
+						if status, body, _ := strings.Cut(tt.look, " "); tt.look != "" {
+							w.WriteHeader(map[string]int{"200": 200, "403": 403, "404": 404, "503": 503}[status])
+							_, _ = w.Write([]byte(body))
+							return true
 						}
 						_ = json.NewEncoder(w).Encode(map[string]any{"id": "https://payments-prod.vault.azure.net/certificates/new-cert/pending", "request_id": fakeazure.RequestID(1), "status": "failed", "error": map[string]string{"code": "X", "message": tt.why}})
 						return true

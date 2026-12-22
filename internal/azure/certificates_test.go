@@ -430,8 +430,10 @@ func TestWhyACertificateWasNotMade(t *testing.T) {
 // it is about, is not Azure's word about this one. Neither is a look at
 // another request for a certificate of this name: Azure numbers each request,
 // and its yes has said the number of this one. After a no that will stay
-// the same nobody looks again. Whatever the looks say, Azure has taken the
-// request, so the outcome is that it is making the certificate.
+// the same nobody looks again. Azure has taken the request, so none of that
+// is an error. But only Azure can say that it is still making the certificate.
+// If the last look has not said how far Azure is, nobody has seen how it
+// went, and the outcome says that and not more.
 func TestLooksAtACertificateThatIsBeingMade(t *testing.T) {
 	no := func(status int, code string) string {
 		return fmt.Sprintf(`%d {"error":{"code":%q,"message":"not now"}}`, status, code)
@@ -448,13 +450,15 @@ func TestLooksAtACertificateThatIsBeingMade(t *testing.T) {
 		"about another vault":          {[]string{`200 {"id":"https://other.vault.azure.net/certificates/new/pending","status":"cancelled"}`}, Made, 2},
 		"about the certificate":        {[]string{`200 {"id":"https://myvault.vault.azure.net/certificates/new","status":"completed"}`}, Made, 2},
 		"about nothing":                {[]string{`200 {"status":"completed"}`, `200 {}`, `200 null`}, Made, 4},
-		"a state that nobody knows":    {[]string{`200 {"id":"https://myvault.vault.azure.net/certificates/new/pending","status":"waiting"}`}, Made, 2},
-		"no state":                     {[]string{`200 {"id":"https://myvault.vault.azure.net/certificates/new/pending"}`}, Made, 2},
+		"a state that nobody knows":    {[]string{`200 {"id":"https://myvault.vault.azure.net/certificates/new/pending","status":"waiting",` + mine + `}`}, Made, 2},
+		"no state":                     {[]string{`200 {"id":"https://myvault.vault.azure.net/certificates/new/pending",` + mine + `}`}, Made, 2},
 		"stopped, with one l":          {[]string{`200 {"id":"https://myvault.vault.azure.net/certificates/new/pending","status":"canceled",` + mine + `}`}, Cancelled, 1},
 		"about another request":        {[]string{`200 {"id":"https://myvault.vault.azure.net/certificates/new/pending","status":"failed","status_details":"from before",` + theirs + `}`}, Made, 2},
 		"about a request of no number": {[]string{`200 {"id":"https://myvault.vault.azure.net/certificates/new/pending","status":"cancelled"}`, `200 {"id":"https://myvault.vault.azure.net/certificates/new/pending","status":"completed","request_id":""}`}, Made, 3},
-		"a no to who asks":             {[]string{no(http.StatusForbidden, "Forbidden")}, InProgress, 1},
-		"a page in place of the look":  {[]string{`200 <html>hunter2</html>`}, InProgress, 1},
+		"a no to who asks":             {[]string{no(http.StatusForbidden, "Forbidden")}, Unseen, 1},
+		"a page in place of the look":  {[]string{`200 <html>hunter2</html>`}, Unseen, 1},
+		"still at it, and then a no":   {[]string{`200 {"id":"https://myvault.vault.azure.net/certificates/new/pending","status":"inProgress",` + mine + `}`, no(http.StatusForbidden, "Forbidden")}, Unseen, 2},
+		"a no, and then still at it":   {[]string{no(http.StatusServiceUnavailable, "ServiceUnavailable"), `200 {"id":"https://myvault.vault.azure.net/certificates/new/pending","status":"InProgress",` + mine + `}`}, Made, 3},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -488,7 +492,7 @@ func TestLooksAtACertificateThatIsBeingMade(t *testing.T) {
 }
 
 // Whoever gives up on the call ends the looks. Azure goes on making the
-// certificate.
+// certificate, and the last look has said so.
 func TestGivingUpOnACertificateThatIsBeingMade(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		v := vault("myvault")
@@ -501,6 +505,23 @@ func TestGivingUpOnACertificateThatIsBeingMade(t *testing.T) {
 		got, err := client.CreateCertificate(ctx, "myvault", wanted(nil))
 		if err != nil || got.State != InProgress || time.Since(start) != 5*time.Second {
 			t.Errorf("got %+v, %v after %v", got, err, time.Since(start))
+		}
+	})
+	// Whoever gives up while a look is on its way has not heard what it says.
+	synctest.Test(t, func(t *testing.T) {
+		made := fakeazure.New(vault("myvault"))
+		made.Looks = 20
+		az := slowly{made, func(r *http.Request) time.Duration {
+			if strings.HasSuffix(r.URL.Path, "/pending") && looks(made, "new") > 1 {
+				return time.Minute
+			}
+			return 0
+		}}
+		ctx, giveUp := context.WithCancel(t.Context())
+		time.AfterFunc(5*time.Second, giveUp)
+		got, err := New(&fakeCredential{}, egress.New(az)).CreateCertificate(ctx, "myvault", wanted(nil))
+		if err != nil || got.State != Unseen {
+			t.Errorf("got %+v, %v", got, err)
 		}
 	})
 }
@@ -519,7 +540,8 @@ func TestSlowLooksAtACertificateHaveAnEnd(t *testing.T) {
 		}}
 		start := time.Now()
 		got, err := New(&fakeCredential{}, egress.New(az)).CreateCertificate(t.Context(), "myvault", wanted(nil))
-		if err != nil || got.State != InProgress || time.Since(start) != 2*time.Minute {
+		// The last look had no answer, so nobody has seen how far Azure is.
+		if err != nil || got.State != Unseen || time.Since(start) != 2*time.Minute {
 			t.Errorf("got %+v, %v after %v", got, err, time.Since(start))
 		}
 		if n := looks(made, "new"); n != 3 || len(changes(made)) != 1 {
@@ -573,7 +595,8 @@ func TestAYesToANewCertificateSaysWhichOne(t *testing.T) {
 				if p := Explain(err); tt.yes != (p == nil) || p != nil && (p.Reason != Unsure || strings.Contains(err.Error(), "other") || time.Since(start) > time.Second) {
 					t.Errorf("got %+v, %+v after %v", got, p, time.Since(start))
 				}
-				if tt.yes != (looks(az, "new") > 0) || tt.yes && got.State != InProgress || sent != 1 {
+				// Nothing is there to look at, so nobody has seen how it went.
+				if tt.yes != (looks(az, "new") > 0) || tt.yes && (got.State != Unseen || looks(az, "new") != 30) || sent != 1 {
 					t.Errorf("got %+v, looked %d times and sent %d changes", got, looks(az, "new"), sent)
 				}
 			})
