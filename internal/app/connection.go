@@ -23,7 +23,7 @@ type connection struct {
 	azure   *azure.Client
 
 	listing   sync.Mutex // held while Azure is asked for its list of vaults
-	creating  sync.Mutex // held while secrets are copied to another vault, or imported from a file
+	creating  sync.Mutex // held while secrets are copied to another vault or imported from a file, and while several are deleted or switched
 	comparing sync.Mutex // held while the values of two vaults are compared
 
 	mu       sync.Mutex
