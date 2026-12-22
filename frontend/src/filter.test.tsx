@@ -425,3 +425,32 @@ test("a screen reader hears how many vaults fit the filter, each time it changes
   await user.type(search(), "sand");
   await waitFor(() => expect(status().textContent).toBe("1 vault fits the filter."));
 });
+
+// The choices are those of the tenant that the user has left.
+test("the filter is cleared when the tenant changes", async () => {
+  const user = await begin();
+  await choose(user, "Development");
+  expect(listed()).toEqual([["Development", ["people-dev", "sandbox"]]]);
+  await user.click(await screen.findByRole("button", { name: "Contoso (contoso.com)" }));
+  await user.click(within(await screen.findByRole("dialog", { name: "Change the tenant" })).getByRole("button", { name: "Fabrikam (fabrikam.com)" }));
+  await screen.findByRole("button", { name: "Fabrikam (fabrikam.com)" });
+  await waitFor(() => expect(listed()).toEqual(everything));
+  expect(chosen()).toBeNull();
+  expect(button().getAttribute("aria-label")).toBe("Filter the vaults");
+});
+
+test("a name from Azure is text in the filter and never markup, and keeps its own direction", async () => {
+  const evil = `<img src=x onerror="document.title='owned'"><b>bold</b>`;
+  const user = await begin([
+    { ...at("payments-prod", evil, evil, evil), subscriptionId: "1" },
+    { ...at("web-prod", evil, evil, evil), subscriptionId: "2" },
+  ]);
+  await user.click(button());
+  // Two subscriptions, their resource groups with the subscription behind each, and a region.
+  expect(within(panel()!).getAllByText(evil).map((e) => e.tagName)).toEqual(Array(7).fill("BDI"));
+  for (const box of within(panel()!).getAllByRole("checkbox").slice(2)) await user.click(box);
+  expect(within(chosen()!).getAllByText(evil).map((e) => e.tagName)).toEqual(Array(5).fill("BDI"));
+  expect(labels()).toEqual([`Remove the filter ${evil} in ${evil}`, `Remove the filter ${evil} in ${evil}`, `Remove the filter ${evil}`, "Clear"]);
+  expect(document.querySelector("img, b")).toBeNull();
+  expect(document.title).not.toBe("owned");
+});
