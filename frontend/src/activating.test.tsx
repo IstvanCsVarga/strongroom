@@ -690,8 +690,9 @@ test.each([
   await user.click(pick("Key Vault Administrator"));
   await user.click(send());
   await waitFor(() => expect(said()).toBe(outcome.message));
-  // The request is with Azure, so there is nothing to cancel. The other role can still be asked for.
+  // The request is with Azure, so there is nothing to cancel, and nothing to send once more. The other role can still be asked for.
   expect(buttons()).toEqual([["Activate…", ""], ["Done", "primary"]]);
+  expect(send().getAttribute("aria-disabled")).toBe("true");
   expect(document.activeElement).toBe(box().getByRole("button", { name: "Done" }));
   expect(box().queryByRole("alert")).toBeNull();
   expect(time().closest("fieldset")!.disabled).toBe(false);
@@ -740,13 +741,33 @@ test("what Azure has made of one request says nothing about another", async () =
     expect(buttons()).toEqual([["Cancel", ""], ["Activate…", "primary"]]);
   }
   // Nor does the next request start with it.
-  go.ActivateRole.mockResolvedValueOnce(became(Outcome.Waiting, waits));
-  await user.click(send());
-  await waitFor(() => expect(said()).toBe(waits));
   go.ActivateRole.mockImplementationOnce(() => new Promise(() => {}));
   await user.click(send());
   expect(said()).toBe("");
   expect(buttons()).toEqual([["Cancel", ""], ["Activating…", "primary"]]);
+});
+
+// A second request for the same thing would only tell Azure what it knows, and whoever approves would get it twice.
+test.each([
+  ["somebody has to approve it", became(Outcome.Waiting, waits)],
+  ["Azure has not said yet that the role is active", became(Outcome.Started, started)],
+])("a request that Azure has, while %s, is not sent again until the user chooses something else", async (_, outcome) => {
+  const user = await asked();
+  go.ActivateRole.mockResolvedValue(outcome);
+  await user.click(send());
+  for (const [i, change] of [() => user.click(pick("Key Vault Administrator")), () => user.selectOptions(time(), "2 hours"), () => user.type(reason(), "x")].entries()) {
+    await waitFor(() => expect(said()).toBe(outcome.message));
+    // Neither by a click nor by Enter in a field, which sends the form as well.
+    await user.click(send());
+    await user.click(reason());
+    await user.keyboard("{Enter}");
+    expect(go.ActivateRole).toHaveBeenCalledTimes(i + 1);
+    expect(said()).toBe(outcome.message);
+    await change();
+    expect(send().getAttribute("aria-disabled")).toBe("false");
+    await user.click(send());
+    expect(go.ActivateRole).toHaveBeenCalledTimes(i + 2);
+  }
 });
 
 test("a time that Azure does not give is said at the time, where the keyboard goes", async () => {

@@ -96,7 +96,9 @@ export function ActivateDialog({ vault, found, hold, active, close }: Props) {
     setSaid(null);
     setAgain("");
   };
-  const ready = !busy && !found.busy && again !== "asked" && !!role;
+  const open = !busy && !found.busy && again !== "asked" && !!role; // there is something to choose
+  // Azure has the request for what is chosen. Another one is for another role or time, or with another reason.
+  const ready = open && !sent;
 
   // Go asks the user before it sends anything, and checks all that it gets here.
   const activate = (e: FormEvent) => {
@@ -136,7 +138,7 @@ export function ActivateDialog({ vault, found, hold, active, close }: Props) {
     <Dialog title={`Activate a role for ${vault}`} close={leave} stay={busy}>
       <p>A role stays active for the time that you choose, and Strongroom cannot end it before then. It asks you once more before it asks Azure for the role.</p>
       <form onSubmit={activate}>
-        <fieldset disabled={!ready}>
+        <fieldset disabled={!open}>
           <fieldset role="radiogroup" aria-labelledby={label} className="roles">
             <legend id={label}>Role</legend>
             {roles.map((r) => (
