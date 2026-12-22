@@ -83,6 +83,7 @@ export function UpdateSettings({ save }: { save: (call: PromiseLike<void>) => vo
   const [looked, setLooked] = useState<Update>();
   const [busy, setBusy] = useState(false);
   const known = looked ?? app.update.value;
+  const rule = app.settings.rules.updates; // of the organization, if it has one
   const look = () => {
     if (busy) return;
     setBusy(true);
@@ -107,8 +108,9 @@ export function UpdateSettings({ save }: { save: (call: PromiseLike<void>) => vo
         <label htmlFor="updates">New versions</label>
       </dt>
       <dd>
+        {rule && <small>{rule === "off" ? "Set by your organization" : "Your organization does not let Strongroom install them."}</small>}
         <span className="select">
-          <select id="updates" value={app.settings.updates} onChange={(e) => save(service.SetUpdates(e.target.value))}>
+          <select id="updates" value={app.settings.updates} disabled={rule === "off"} onChange={(e) => save(service.SetUpdates(e.target.value))}>
             {Object.keys(choices)
               .filter((choice) => choice !== "install" || app.settings.canInstall)
               .map((choice) => (

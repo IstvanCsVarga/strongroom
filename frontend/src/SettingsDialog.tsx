@@ -16,7 +16,8 @@ const inWords = (seconds: number) => {
 
 export function SettingsDialog({ close }: { close: () => void }) {
   const app = useContext(AppContext);
-  const { theme, clipboardSeconds, version } = app.settings;
+  const { theme, clipboardSeconds, version, appId, rules } = app.settings;
+  const most = rules.clipboardSeconds; // that the organization allows, if it has a say
   const [problem, setProblem] = useState<Problem | null>(null);
   const save = (call: PromiseLike<void>) => void app.save(call).then(() => setProblem(null), setProblem);
   return (
@@ -38,18 +39,39 @@ export function SettingsDialog({ close }: { close: () => void }) {
           <label htmlFor="clear">Clear a copied secret after</label>
         </dt>
         <dd>
+          {most > 0 && <small>Your organization allows at most {inWords(most)}.</small>}
           <span className="select">
             <select id="clear" value={clipboardSeconds} onChange={(e) => save(service.SetClipboardSeconds(Number(e.target.value)))}>
-              {[...times, ...(times.includes(clipboardSeconds) ? [] : [clipboardSeconds])].map((s) => (
-                <option key={s} value={s}>
-                  {inWords(s)}
-                </option>
-              ))}
+              {[...times, ...(times.includes(clipboardSeconds) ? [] : [clipboardSeconds])]
+                .filter((s) => !most || (s > 0 && s <= most))
+                .map((s) => (
+                  <option key={s} value={s}>
+                    {inWords(s)}
+                  </option>
+                ))}
             </select>
             <Icon.Chevron />
           </span>
         </dd>
         <UpdateSettings save={save} />
+        {rules.noFiles && (
+          <>
+            <dt>Files with secrets</dt>
+            <dd>
+              <small>Set by your organization</small>
+              Not allowed
+            </dd>
+          </>
+        )}
+        {rules.app && (
+          <>
+            <dt>App to sign in as</dt>
+            <dd>
+              <small>Set by your organization</small>
+              {appId ? <bdi>{appId}</bdi> : "None that Strongroom can use"}
+            </dd>
+          </>
+        )}
         <dt>Signed in as</dt>
         <dd>
           <div>
@@ -58,6 +80,7 @@ export function SettingsDialog({ close }: { close: () => void }) {
           <button onClick={() => void service.SignOut().then(app.enter, app.fail)}>Sign out</button>
         </dd>
       </dl>
+      {rules.unclear && <p className="hint">{rules.unclear}</p>}
       <div className="buttons">
         <small>Strongroom {version}</small>
         <button className="primary" onClick={close}>

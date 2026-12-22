@@ -66,26 +66,30 @@ function CompanyApp({ close }: { close: () => void }) {
     e.preventDefault();
     set(id.trim(), tenant.trim());
   };
-  const field = { ...typed, required: true, pattern: guid, title: "32 letters and digits with hyphens, as Azure shows them" };
+  const held = app.settings.rules.app; // by the organization, so Go would refuse every change
+  const field = { ...typed, required: true, pattern: guid, title: "32 letters and digits with hyphens, as Azure shows them", disabled: held };
+  const hint = held ? "Set by your organization" : undefined;
   return (
     <Dialog title="An app of your company" close={close}>
       <p>Strongroom usually signs in as the Azure CLI. If your company does not allow that, it can register an app for Strongroom. Whoever did that has these two IDs for you.</p>
       <form onSubmit={save}>
-        <Field label="Application (client) ID">{(at) => <input {...at} {...field} value={id} onChange={(e) => setId(e.target.value)} />}</Field>
-        <Field label="Directory (tenant) ID">{(at) => <input {...at} {...field} value={tenant} onChange={(e) => setTenant(e.target.value)} />}</Field>
+        <Field label="Application (client) ID" hint={hint}>{(at) => <input {...at} {...field} value={id} onChange={(e) => setId(e.target.value)} />}</Field>
+        <Field label="Directory (tenant) ID" hint={hint}>{(at) => <input {...at} {...field} value={tenant} onChange={(e) => setTenant(e.target.value)} />}</Field>
         {trouble && <Trouble problem={trouble} />}
         <div className="buttons">
-          {app.settings.appId && (
+          {app.settings.appId && !held && (
             <button type="button" onClick={() => set("", "")}>
               Stop using it
             </button>
           )}
           <button type="button" onClick={close}>
-            Cancel
+            {held ? "Close" : "Cancel"}
           </button>
-          <button className="primary" aria-disabled={busy}>
-            Save
-          </button>
+          {!held && (
+            <button className="primary" aria-disabled={busy}>
+              Save
+            </button>
+          )}
         </div>
       </form>
     </Dialog>
