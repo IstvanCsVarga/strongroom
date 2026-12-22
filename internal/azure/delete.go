@@ -114,10 +114,12 @@ func (c *Client) DeleteSecret(ctx context.Context, vault, name string, seen Dele
 // DeleteListed deletes a secret with all its versions, if it can come back as
 // it is now. It is for one of several secrets that a list of the vault has
 // had, and that the user was asked about as they were in listed. One that has
-// changed since stays, which is a NotChanged. Nobody can give up on one of
-// them, so the look at it has two minutes and its deletion has two, as what a
-// secret that is saved reads and the saving have. It does not wait until Azure
-// has finished: Settled does that for all of them at once.
+// changed since stays, which is a NotChanged. If its newest versions are from
+// the same second, it has not changed if one of them is as in listed. Nobody
+// can give up on one of them, so the look at it has two minutes and its
+// deletion has two, as what a secret that is saved reads and the saving have.
+// It does not wait until Azure has finished: Settled does that for all of them
+// at once.
 func (c *Client) DeleteListed(ctx context.Context, vault string, listed Item) error {
 	looking, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
@@ -125,8 +127,12 @@ func (c *Client) DeleteListed(ctx context.Context, vault string, listed Item) er
 	if err != nil {
 		return late(looking, err)
 	}
-	if err := unlike(listed, versions[0]); err != nil {
-		return err
+	// As for older: Azure lists versions from the same second in an order of
+	// its own, so the list can have had any of the newest. A deletion takes
+	// them all, whichever is the current one.
+	asListed := func(now Item) bool { return now.Created.Equal(versions[0].Created) && unlike(listed, now) == nil }
+	if !slices.ContainsFunc(versions, asListed) {
+		return unlike(listed, versions[0])
 	}
 	change, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
@@ -231,12 +237,13 @@ func deletedCertificate(p *azcertificates.DeletedCertificateProperties) DeletedI
 	return deletedItem((*string)(p.ID), nil, p.DeletedDate, p.ScheduledPurgeDate, value(p.Attributes).RecoveryLevel)
 }
 
-// deleted reads every page of what is deleted.
+// deleted reads every page of what is deleted. With a context from ForChange
+// each page has two minutes.
 func deleted[P, T any](ctx context.Context, path string, pages *runtime.Pager[P], items func(P) []*T, item func(*T) DeletedItem) ([]DeletedItem, error) {
 	all := []DeletedItem{}
 	ctx = context.WithValue(ctx, pathKey{}, path)
 	for pages.More() {
-		page, err := pages.NextPage(ctx)
+		page, err := inTime(ctx, pages.NextPage)
 		if err != nil {
 			return nil, err
 		}

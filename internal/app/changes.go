@@ -137,6 +137,10 @@ func (s *Service) SaveSecret(ctx context.Context, vault, name, value string, fro
 	q := Question{Title: "Create " + name + "?", Text: "In " + vault + ", with a value of " + size + ".", Action: "Create"}
 	save := func() (azure.Item, error) { return c.azure.CreateSecret(ctx, vault, name, value, to) }
 	if from != nil {
+		// Nobody is asked about a version for the secret of a certificate.
+		if err := c.azure.Changeable(ctx, vault, name); err != nil {
+			return nil, s.fail(c, err)
+		}
 		q.Title, q.Action = "Save a new version of "+name+"?", "Save"
 		q.Text += " Everything that reads this secret gets the new value."
 		save = func() (azure.Item, error) { return c.azure.AddVersion(ctx, vault, name, value, was, to) }
@@ -172,6 +176,10 @@ func (s *Service) SaveProperties(ctx context.Context, vault, name, version strin
 		return nil, s.fail(c, errors.Join(err, errors.New("only a version of a secret can be changed")))
 	}
 	if err := checkContentType(from, to); err != nil {
+		return nil, s.fail(c, err)
+	}
+	// Nor about a change to one of its versions, which a switch is as well.
+	if err := c.azure.Changeable(ctx, vault, name); err != nil {
 		return nil, s.fail(c, err)
 	}
 	q := Question{Title: "Change " + name + "?", Text: "In " + vault + ", version " + version + ".\n" + describe(from, to), Action: "Change"}
@@ -533,6 +541,14 @@ func (s *Service) ExportKey(ctx context.Context, vault, name, version string) (*
 // needs a password, which goes to the clipboard and never to the window. It
 // returns nil if the user doesn't choose a place.
 func (s *Service) ExportCertificate(ctx context.Context, vault, name, version string, private bool) (*Exported, error) {
+	// The password takes its turn when the export is asked for, as a secret
+	// does in Copy. Azure can take a while, and so can the user over where to
+	// save the file. What is copied meanwhile is asked for later, and stays.
+	// A file without a password copies nothing, and takes no turn.
+	var this int64
+	if private {
+		this = s.copies.Add(1)
+	}
 	c, err := s.with(ctx, vault)
 	if err != nil {
 		return nil, err
@@ -557,7 +573,7 @@ func (s *Service) ExportCertificate(ctx context.Context, vault, name, version st
 	if path == "" {
 		return nil, s.fail(c, err)
 	}
-	seconds, err := s.toClipboard(c, s.copies.Add(1), password.Reveal(), true)
+	seconds, err := s.toClipboard(c, this, password.Reveal(), true)
 	if err != nil {
 		_ = os.Remove(path) // nobody could ever open it
 		return nil, s.fail(c, err)

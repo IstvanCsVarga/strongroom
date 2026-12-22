@@ -823,8 +823,11 @@ func TestProblems(t *testing.T) {
 		{"empty answer", answer(403, ``), "myvault", Problem{Reason: Other}, "Azure answered 403"},
 		// Only Azure knows what a vault does not have, and it says so in the form of its errors.
 		{"not there", answer(404, `{"error":{"code":"SecretNotFound","message":"A secret with (name/id) a was not found in this key vault."}}`), "myvault", Problem{Reason: NotFound}, "was not found"},
-		{"a 404 in words that are not Azure's", answer(404, `no such page`), "myvault", Problem{Reason: Other}, "404"},
-		{"a 404 in a form that is not Azure's", answer(404, `{"code":"NotFound","message":"nothing here"}`), "myvault", Problem{Reason: Other}, "404"},
+		{"not there, without words", answer(404, `{"error":{"code":"SecretNotFound"}}`), "myvault", Problem{Reason: NotFound}, "Azure answered 404 Not Found"},
+		// Nobody knows who has sent any other 404, so its message does not say that it was Azure.
+		{"a 404 in words that are not Azure's", answer(404, `no such page`), "myvault", Problem{Reason: Other}, "something on the way, such as a proxy, answered 404 Not Found"},
+		{"a 404 in a form that is not Azure's", answer(404, `{"code":"NotFound","message":"nothing here"}`), "myvault", Problem{Reason: Other}, "something on the way, such as a proxy, answered 404 Not Found"},
+		{"a 404 without any words", answer(404, ``), "myvault", Problem{Reason: Other}, "something on the way, such as a proxy, answered 404 Not Found"},
 		{"wrong tenant", answer(401, `{"error":{"code":"Unauthorized","message":"AKV10032: Invalid issuer. Expected one of https://sts.windows.net/x/"}}`), "myvault", Problem{Reason: WrongTenant}, "AKV10032"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

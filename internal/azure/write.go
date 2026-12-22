@@ -54,20 +54,41 @@ func (c *Client) CreateSecret(ctx context.Context, vault, name, value string, p 
 // AddVersion adds a version, which becomes the current one. It gets what to
 // says, except where that is what the user saw in the version before, which is
 // from: a content type or a tag that they have not touched is taken over as it
-// is now, because others may have changed it meanwhile.
+// is now, because others may have changed it meanwhile. Its errors before
+// anything is sent are those of Changeable.
 func (c *Client) AddVersion(ctx context.Context, vault, name, value string, from, to Properties) (Item, error) {
-	now, err := c.Versions(ctx, vault, Secret, name)
+	now, err := c.changeable(ctx, vault, name)
 	if err != nil {
 		return Item{}, err
-	}
-	if len(now) == 0 {
-		return Item{}, gone(vault, name)
 	}
 	p := to
 	if from.ContentType == to.ContentType {
 		p.ContentType = now[0].ContentType
 	}
 	return c.set(ctx, vault, name, value, p, tags(now[0].Tags, from.Tags, to.Tags))
+}
+
+// Changeable has an error if the secret is not there, or if Strongroom gives
+// it no version and changes none of its versions: what belongs to a
+// certificate, whose versions Azure makes and looks after.
+func (c *Client) Changeable(ctx context.Context, vault, name string) error {
+	_, err := c.changeable(ctx, vault, name)
+	return err
+}
+
+// changeable lists the versions of a secret that Strongroom would change, the
+// newest first. Its errors are those of Changeable.
+func (c *Client) changeable(ctx context.Context, vault, name string) ([]Item, error) {
+	versions, err := c.Versions(ctx, vault, Secret, name)
+	switch {
+	case err != nil:
+		return nil, err
+	case len(versions) == 0:
+		return nil, gone(vault, name)
+	case slices.ContainsFunc(versions, func(v Item) bool { return v.Managed }):
+		return nil, fmt.Errorf("%s belongs to a certificate, and Strongroom leaves those as they are", name)
+	}
+	return versions, nil
 }
 
 // Restorable is an older version of a secret that can become the current one
@@ -208,14 +229,47 @@ func gone(vault, name string) error {
 // between two secrets only.
 const patience = 2 * time.Minute
 
+// errLate says that something was read before a change and did not come.
+var errLate = &finding{Unreachable, "Azure did not answer in time, so the change was not sent"}
+
 // late is for the error of something that was read before a change, and the
 // context that has given it patience. If that is over, Azure has not answered.
 // Nothing was sent that changes anything, so this is not for unsure.
 func late(ctx context.Context, err error) error {
 	if err != nil && ctx.Err() == context.DeadlineExceeded {
-		return &finding{Unreachable, "Azure did not answer in time, so the change was not sent"}
+		return errLate
 	}
 	return err
+}
+
+// Late tells whether an error is that Azure did not answer in time to
+// something that was read before a change. Whoever goes on without a list
+// that a vault does not have can tell that from a vault that says nothing.
+func Late(err error) bool { return errors.Is(err, errLate) }
+
+// forChangeKey marks the context of a list that is read before a change.
+type forChangeKey struct{}
+
+// ForChange returns the context for the other lists that a copy and an import
+// read before they change anything: the deleted secrets of a vault, and the
+// vaults that Azure lists. Nobody can give up on those either, so each page of
+// a list that is read with it has two minutes, as in Secrets. The window's
+// own lists are read without it: the window can give up on them, and no
+// change waits for them.
+func ForChange(ctx context.Context) context.Context {
+	return context.WithValue(ctx, forChangeKey{}, true)
+}
+
+// inTime reads one page of a list. With a context from ForChange the page has
+// patience, and its error says so if that is over.
+func inTime[P any](ctx context.Context, read func(context.Context) (P, error)) (P, error) {
+	if ctx.Value(forChangeKey{}) == nil {
+		return read(ctx)
+	}
+	ctx, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	page, err := read(ctx)
+	return page, late(ctx, err)
 }
 
 // set adds a version, and the secret if there is none with that name.
