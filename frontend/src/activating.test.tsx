@@ -696,6 +696,92 @@ test("when a second role is active, nobody hears that its kinds are open before 
   expect(heard.at(-1)).toMatch(/keys are open now/i);
 });
 
+// Each kind waits for what was done for it. What is done for other kinds later is not about it.
+test("a second role that is active does not end the wait for the first one", async () => {
+  const crypto = role("Key Vault Crypto User", { handle: "Kk55Ll", reads: [Kind.Key] });
+  const user = await asked([narrow, crypto]);
+  go.ActivateRole.mockResolvedValue(became(Outcome.Active, active));
+  go.EligibleRoles.mockResolvedValue({ roles: [crypto], problem: null });
+  await user.click(send());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await later(1000);
+  await user.click(panel().getByRole("button", { name: "Details" })); // of the keys
+  await user.click(await offer());
+  await user.click(send());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await later(1000);
+  const waiting = () => panel().getByRole("heading", { name: "Waiting for Azure to let you in" }).parentElement!.textContent;
+  expect(waiting()).toBe(`Waiting for Azure to let you in${active} The keys open here by themselves.`);
+  await view(user, "Secrets");
+  expect(waiting()).toBe(`Waiting for Azure to let you in${active} The secrets open here by themselves.`);
+  await view(user, "All");
+  expect(panel().getByRole("status").textContent).toBe(
+    `${active} Secrets and keys are still missing. They come by themselves, as soon as Azure lets you see them.Certificates are missing. You don't have access to this.Details`,
+  );
+  // Both are looked at, and what no role opens is not.
+  const before = [read(Kind.Secret), read(Kind.Key), read(Kind.Certificate)];
+  await later(10_100);
+  expect([read(Kind.Secret), read(Kind.Key), read(Kind.Certificate)]).toEqual([before[0] + 1, before[1] + 1, before[2]]);
+  keeps({ [Kind.Key]: Reason.NoRole, [Kind.Certificate]: Reason.NoRole });
+  await later(10_100);
+  expect(rows()).toHaveLength(3);
+  expect(panel().getByRole("status").textContent).toMatch(/Keys are still missing/);
+  keeps({ [Kind.Certificate]: Reason.NoRole });
+  await later(10_100);
+  expect(rows()).toHaveLength(4);
+  expect(panel().getByRole("status").textContent).toMatch(/^Secrets and keys are open now/);
+});
+
+test("a role that is active does not end the wait for the access that the user has given themselves", async () => {
+  const user = await refused([narrow]);
+  await offer();
+  let granted!: (yes: boolean) => void;
+  go.GrantAccess.mockImplementationOnce(() => new Promise((resolve) => (granted = resolve)));
+  await user.click(screen.getByRole("button", { name: "Give yourself access" }));
+  await user.click(await offer());
+  let answer!: (said: Activation) => void;
+  go.ActivateRole.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+  await user.click(send());
+  await act(async () => granted(true));
+  await later(1000);
+  await act(async () => answer(became(Outcome.Active, active)));
+  await later(1000);
+  // Each wait has its words, and all of the vault is waited for.
+  expect(panel().getByRole("heading", { name: "Waiting for Azure to let you in" }).parentElement!.textContent).toBe(
+    `Waiting for Azure to let you in${active} You have the roles now. It can take up to ten minutes until they work. The vault opens here by itself.`,
+  );
+  const before = [read(Kind.Secret), read(Kind.Key), read(Kind.Certificate)];
+  await later(10_100);
+  expect([read(Kind.Secret), read(Kind.Key), read(Kind.Certificate)]).toEqual(before.map((n) => n + 1));
+  keeps({});
+  await later(10_100);
+  expect(rows()).toHaveLength(5);
+  expect(panel().getByRole("status").textContent).toMatch(/^payments-prod is open now/);
+});
+
+// The firewall lets the kinds in one after the other, and the first one of them has no role for the user.
+test("a role that is active for one kind does not end the wait for the firewall's new rule", async () => {
+  go.Items.mockRejectedValue(trouble(Reason.Firewall, { address: "203.0.113.7", public: true }));
+  go.EligibleRoles.mockResolvedValue({ roles: [narrow], problem: null });
+  const user = await open("payments-prod");
+  await user.click(await screen.findByRole("button", { name: "Let this address through" }));
+  keeps({ [Kind.Secret]: Reason.NoRole, [Kind.Key]: Reason.Firewall, [Kind.Certificate]: Reason.Firewall });
+  await later(10_100);
+  await user.click(panel().getByRole("button", { name: "Details" })); // of the secrets
+  await user.click(await offer());
+  go.ActivateRole.mockResolvedValueOnce(became(Outcome.Active, active));
+  await user.click(send());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await later(1000);
+  await view(user, "All");
+  expect(panel().getByRole("heading", { name: "Waiting for Azure to let you in" }).parentElement!.textContent).toBe(
+    `Waiting for Azure to let you in${active} The firewall has its new rule. It can take a few minutes until it works. The vault opens here by itself.`,
+  );
+  keeps({});
+  await later(10_100);
+  expect(rows()).toHaveLength(5);
+});
+
 test("waiting for an active role ends after ten minutes, with what there is to activate then", async () => {
   const user = await asked();
   go.ActivateRole.mockResolvedValueOnce(became(Outcome.Active, active));
