@@ -18,6 +18,8 @@ const started = "Azure has the request, but has not said yet that the role is ac
 const tooLong = "Azure does not give this role for so long. Choose a shorter time.";
 const noReason = "Azure wants a reason for this role. Say why you need it.";
 const became = (outcome: Outcome, message: string, refusal = Refusal.$zero): Activation => ({ outcome, refusal, message });
+// What the dialog says in its own words when it has no role to offer.
+const noneLeft = "There is no role to activate for payments-prod any more.";
 
 const rows = () => screen.queryAllByRole("row").slice(1).map((r) => within(r).getAllByRole("gridcell")[0].textContent!.trim());
 const panel = (vault = "payments-prod") => within(screen.getByRole("tabpanel", { name: vault }));
@@ -503,7 +505,8 @@ test.each(meanwhile)("once a request is sent, the dialog stays until the user cl
   expect(box().getByRole("button", { name: "Activating…" })).toBeTruthy();
   await asked.answer(became(Outcome.Waiting, waits));
   await later(500);
-  expect(said()).toContain(waits);
+  expect(said()).toBe(noneLeft + waits); // the vault has opened, so the form has nothing to offer
+  expect(send().getAttribute("aria-disabled")).toBe("true");
   expect(reason().value).toBe("on call");
   expect(document.activeElement).toBe(box().getByRole("button", { name: "Done" }));
   await user.click(box().getByRole("button", { name: "Done" }));
@@ -1001,7 +1004,7 @@ test("nor does the chosen role change under somebody who has not sent anything y
 test("if Go finds no role then, there is nothing to activate, and the refusal does not offer it any more", async () => {
   const { user, answer } = await forgotten();
   await answer({ roles: [], problem: null });
-  expect(said()).toBe("Strongroom has looked for the roles again, and there is none left that you can activate for payments-prod.");
+  expect(said()).toBe(noneLeft);
   expect(box().queryAllByRole("radio")).toEqual([]);
   expect(time().closest("fieldset")!.disabled).toBe(true);
   expect(send().getAttribute("aria-disabled")).toBe("true");
@@ -1088,6 +1091,22 @@ test("what comes of a request is brought into view, and so is what went wrong", 
   await user.click(within(alert).getByRole("button", { name: "Try again" }));
   await waitFor(() => expect(said()).toBe(lookedAgain));
   expect(shown()).toEqual(["Looking for the roles again…", lookedAgain]);
+});
+
+// Go only activates a role for a vault that Azure lists, and the window knows what Azure lists from the list of vaults.
+test("if the list of vaults cannot be read any more while the dialog is open, the dialog says that there is no role", async () => {
+  const user = await asked();
+  go.ActivateRole.mockRejectedValueOnce(trouble(Reason.SignIn, { message: "Azure asks for more proof that it is you", signIn: "what-go-made-up" }));
+  await user.click(send());
+  go.Vaults.mockRejectedValue(trouble(Reason.Unreachable));
+  await user.click(within(await box().findByRole("alert")).getByRole("button", { name: "Sign in" }));
+  await waitFor(() => expect(said()).toBe(noneLeft));
+  expect(box().queryAllByRole("radio")).toEqual([]);
+  expect(send().getAttribute("aria-disabled")).toBe("true");
+  await user.click(send());
+  expect(go.ActivateRole).toHaveBeenCalledOnce();
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 test("where Azure wants a new sign-in for the request, the dialog offers it, and nothing is sent by itself afterwards", async () => {

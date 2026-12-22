@@ -216,13 +216,16 @@ export function ActivateDialog({ vault, found, hold, active, close }: Props) {
             <p key="looking" ref={reveal}>
               Looking for the roles again…
             </p>
+          ) : found.value && !role ? (
+            // Go has found none, or the vault does not refuse for lack of a role any more, or Azure does not list it.
+            <p key="none" ref={reveal}>
+              There is no role to activate for {vault} any more.
+            </p>
           ) : (
             again &&
-            found.value && (
+            role && (
               <p key="looked" ref={reveal}>
-                {role
-                  ? "Strongroom has looked for the roles again, because it did not know this one any more. Check which one is chosen, then activate it."
-                  : `Strongroom has looked for the roles again, and there is none left that you can activate for ${vault}.`}
+                Strongroom has looked for the roles again, because it did not know this one any more. Check which one is chosen, then activate it.
               </p>
             )
           )}
