@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { expect, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { Kind, Reason } from "./api";
 import { cancelled, contents, days, go, item, trouble } from "./test/go";
 import { later, open, start } from "./test/setup";
@@ -415,13 +415,70 @@ test("a key and a certificate are purged as a secret is, and a refusal names the
   await waitFor(() => expect(go.DeletedKeys.mock.calls.length).toBe(lists + 2));
 });
 
+// A secret, a key and a certificate can have the same name, and be deleted at the same moment.
+test("a key is purged by itself, also when a deleted secret has its name", async () => {
+  const user = await open("payments-prod");
+  const shared = { name: "shared", deleted: days(-2), until: days(88), protected: false };
+  go.DeletedSecrets.mockResolvedValue([shared]);
+  go.DeletedKeys.mockResolvedValue([shared]);
+  const complaints = vi.spyOn(console, "error");
+  onTestFinished(() => complaints.mockRestore());
+  await user.click(await screen.findByRole("button", { name: "Deleted items" }));
+  await waitFor(() => expect(box().getAllByRole("listitem")).toHaveLength(2));
+  await user.click(box().getByRole("button", { name: "Purge the key shared" }));
+  await waitFor(() => expect(box().getByRole("status").textContent).toBe("The key shared was purged. Its name is free again."));
+  expect(box().getAllByRole("listitem").map((li) => li.textContent)).toEqual([expect.stringMatching(/^sharedSecretDeleted 2 days ago/)]);
+  expect(go.PurgeKey).toHaveBeenCalledExactlyOnceWith("payments-prod", "shared");
+  expect(go.PurgeSecret).not.toHaveBeenCalled();
+  // React says so if two rows go by the same key, and can mix them up then.
+  expect(complaints).not.toHaveBeenCalled();
+});
+
+// It was about another try, and may be about another thing.
+test("what went wrong before is not on screen while the next purge or bring-back is on its way", async () => {
+  const user = await open("payments-prod");
+  await bin(user);
+  for (const [name, call] of [
+    ["Purge older-login", go.PurgeSecret],
+    ["Bring older-login back", go.RecoverSecret],
+  ] as const) {
+    go.PurgeSecret.mockRejectedValueOnce(trouble(Reason.NoPolicy));
+    await user.click(box().getByRole("button", { name: "Purge old-login" }));
+    expect((await box().findByRole("alert")).textContent).toMatch(/You may not purge here/);
+    let answer!: () => void;
+    call.mockImplementationOnce(() => new Promise((resolve) => (answer = () => resolve(false))) as never);
+    await user.click(box().getByRole("button", { name }));
+    expect(box().getByRole("status").textContent).toMatch(/older-login.*once you have said yes…$/);
+    expect(box().queryByRole("alert")).toBeNull();
+    await act(async () => answer());
+    expect(box().getByRole("status").textContent).toBe("");
+    expect(box().queryByRole("alert")).toBeNull();
+  }
+});
+
+test("a bring-back without a clear answer says what kind may be back", async () => {
+  const user = await open("payments-prod");
+  everything();
+  await bin(user);
+  for (const [name, call, what] of [
+    ["Bring the key old-signing back", go.RecoverKey, "key"],
+    ["Bring the certificate old-site back", go.RecoverCertificate, "certificate"],
+    ["Bring old-login back", go.RecoverSecret, "secret"],
+  ] as const) {
+    call.mockRejectedValueOnce(trouble(Reason.Unsure));
+    await user.click(await box().findByRole("button", { name }));
+    await waitFor(() => expect(box().getByRole("alert").textContent).toMatch(new RegExp(`The ${what} may be back\\. Close this to see what the vault has now`)));
+  }
+});
+
 test("a kind that cannot be listed says so in its place, and the others are there", async () => {
   const user = await open("payments-prod");
   go.DeletedKeys.mockRejectedValueOnce(trouble(Reason.NoRole));
   go.DeletedCertificates.mockResolvedValueOnce([{ name: "old-site", deleted: days(-1), until: days(89), protected: false }]);
   await bin(user);
   expect(await box().findByText("The deleted keys could not be listed.")).toBeTruthy();
-  expect(box().getByRole("alert").textContent).toMatch(/You don't have access to this/);
+  // The role that it names is the one for that kind.
+  expect(box().getByRole("alert").textContent).toMatch(/You don't have access to this.*for the role Key Vault Reader\. /);
   expect(box().getAllByRole("listitem")).toHaveLength(3);
   expect(box().queryByText(/There are none/)).toBeNull();
   await user.click(box().getByRole("button", { name: "Try again" }));
@@ -438,6 +495,15 @@ test("a vault without soft delete has no list of what is deleted, and says so", 
   expect(box().queryByRole("listitem")).toBeNull();
   expect(box().queryByRole("alert")).toBeNull();
   expect(box().queryByText(/There are none|Azure keeps them/)).toBeNull();
+  // Soft delete is a setting of the vault and not of a kind, so one such answer is enough.
+  await user.click(box().getByRole("button", { name: "Close" }));
+  go.DeletedSecrets.mockResolvedValueOnce([]);
+  go.DeletedKeys.mockRejectedValueOnce(trouble(Reason.NotKept));
+  await user.click(screen.getByRole("button", { name: "Deleted items" }));
+  expect(await box().findByText(/no soft delete/)).toBeTruthy();
+  await later(10);
+  expect(box().queryByRole("alert")).toBeNull();
+  expect(box().queryByText(/could not be listed|There are none|Azure keeps them/)).toBeNull();
 });
 
 test("no deleted secrets, or none that can be listed", async () => {
@@ -448,6 +514,7 @@ test("no deleted secrets, or none that can be listed", async () => {
   await user.click(box().getByRole("button", { name: "Close" }));
   go.DeletedSecrets.mockRejectedValueOnce(trouble(Reason.NoRole));
   await user.click(screen.getByRole("button", { name: "Deleted items" }));
+  expect((await box().findByRole("alert")).textContent).toMatch(/for the role Key Vault Secrets User, or Key Vault Reader if you only need the names\. /);
   await user.click(await box().findByRole("button", { name: "Try again" }));
   expect(await box().findByText("old-login")).toBeTruthy();
 });
