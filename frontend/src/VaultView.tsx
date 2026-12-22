@@ -43,8 +43,12 @@ type Wait = { reason: Reason; until: number; says?: string; quiet?: boolean };
 const promised = (wait: Wait) =>
   wait.says ?? (wait.reason === Reason.Firewall ? "The firewall has its new rule. It can take a few minutes until it works." : "You have the roles now. It can take up to ten minutes until they work.");
 
-/** soon is what the refusal of a value means while a role that reads values is active and Azure may not act on it yet. */
-const soon = { title: "Azure does not let you read this value yet", text: "A role that reads values is active, and it can take up to ten minutes until it works. Try again in a little while." };
+/**
+ * soon is what the refusal of a value means in the ten minutes after the user has got a role that reads values:
+ * Azure may not act on that role yet. It says nothing of the role itself. The refusal can stay on screen for
+ * longer than the role is active, and what it says has to be true for as long.
+ */
+const soon = { title: "Azure does not let you read this value yet", text: "A new role can take up to ten minutes until it works. Try again in a little while." };
 
 type Props = {
   name: string;

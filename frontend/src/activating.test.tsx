@@ -1711,7 +1711,7 @@ const lacks =
 const azures = "Detailsazure says no-role";
 const forValues = "You can activate a role that reads the values of secrets in payments-prod for a time.";
 const then = " Show or copy the value again then. Strongroom does not read it by itself.";
-const notYet = "Azure does not let you read this value yetA role that reads values is active, and it can take up to ten minutes until it works. Try again in a little while.";
+const notYet = "Azure does not let you read this value yetA new role can take up to ten minutes until it works. Try again in a little while.";
 const noneForValues = "There is no role to activate for the values in payments-prod any more.";
 
 /** closed opens a secret of a vault that lists everything and refuses the values for lack of a role, with these to activate, and asks for the value. */
@@ -1857,6 +1857,23 @@ test("while a role that reads values is on its way, a value that Azure still ref
   expect(go.EligibleRoles).toHaveBeenCalledTimes(2);
   await user.click(await offer());
   expect(offers()).toEqual(["Key Vault Administrator"]);
+});
+
+// A role is active for its time, and a refusal can stay on screen for longer than that.
+test("what a refusal says while a role is on its way stays true when the time of that role is over", async () => {
+  const user = await closed([narrow]);
+  await user.click(await offer());
+  await user.selectOptions(time(), "30 minutes");
+  go.ActivateRole.mockResolvedValueOnce(became(Outcome.Active, active));
+  await user.click(send());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Zk3vQ7", 30, ""]);
+  await show(user);
+  await details().findByRole("alert");
+  for (let i = 0; i < 31; i++) await later(60_000);
+  // It says what Azure has refused and what a new role can take, and nothing about a role that the user has.
+  expect(details().getByRole("alert").textContent).toBe(notYet + azures);
+  expect(details().getByRole("alert").textContent).not.toMatch(/active|you have/i);
 });
 
 test("once Azure lets the role work, the value comes when it is asked for again", async () => {
