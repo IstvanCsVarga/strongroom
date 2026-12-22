@@ -31,6 +31,16 @@ const pick = (name: string) => box().getByRole<HTMLInputElement>("radio", { name
 const chosen = () => box().getAllByRole<HTMLInputElement>("radio").filter((r) => r.checked).map((r) => r.closest("label")!.querySelector("bdi")!.textContent);
 const said = () => box().getByRole("status").textContent;
 
+/** keeps has a vault keep these kinds back, each for its reason, and show the others. */
+const keeps = (reasons: Partial<Record<Kind, Reason>>) =>
+  go.Items.mockImplementation(async (name, kind) => {
+    const why = reasons[kind];
+    if (why) throw trouble(why, why === Reason.Firewall ? { address: "203.0.113.7", public: true } : {});
+    return { items: contents[name].filter((i) => i.kind === kind), next: "" };
+  });
+/** read says how often Go was asked for the things of a kind. */
+const read = (kind: Kind) => go.Items.mock.calls.filter((call) => call[1] === kind).length;
+
 /** refused opens a vault that Azure lists and that has no role for the user, who may activate these. */
 async function refused(roles: EligibleRole[] = [narrow, wide], problem: Problem | null = null) {
   go.Items.mockRejectedValue(trouble(Reason.NoRole));
@@ -126,6 +136,35 @@ test("a vault that only keeps some kinds back has its roles looked for where it 
   await user.click(screen.getByRole("button", { name: "Details" }));
   expect(await offer()).toBeTruthy();
   expect(go.EligibleRoles).toHaveBeenCalledExactlyOnceWith("payments-prod");
+});
+
+// A new rule of the firewall can work for one kind before it works for the others, and that kind can lack a role.
+test("while a vault waits for Azure, its looks leave the refusal and its dialog alone, and Go is asked for the roles once", async () => {
+  go.Items.mockRejectedValue(trouble(Reason.Firewall, { address: "203.0.113.7", public: true }));
+  go.EligibleRoles.mockResolvedValue({ roles: [narrow, wide], problem: null });
+  const user = await open("payments-prod");
+  await user.click(await screen.findByRole("button", { name: "Let this address through" }));
+  keeps({ [Kind.Secret]: Reason.NoRole, [Kind.Key]: Reason.Firewall, [Kind.Certificate]: Reason.Firewall });
+  await later(10_100);
+  await user.click(screen.getByRole("button", { name: "Details" }));
+  await offer();
+  const alert = panel().getByRole("alert");
+  const looks = read(Kind.Secret);
+  for (let i = 0; i < 3; i++) await later(10_100);
+  expect(read(Kind.Secret)).toBe(looks + 3); // the firewall may take it back
+  expect(go.EligibleRoles).toHaveBeenCalledOnce();
+  // What the window shows stays until Azure answers otherwise. A screen reader would say the refusal again each time.
+  expect(alert.isConnected).toBe(true);
+  // Nor does a look take the dialog away from somebody who types.
+  await user.click(await offer());
+  await user.type(reason(), "on ca");
+  for (let i = 0; i < 3; i++) await later(10_100);
+  expect(read(Kind.Secret)).toBe(looks + 6);
+  await user.keyboard("ll");
+  expect(reason().value).toBe("on call");
+  expect(go.EligibleRoles).toHaveBeenCalledOnce();
+  await user.click(send());
+  expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Zk3vQ7", 60, "on call"]);
 });
 
 test("what Go has found for an older refusal is not offered for a newer one", async () => {

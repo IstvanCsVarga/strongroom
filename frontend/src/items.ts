@@ -14,11 +14,18 @@ export type List = { items: Item[]; problem?: Problem; busy: boolean };
  * when again changes. Until there is a complete list, every page shows up as
  * soon as it arrives. After that, the old list stays until the new one is
  * complete. Nothing goes away before.
+ *
+ * It also reads them again when checks changes. That is only a look at whether
+ * Azure answers otherwise by now, so what the list says stays until it does:
+ * also a refusal.
  */
-function useList(vault: string, kind: Kind, again: string) {
+function useList(vault: string, kind: Kind, again: string, checks: number) {
   const [list, setList] = useState<List>({ items: [], busy: true });
   const whole = useRef(false); // whether list is a complete one
+  const last = useRef(""); // what it was read for last
   useEffect(() => {
+    const look = last.current === `${vault} ${again}`;
+    last.current = `${vault} ${again}`;
     const stop = new AbortController();
     const show = (l: List) => {
       if (stop.signal.aborted) return;
@@ -31,7 +38,8 @@ function useList(vault: string, kind: Kind, again: string) {
     };
     const read = async () => {
       let items: Item[] = [];
-      show({ items, busy: true });
+      if (look) setList((old) => ({ ...old, busy: true }));
+      else show({ items, busy: true });
       try {
         let next = "";
         do {
@@ -46,28 +54,33 @@ function useList(vault: string, kind: Kind, again: string) {
     };
     void read();
     return () => stop.abort();
-  }, [vault, kind, again]);
+  }, [vault, kind, again, checks]);
   return [list, setList] as const;
 }
 
 /**
  * useItems reads everything in a vault. Each kind can fail on its own. Whatever
- * else is about the vault is out of date when again changes.
+ * else is about the vault is out of date when again changes. To check some
+ * kinds reads those once more and leaves again as it is: that is for a vault
+ * that waits for Azure to let the user in, where nothing else has changed.
  */
 export function useItems(vault: string, connection: number) {
   const [tries, setTries] = useState(0);
+  const [checks, setChecks] = useState<Record<string, number>>({}); // of each kind
   const again = `${connection} ${tries}`;
-  const [secrets, setSecrets] = useList(vault, Kind.Secret, again);
+  const [secrets, setSecrets] = useList(vault, Kind.Secret, again, checks[Kind.Secret] ?? 0);
   const lists: Record<string, List> = {
     [Kind.Secret]: secrets,
-    [Kind.Key]: useList(vault, Kind.Key, again)[0],
-    [Kind.Certificate]: useList(vault, Kind.Certificate, again)[0],
+    [Kind.Key]: useList(vault, Kind.Key, again, checks[Kind.Key] ?? 0)[0],
+    [Kind.Certificate]: useList(vault, Kind.Certificate, again, checks[Kind.Certificate] ?? 0)[0],
   };
   const refresh = useCallback(() => setTries((n) => n + 1), []);
+  const check = useCallback((these: Kind[]) => setChecks((old) => ({ ...old, ...Object.fromEntries(these.map((k) => [k, (old[k] ?? 0) + 1])) })), []);
   return {
     lists,
     again,
     refresh,
+    check,
     /** changed shows a secret as Azure has just saved it, if that is known, and reads everything again. */
     changed: (secret?: Item) => {
       if (secret) setSecrets((old) => ({ ...old, items: [...old.items.filter((i) => i.name !== secret.name), secret] }));

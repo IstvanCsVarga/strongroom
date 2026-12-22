@@ -58,7 +58,7 @@ function report({ file, saved, left, formulas, refused }: Saved) {
 /** VaultView is an open vault. While another tab is active it stays, but hidden. */
 export function VaultView({ name, vault, vaults, stale, copied, active, visits, goal }: Props) {
   const app = useContext(AppContext);
-  const { lists, again, refresh, changed, removed } = useItems(name, app.session.connection);
+  const { lists, again, refresh, check, changed, removed } = useItems(name, app.session.connection);
   const [kind, setKind] = useState(Kind.$zero);
   const [query, setQuery] = useState("");
   const [regex, setRegex] = useState(false);
@@ -141,7 +141,9 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   }, [goal]);
 
   // What the user has just changed about the vault takes Azure a while. The
-  // vault can open in parts, because each role starts to work by itself.
+  // vault can open in parts, because each role starts to work by itself. Until
+  // then its lists are checked every ten seconds. Nothing else is read again
+  // for that, and what the window shows stays until Azure answers otherwise.
   const [allowed, setAllowed] = useState<{ reason: Reason; until: number; says?: string } | null>(null);
   const late = (k: Kind) => {
     const { problem, busy, items } = lists[k];
@@ -154,7 +156,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     if (!allowed || reading) return;
     setOpened(!waiting && !kinds.some((k) => lists[k].problem));
     if (!waiting) return;
-    const timer = setTimeout(refresh, pause);
+    const timer = setTimeout(() => check(kinds), pause);
     return () => clearTimeout(timer);
   }, [allowed, waiting, reading]);
 
