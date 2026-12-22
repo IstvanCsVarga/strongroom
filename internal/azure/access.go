@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"uuid"
 
@@ -178,13 +179,75 @@ func (c *Client) AllowAddress(ctx context.Context, v Vault, address string) erro
 		return err
 	}
 	network["ipRules"] = raw
+	// What goes to Azure, to hold its yes against.
+	var sent firewall
+	whole, err := json.Marshal(network)
+	if err == nil {
+		err = json.Unmarshal(whole, &sent)
+	}
+	if err != nil {
+		return fmt.Errorf("could not read the firewall of %s: %w", v.Name, err)
+	}
 	var yes struct {
-		ID string `json:"id"`
+		ID         string `json:"id"`
+		Properties struct {
+			Network *firewall `json:"networkAcls"`
+		} `json:"properties"`
 	}
 	if err := c.change(once(ctx), http.MethodPatch, v.Path(), settingsVersion, map[string]any{"properties": map[string]any{"networkAcls": network}}, &yes); err != nil {
 		return err
 	}
-	return named(yes.ID)
+	// Azure's yes is the vault as it is now. One that names something else is
+	// not Azure's, or not to this change. The firewall went as a whole, so if
+	// the one that came back lacks a rule, that rule may be gone.
+	err = named(yes.ID)
+	switch now := yes.Properties.Network; {
+	case err != nil:
+	case !answers(yes.ID, v.Path()):
+		err = &finding{Unsure, "the answer was a yes about something else than " + v.Name}
+	case now != nil && !now.has(sent):
+		err = &finding{Unsure, "Azure said yes, but the firewall that came back with it lacks a rule that was sent"}
+	}
+	if err != nil {
+		// Nobody knows then what the firewall has, and only a look at it tells.
+		return &finding{Unsure, err.Error() + ". Look at the firewall of " + v.Name + " in the Azure portal"}
+	}
+	return nil
+}
+
+// firewall is what a vault's firewall lets in: ranges of addresses, and
+// subnets of Azure's virtual networks.
+type firewall struct {
+	Ranges  []ipRange `json:"ipRules"`
+	Subnets []subnet  `json:"virtualNetworkRules"`
+}
+
+type (
+	ipRange struct {
+		Value string `json:"value"`
+	}
+	subnet struct {
+		ID string `json:"id"`
+	}
+)
+
+// has tells whether the firewall has every rule of another one. An address is
+// the same range with its length and without, and Azure writes the same
+// subnet in other letters at times.
+func (f firewall) has(all firewall) bool {
+	for _, want := range all.Ranges {
+		if !slices.ContainsFunc(f.Ranges, func(r ipRange) bool {
+			return strings.TrimSuffix(r.Value, "/32") == strings.TrimSuffix(want.Value, "/32")
+		}) {
+			return false
+		}
+	}
+	for _, want := range all.Subnets {
+		if !slices.ContainsFunc(f.Subnets, func(s subnet) bool { return strings.EqualFold(s.ID, want.ID) }) {
+			return false
+		}
+	}
+	return true
 }
 
 // decode leaves to alone if there is nothing to read.

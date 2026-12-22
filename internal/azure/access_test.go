@@ -322,6 +322,95 @@ func TestAllowAddressKeepsWhatIsThere(t *testing.T) {
 	}
 }
 
+// Azure's yes to a new firewall is the vault as it is now. A yes that names
+// something else, or nothing, is not Azure's or not to this change. Nor is one
+// whose firewall lacks the new rule or one that was there before: the firewall
+// goes as a whole, so that rule may be gone, and with it the people who need
+// it. Nobody knows then what the firewall has, so nothing is sent again, and
+// the error says where to look at it.
+func TestAllowAddressNeedsAYesAboutTheFirewall(t *testing.T) {
+	const own = "/subscriptions/00000000-0000-0000-0000-00000000000a/resourceGroups/RG-Shared/providers/Microsoft.KeyVault/vaults/myvault"
+	const look = ". Look at the firewall of myvault in the Azure portal"
+	const other = "the answer was a yes about something else than myvault" + look
+	const lacks = "Azure said yes, but the firewall that came back with it lacks a rule that was sent" + look
+	office := map[string]any{"value": "198.51.100.0/24", "comment": "the office"}
+	sent := []any{office, rule("192.0.2.1/32"), rule("203.0.113.7/32")}
+	without := func(key string) map[string]any {
+		n := network(sent...)
+		delete(n, key)
+		return n
+	}
+	subnets := func(ids ...string) map[string]any {
+		n := network(sent...)
+		rules := []any{}
+		for _, id := range ids {
+			rules = append(rules, map[string]any{"id": id})
+		}
+		n["virtualNetworkRules"] = rules
+		return n
+	}
+	for name, tt := range map[string]struct {
+		id       string
+		firewall map[string]any
+		says     string // nothing if the yes is clear
+	}{
+		"the vault and its firewall":            {own, network(sent...), ""},
+		"the same in other letters":             {strings.ToUpper(own), subnets("/SUBSCRIPTIONS/X/SUBNETS/Y"), ""},
+		"addresses without their length":        {own, network(office, rule("192.0.2.1"), rule("203.0.113.7")), ""},
+		"more rules than were sent":             {own, network(append(sent, rule("192.0.2.2/32"))...), ""},
+		"the vault without its firewall":        {own, nil, ""},
+		"another vault":                         {strings.Replace(own, "myvault", "other", 1), network(sent...), other},
+		"a vault whose name begins the same":    {own + "2", network(sent...), other},
+		"a vault of that name elsewhere":        {strings.Replace(own, "RG-Shared", "rg-other", 1), network(sent...), other},
+		"something of the vault":                {own + "/accessPolicies/", network(sent...), other},
+		"nothing":                               {"", network(sent...), "the answer was a yes that does not say to what" + look},
+		"a firewall without the new rule":       {own, network(sent[:2]...), lacks},
+		"a firewall with a wider rule for it":   {own, network(office, rule("192.0.2.1/32"), rule("203.0.113.0/24")), lacks},
+		"a firewall without an old rule":        {own, network(office, rule("203.0.113.7/32")), lacks},
+		"a firewall without the first old rule": {own, network(sent[1:]...), lacks},
+		"a firewall with no rules":              {own, network(), lacks},
+		"a firewall without a list of rules":    {own, without("ipRules"), lacks},
+		"a firewall without its subnet":         {own, subnets(), lacks},
+		"a firewall with another subnet":        {own, subnets("/subscriptions/x/subnets/z"), lacks},
+		"a firewall without a list of subnets":  {own, without("virtualNetworkRules"), lacks},
+		"a firewall with nothing in it":         {own, map[string]any{}, lacks},
+	} {
+		v := vault("myvault")
+		v.Network = network(office, rule("192.0.2.1/32"))
+		client, az, known := listed(t, v)
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method != http.MethodPatch {
+				return false
+			}
+			properties := map[string]any{}
+			if tt.firewall != nil {
+				properties["networkAcls"] = tt.firewall
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": tt.id, "name": "myvault", "properties": properties})
+			return true
+		}
+		err := client.AllowAddress(t.Context(), known, fakeazure.Address)
+		switch p := Explain(err); {
+		case tt.says == "" && err != nil:
+			t.Errorf("%s: got %v", name, err)
+		case tt.says != "" && (p == nil || p.Reason != Unsure || p.Intercepted || p.Message != tt.says):
+			t.Errorf("%s: got %+v", name, p)
+		}
+		if c := changes(az); len(c) != 1 {
+			t.Errorf("%s: sent %v", name, c)
+		}
+	}
+	// A firewall whose subnets nobody can read stays as it is: there would be
+	// nothing to hold Azure's yes against.
+	v := vault("myvault")
+	v.Network = network()
+	v.Network["virtualNetworkRules"] = "all of them"
+	client, az, known := listed(t, v)
+	if err := client.AllowAddress(t.Context(), known, fakeazure.Address); err == nil || !strings.Contains(err.Error(), "could not read the firewall of myvault") || len(changes(az)) != 0 {
+		t.Errorf("got %v, and sent %v", err, changes(az))
+	}
+}
+
 // Azure takes a few minutes, and an impatient user should not fill the list.
 func TestAllowAddressOnlyOnce(t *testing.T) {
 	for _, existing := range []string{"203.0.113.7/32", "203.0.113.7", "203.0.113.0/24"} {
