@@ -59,6 +59,36 @@ func indefinite(file []byte) []byte {
 	return slices.Concat([]byte{0x30, 0x80}, whole.Bytes, []byte{0, 0})
 }
 
+// part is one piece of DER: its tag, how long it is, and what is in it.
+func part(tag byte, in ...[]byte) []byte {
+	all := bytes.Join(in, nil)
+	switch n := len(all); {
+	case n < 1<<7:
+		return append([]byte{tag, byte(n)}, all...)
+	case n < 1<<8:
+		return append([]byte{tag, 0x81, byte(n)}, all...)
+	default:
+		return append([]byte{tag, 0x82, byte(n >> 8), byte(n)}, all...)
+	}
+}
+
+// oid is the DER of an object identifier.
+func oid(numbers ...int) []byte { return must(asn1.Marshal(asn1.ObjectIdentifier(numbers))) }
+
+// alternativeNames is the extension of a certificate that says what else it
+// is for, with these names in it.
+func alternativeNames(names ...[]byte) []pkix.Extension {
+	return []pkix.Extension{{Id: asn1.ObjectIdentifier{2, 5, 29, 17}, Value: part(0x30, names...)}}
+}
+
+// A certificate can be for a user of a domain, for a name in a directory and
+// for a thing with a number, and Go reads none of those.
+var (
+	userOfADomain    = part(0xa0, oid(1, 3, 6, 1, 4, 1, 311, 20, 2, 3), part(0xa0, part(0x0c, []byte("admin@contoso.com"))))
+	nameInADirectory = part(0xa4, must(asn1.Marshal(pkix.Name{CommonName: "Domain Admin"}.ToRDNSequence())))
+	thingWithANumber = part(0x88, oid(1, 2, 3, 4)[2:])
+)
+
 // thumbprint is how Strongroom shows the SHA-256 of a certificate.
 func thumbprint(c *x509.Certificate) string {
 	sum := sha256.Sum256(c.Raw)
@@ -141,8 +171,55 @@ func TestOpenCertificate(t *testing.T) {
 	})
 	got, err := OpenCertificate(t.Context(), []byte(asPEM(key, named)), "")
 	names := []string{"shop.contoso.com", "*.contoso.com", "192.0.2.7", "2001:db8::7", "ada@contoso.com", "spiffe://contoso.com/shop"}
-	if err != nil || got.Subject != `CN=shop.contoso.com,O=Contoso\, Ltd.,C=HU` || !slices.Equal(got.Names, names) || !got.NotBefore.Equal(t0.AddDate(-2, 0, 0)) || !got.NotAfter.Equal(t0.AddDate(-1, 0, 0)) {
+	if err != nil || got.Subject != `CN=shop.contoso.com,O=Contoso\, Ltd.,C=HU` || !slices.Equal(got.Names, names) || got.Unread != 0 || !got.NotBefore.Equal(t0.AddDate(-2, 0, 0)) || !got.NotAfter.Equal(t0.AddDate(-1, 0, 0)) {
 		t.Errorf("got %+v, %v", got, err)
+	}
+
+	// The subject is told whole. Go keeps the last of several common names,
+	// and what shows a certificate elsewhere may show the first, so one of
+	// them could say what the other hides.
+	cn, o := asn1.ObjectIdentifier{2, 5, 4, 3}, asn1.ObjectIdentifier{2, 5, 4, 10}
+	for want, subject := range map[string]pkix.RDNSequence{
+		"CN=harmless.example,CN=login.contoso.com":       {{{Type: cn, Value: "login.contoso.com"}}, {{Type: cn, Value: "harmless.example"}}},
+		"O=Contoso+CN=a.example+CN=b.example,O=Fabrikam": {{{Type: o, Value: "Fabrikam"}}, {{Type: cn, Value: "a.example"}, {Type: o, Value: "Contoso"}, {Type: cn, Value: "b.example"}}},
+		"CN=\\,O=x,1.2.3.4=x,CN=\\ a":                    {{{Type: cn, Value: " a"}}, {{Type: asn1.ObjectIdentifier{1, 2, 3, 4}, Value: "x"}}, {{Type: cn, Value: ",O=x"}}},
+		"":                                               {},
+	} {
+		c := signed(key, func(c *x509.Certificate) {
+			c.RawSubject = must(asn1.Marshal(subject))
+			c.DNSNames = []string{"shop.contoso.com"} // a certificate without a subject needs a name
+		})
+		if got, err := OpenCertificate(t.Context(), []byte(asPEM(key, c)), ""); err != nil || got.Subject != want {
+			t.Errorf("got the subject %q, %v, want %q", got.Subject, err, want)
+		}
+	}
+
+	// Go reads the names that are hosts, addresses, mail and URIs. A
+	// certificate can be for others as well, and those are counted, so that
+	// nobody is told that there are none.
+	host := part(0x82, []byte("shop.contoso.com"))
+	for name, tt := range map[string]struct {
+		names  [][]byte
+		read   []string
+		unread int
+	}{
+		"a user of a domain":            {[][]byte{userOfADomain}, []string{}, 1},
+		"a name in a directory":         {[][]byte{nameInADirectory}, []string{}, 1},
+		"a thing with a number":         {[][]byte{thingWithANumber}, []string{}, 1},
+		"all of them and a host":        {[][]byte{userOfADomain, host, nameInADirectory, thingWithANumber}, []string{"shop.contoso.com"}, 3},
+		"a host in a form of its own":   {[][]byte{part(0xa2, []byte("shop.contoso.com"))}, []string{}, 1},
+		"what is no name at all":        {[][]byte{part(0x0c, []byte("shop.contoso.com")), host}, []string{"shop.contoso.com"}, 1},
+		"hosts alone":                   {[][]byte{host, part(0x82, []byte("*.contoso.com"))}, []string{"shop.contoso.com", "*.contoso.com"}, 0},
+		"an address and a mail as well": {[][]byte{part(0x87, []byte{192, 0, 2, 7}), part(0x81, []byte("ada@contoso.com")), part(0x86, []byte("spiffe://contoso.com/shop"))}, []string{"192.0.2.7", "ada@contoso.com", "spiffe://contoso.com/shop"}, 0},
+	} {
+		c := signed(key, func(c *x509.Certificate) { c.ExtraExtensions = alternativeNames(tt.names...) })
+		if got, err := OpenCertificate(t.Context(), []byte(asPEM(key, c)), ""); err != nil || !slices.Equal(got.Names, tt.read) || got.Unread != tt.unread {
+			t.Errorf("%s: got the names %q and %d more, %v", name, got.Names, got.Unread, err)
+		}
+	}
+	// A certificate without that extension has no names.
+	if got, err := OpenCertificate(t.Context(), []byte(asPEM(key, signed(key, nil))), ""); err != nil || len(got.Names) != 0 || got.Unread != 0 {
+		t.Errorf("got the names %q and %d more, %v", got.Names, got.Unread, err)
 	}
 }
 
@@ -252,6 +329,13 @@ func TestOpenCertificateRefuses(t *testing.T) {
 		"a PFX with a short RSA key":      {must(pkcs12.Modern.Encode(short, shortCert, nil, "")), "an RSA key of 1024 bits. Key Vault takes"},
 		"PEM with a key on another curve": {[]byte(asPEM(small, smallCert)), "an EC key on the curve P-224. Key Vault takes an RSA key of 2048, 3072 or 4096 bits, and an EC key on the curve P-256, P-384, P-521 or P-256K"},
 		"a PFX with a key on that curve":  {must(pkcs12.Modern.Encode(small, smallCert, nil, "")), "an EC key on the curve P-224. Key Vault takes"},
+		// Go reads the names of a certificate up to where their list ends, and
+		// leaves what comes after that. Strongroom does not count names that
+		// it cannot be sure of.
+		"PEM with names after their end": {[]byte(asPEM(key, signed(key, func(c *x509.Certificate) {
+			c.ExtraExtensions = alternativeNames(part(0x82, []byte("shop.contoso.com")))
+			c.ExtraExtensions[0].Value = append(c.ExtraExtensions[0].Value, part(0x30, userOfADomain)...)
+		}))), "cannot read everything that the certificate in the file is for"},
 		// What looks like a part and cannot be read is not left out in silence,
 		// and neither is a part that is no certificate and no private key.
 		"PEM with a damaged certificate":    {[]byte(asPEM(key, cert) + strings.Replace(asPEM(nil, many[0]), "\nM", "\n!", 1)), "a part that Strongroom cannot read"},
@@ -281,6 +365,11 @@ func TestOpenCertificateRefuses(t *testing.T) {
 	_, err := OpenCertificate(t.Context(), must(pkcs12.Passwordless.Encode(key, cert, nil, "")), "hunter2")
 	if p := Explain(err); p == nil || p.Reason != Other || !strings.Contains(p.Message, "cannot read the file as a PFX file") || strings.Contains(p.Message, "hunter2") {
 		t.Errorf("a PFX without a check for its password: got %+v", p)
+	}
+	// Go has read the subject of every certificate that it hands on. Should it
+	// ever hand on one that Strongroom cannot read, that is no subject either.
+	if subject, _, ok := told(&x509.Certificate{RawSubject: part(0x30, part(0x31, part(0x30, oid(2, 5, 4, 3))))}); ok {
+		t.Errorf("a subject that cannot be read is told as %q", subject)
 	}
 	// Ten certificates are not too many.
 	if got, err := OpenCertificate(t.Context(), []byte(asPEM(key, append([]*x509.Certificate{cert}, many[1:]...)...)), ""); err != nil || got.Others != 9 {

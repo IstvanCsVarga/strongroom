@@ -274,8 +274,9 @@ func (s *Service) ImportCertificate(ctx context.Context, vault, name, password s
 // the certificate says about itself is made up by whoever made the file. So
 // it stands in quotes that it cannot end, and only where all of it can be
 // seen and has an end: see azure.Shown. What cannot be shown is left out, and
-// the question says that. When the certificate is valid and its thumbprint
-// are Strongroom's own words.
+// the question says that, so it never says that a certificate has no names
+// when it has some. When the certificate is valid and its thumbprint are
+// Strongroom's own words.
 func described(file azure.Importable) string {
 	var shown []string
 	for _, name := range file.Names {
@@ -283,8 +284,9 @@ func described(file azure.Importable) string {
 			shown = append(shown, strconv.Quote(name))
 		}
 	}
+	// A name of a kind that Strongroom does not read cannot be shown either.
 	names := "no other names"
-	switch hidden := len(file.Names) - len(shown); {
+	switch hidden := len(file.Names) - len(shown) + file.Unread; {
 	case len(shown) > 0 && hidden > 0:
 		names = fmt.Sprintf("the names %s and %d that cannot be shown here", some(shown), hidden)
 	case len(shown) > 0:
@@ -294,7 +296,7 @@ func described(file azure.Importable) string {
 	}
 	var text string
 	switch {
-	case file.Subject == "" && len(file.Names) == 0:
+	case file.Subject == "" && len(file.Names)+file.Unread == 0:
 		text = "The file gives the certificate no subject and no names."
 	case file.Subject == "":
 		text = "The file gives the certificate no subject, and says that it is for " + names + "."

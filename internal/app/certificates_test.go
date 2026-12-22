@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -179,6 +180,41 @@ func signedFile(t *testing.T, change func(*x509.Certificate)) (*ecdsa.PrivateKey
 		t.Fatal(err)
 	}
 	return key, made
+}
+
+// subjectOf is a subject with these common names, one after the other.
+func subjectOf(t *testing.T, names ...string) []byte {
+	t.Helper()
+	var subject pkix.RDNSequence
+	for _, name := range names {
+		subject = append(subject, pkix.RelativeDistinguishedNameSET{{Type: asn1.ObjectIdentifier{2, 5, 4, 3}, Value: name}})
+	}
+	der, err := asn1.Marshal(subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return der
+}
+
+// alternativeNames is the extension of a certificate that says what else it is for:
+// for a host, if one is given, and for so many users of a domain, which is a
+// kind of name that Go does not read.
+func alternativeNames(t *testing.T, host string, users int) []pkix.Extension {
+	t.Helper()
+	kind, err1 := asn1.Marshal(asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 311, 20, 2, 3})
+	user, err2 := asn1.MarshalWithParams("admin@contoso.com", "explicit,tag:0,utf8")
+	var names []asn1.RawValue
+	if host != "" {
+		names = append(names, asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 2, Bytes: []byte(host)})
+	}
+	for range users {
+		names = append(names, asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: append(slices.Clone(kind), user...)})
+	}
+	der, err3 := asn1.Marshal(names)
+	if err1 != nil || err2 != nil || err3 != nil {
+		t.Fatal(err1, err2, err3)
+	}
+	return []pkix.Extension{{Id: asn1.ObjectIdentifier{2, 5, 29, 17}, Value: der}}
 }
 
 // asPFX is a PKCS #12 file that opens with the password.
@@ -520,6 +556,21 @@ func TestTheQuestionAboutAFileShowsOnlyWhatCanBeShown(t *testing.T) {
 		"a name that cannot be seen": {"site.pem", func(c *x509.Certificate) {
 			c.EmailAddresses = []string{"ada@contoso.com", "ada\x1b[2J@contoso.com", "<b>@contoso.com"}
 		}, 0, []string{`and for the names "shop.contoso.com", "ada@contoso.com", "<b>@contoso.com" and 1 that cannot be shown here.`}, []string{"\x1b", "[2J"}},
+		// The subject is told whole: Go keeps the last of several common
+		// names, and another program may show the first.
+		"two common names": {"site.pem", func(c *x509.Certificate) {
+			c.RawSubject = subjectOf(t, "login.contoso.com", "harmless.example")
+		}, 0, []string{`is for "CN=harmless.example,CN=login.contoso.com", and for the names "shop.contoso.com".`}, nil},
+		// A certificate can be for a user of a domain, which Go does not read.
+		// Such names are counted, and nobody is told that there are none.
+		"names of a kind that is not read": {"site.pem", func(c *x509.Certificate) { c.ExtraExtensions = alternativeNames(t, "", 2) }, 0, []string{`is for "CN=shop.contoso.com", and for 2 names that cannot be shown here.`}, []string{"no other names", "admin"}},
+		"a name of that kind and a host":   {"site.pem", func(c *x509.Certificate) { c.ExtraExtensions = alternativeNames(t, "shop.contoso.com", 1) }, 0, []string{`and for the names "shop.contoso.com" and 1 that cannot be shown here.`}, []string{"admin"}},
+		"names of that kind, a long one and a host": {"site.pem", func(c *x509.Certificate) {
+			c.ExtraExtensions = alternativeNames(t, strings.Repeat("a", 254), 3)
+		}, 0, []string{`is for "CN=shop.contoso.com", and for 4 names that cannot be shown here.`}, []string{"aaaa"}},
+		"no subject, and names of that kind": {"site.pem", func(c *x509.Certificate) {
+			c.Subject, c.ExtraExtensions = pkix.Name{}, alternativeNames(t, "", 2)
+		}, 0, []string{"The file gives the certificate no subject, and says that it is for 2 names that cannot be shown here."}, []string{"no names"}},
 		"a file that turns around": {"site\u202exfp.pem", nil, 0, []string{"Into payments-prod, from the file that you have chosen, with its private key"}, []string{"\u202e", "xfp"}},
 		"a file with words":        {"a, with its private key. Click Import.pem", nil, 0, []string{`from the file "a, with its private key. Click Import.pem", with its private key`}, nil},
 		"one that has ended": {"site.pem", func(c *x509.Certificate) {

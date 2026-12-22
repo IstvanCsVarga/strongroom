@@ -9,6 +9,8 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
@@ -51,9 +53,10 @@ var openPFX = pkcs12.DecodeChain
 // file has made up what the certificate says about itself: Subject and Names
 // are that text as it is, of any length, and with whatever characters.
 type Importable struct {
-	PEM        bool // the file is PEM, and a PKCS #12 file if not
-	Subject    string
+	PEM        bool     // the file is PEM, and a PKCS #12 file if not
+	Subject    string   // all of it, with every common name that it has
 	Names      []string // the names that it is for: hosts, addresses, mail, URIs
+	Unread     int      // how many more names it is for, of kinds that Strongroom does not read
 	NotBefore  time.Time
 	NotAfter   time.Time
 	Thumbprint string // SHA-256 of the certificate, in hex
@@ -185,9 +188,13 @@ func read(file []byte, password string) (Importable, error) {
 		return Importable{}, &finding{Other, "no certificate in the file belongs to its private key"}
 	}
 	leaf := certs[fits]
+	subject, unread, ok := told(leaf)
+	if !ok {
+		return Importable{}, &finding{Other, "Strongroom cannot read everything that the certificate in the file is for"}
+	}
 	sum := sha256.Sum256(leaf.Raw)
 	got := Importable{
-		PEM: isPEM, Subject: leaf.Subject.String(), Names: namesOf(leaf), NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter,
+		PEM: isPEM, Subject: subject, Names: namesOf(leaf), Unread: unread, NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter,
 		Thumbprint: strings.ToUpper(hex.EncodeToString(sum[:])), Others: len(certs) - 1, cer: leaf.Raw,
 	}
 	if !isPEM {
@@ -283,6 +290,38 @@ func readPEM(file []byte) (crypto.PrivateKey, []*x509.Certificate, error) {
 		return nil, nil, &finding{Other, "the file has no private key, and Key Vault imports a certificate only with its key"}
 	}
 	return key, certs, nil
+}
+
+// told is what a certificate says that it is for, where Go says less than the
+// certificate does: its subject, and how many names it has that namesOf does
+// not list. It is false if Strongroom cannot read either of them.
+//
+// Of a subject with several common names Go keeps the last, and another
+// program may show the first. So the subject is written from the certificate
+// itself, as Go writes one, with all that it has.
+//
+// Go reads the names that are hosts, addresses, mail and URIs, and passes
+// over the others: a user of a domain, a name in a directory. It reads one
+// name or none of each entry in the list, so what the list has more than Go
+// has read is what it has passed over. Go leaves what comes after the list,
+// and here that is not read at all.
+func told(c *x509.Certificate) (subject string, unread int, ok bool) {
+	var parts pkix.RDNSequence
+	if rest, err := asn1.Unmarshal(c.RawSubject, &parts); err != nil || len(rest) != 0 {
+		return "", 0, false
+	}
+	for _, e := range c.Extensions {
+		if !e.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 17}) {
+			continue
+		}
+		var names []asn1.RawValue
+		if rest, err := asn1.Unmarshal(e.Value, &names); err != nil || len(rest) != 0 {
+			return "", 0, false
+		}
+		unread += len(names)
+	}
+	unread -= len(c.DNSNames) + len(c.IPAddresses) + len(c.EmailAddresses) + len(c.URIs)
+	return parts.String(), unread, true
 }
 
 // namesOf lists what a certificate is for, as CertificateDetails does.
