@@ -1,6 +1,7 @@
 import { useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Target } from "./address";
 import { service } from "./api";
+import { CompareDialog } from "./CompareDialog";
 import { AppContext } from "./context";
 import { Behind } from "./Dialog";
 import { enter, shortcut, useKeys, useLoad } from "./hooks";
@@ -27,6 +28,7 @@ export function Workspace({ notices }: { notices: ReactNode }) {
   const [inside, setInside] = useState<string | null>(null); // what to find in all vaults
   const [left, setLeft] = useState(0); // how often that was given up
   const [copied, setCopied] = useState({ to: "", times: 0 }); // the vault that secrets were copied to last
+  const [compared, compare] = useState(""); // the vault that is compared from the list of vaults
   const [menu, setMenu] = useState<{ tab: string; at: At } | null>(null); // of a tab
   const search = useRef<HTMLInputElement>(null);
   const inView = useRef(active); // for what is called long after it was made
@@ -68,6 +70,7 @@ export function Workspace({ notices }: { notices: ReactNode }) {
     setGoal((old) => (old && gone.includes(old.vault) ? { ...old, vault: "" } : old)); // the user is done with it
     setMenu((old) => (old && gone.includes(old.tab) ? null : old)); // or all the tabs that are left would be its others
   };
+  const arrived = (to: string) => setCopied((old) => ({ to: to.toLowerCase(), times: old.times + 1 }));
   // The first thing to do, also after the last tab is closed, is to open a vault.
   useEffect(() => {
     if (!active) search.current?.focus();
@@ -98,7 +101,7 @@ export function Workspace({ notices }: { notices: ReactNode }) {
 
   return (
     <div className="workspace">
-      <Sidebar vaults={vaults} tabs={tabs} active={active} open={open} search={search} ask={setDialog} look={setInside} />
+      <Sidebar vaults={vaults} tabs={tabs} active={active} open={open} search={search} ask={setDialog} look={setInside} compare={(name) => compare(name.toLowerCase())} />
       <main>
         <div className="tabs" role="tablist" aria-label="Open vaults" onKeyDown={keys}>
           {tabs.map((tab) => (
@@ -134,12 +137,14 @@ export function Workspace({ notices }: { notices: ReactNode }) {
               vault={vaults.value && (vaults.value.find((v) => v.name.toLowerCase() === tab) ?? null)}
               vaults={vaults.value ?? []}
               stale={copied.to === tab ? copied.times : 0}
-              copied={(to) => setCopied((old) => ({ to: to.toLowerCase(), times: old.times + 1 }))}
+              copied={arrived}
               active={tab === active}
               visits={visits}
               goal={goal?.vault === tab ? goal : null}
             />
           ))}
+          {/* The dialog that an open vault has a button for. It is a vault's dialog as that one is, so it is in main with it. */}
+          {compared && <CompareDialog vault={compared} vaults={vaults.value ?? []} changed={arrived} close={() => compare("")} />}
         </Behind.Provider>
         {!active && (
           <div className="empty">

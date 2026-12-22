@@ -579,7 +579,7 @@ test("a right click on a vault offers what the buttons do, and does not open the
   await screen.findByRole("button", { name: "payments-prod" });
   await rightClick(user, vault("payments-prod"));
   expect(screen.getByRole("menu", { name: "payments-prod" })).toBeTruthy();
-  expect(entries()).toEqual(["Open", "Pin", "Copy name", "Copy address", "Open in the Azure portal", "Look inside all vaults"]);
+  expect(entries()).toEqual(["Open", "Pin", "Copy name", "Copy address", "Compare with another vault…", "Open in the Azure portal", "Look inside all vaults"]);
   expect(within(menu()!).getAllByRole("separator")).toHaveLength(3);
   expect(tabs()).toEqual([]);
   expect(go.Items).not.toHaveBeenCalled();
@@ -680,7 +680,7 @@ test("a vault that Azure does not list has no entry for the portal", async () =>
   const user = start();
   await screen.findByRole("button", { name: "payments-prod" });
   await rightClick(user, vault("build-agents"));
-  expect(entries()).toEqual(["Open", "Unpin", "Copy name", "Copy address", "Look inside all vaults"]);
+  expect(entries()).toEqual(["Open", "Unpin", "Copy name", "Copy address", "Compare with another vault…", "Look inside all vaults"]);
 });
 
 // A pin is kept for all tenants, and the page can pin any name. Go copies the name and
@@ -710,12 +710,81 @@ test("the name and the address of a pinned vault that Azure does not list are co
   expect(go.CopyAddress.mock.calls).toEqual([["Build-Agents", Kind.$zero, "", "", false]]);
 });
 
+test("the menu of a vault compares it with another one, as the button of an open vault does, and does not open it", async () => {
+  const user = await open("payments-prod");
+  await rightClick(user, vault("web-prod"));
+  await user.click(entry("Compare with another vault…"));
+  expect(menu()).toBeNull();
+  const box = () => within(screen.getByRole("dialog", { name: "Compare web-prod with another vault" }));
+  const other = box().getByRole<HTMLSelectElement>("combobox", { name: "With" });
+  expect([...other.options].map((o) => o.text)).toEqual(["Choose a vault", "payments-prod", "sandbox"]);
+  expect(tabs()).toEqual(["payments-prod (open)"]);
+  expect(go.Items).not.toHaveBeenCalledWith("web-prod", expect.anything(), expect.anything());
+  await user.selectOptions(other, "payments-prod");
+  await user.click(box().getByRole("button", { name: "Compare" }));
+  await waitFor(() => expect(box().getByRole("status").textContent).toBe("No secrets are in both vaults, 1 only in web-prod and 3 only in payments-prod."));
+  expect(go.Compare).toHaveBeenCalledExactlyOnceWith("web-prod", "payments-prod");
+  // What it copies from there shows in the open vault that it goes to, as after a comparison that this one has begun.
+  await user.click(box().getByRole("button", { name: "Copy 1 to payments-prod…" }));
+  await user.click(within(screen.getByRole("dialog", { name: "Copy 1 secret from web-prod" })).getByRole("button", { name: "Copy" }));
+  await waitFor(() => expect(go.CopySecrets).toHaveBeenCalledExactlyOnceWith("web-prod", ["cookie-key"], "payments-prod", ""));
+  await user.click(await within(screen.getByRole("dialog", { name: "Copy 1 secret from web-prod" })).findByRole("button", { name: "Done" }));
+  await user.click(box().getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(await row("cookie-key")).toBeTruthy();
+  expect(tabs()).toEqual(["payments-prod (open)"]);
+  // It is the dialog that the button of the vault opens, once that is open.
+  await user.click(vault("web-prod"));
+  await user.click(await screen.findByRole("button", { name: "Compare secrets with another vault" }));
+  expect(screen.getByRole("dialog", { name: "Compare web-prod with another vault" })).toBeTruthy();
+});
+
+// Go compares vaults that the window may reach: those that Azure lists here, and those that the user has opened.
+test("a pinned vault that Azure does not list is compared once it is open", async () => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["Build-Agents"] });
+  const user = start();
+  await screen.findByRole("button", { name: "payments-prod" });
+  await rightClick(user, vault("Build-Agents"));
+  const compare = entry("Compare with another vault…");
+  expect(compare.getAttribute("aria-disabled")).toBe("true");
+  expect(compare.title).toBe("Azure has not listed this vault for you in this tenant. Open it first.");
+  await user.click(compare);
+  expect(menu()).toBeTruthy();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.click(entry("Open"));
+  await waitFor(() => expect(tabs()).toEqual(["build-agents (open)"]));
+  await rightClick(user, vault("Build-Agents"));
+  expect([entry("Compare with another vault…").getAttribute("aria-disabled"), entry("Compare with another vault…").title]).toEqual([null, ""]);
+  await user.click(entry("Compare with another vault…"));
+  // A vault is written in one way here, whatever its pin calls it.
+  expect(screen.getByRole("dialog", { name: "Compare build-agents with another vault" })).toBeTruthy();
+});
+
+// It is a dialog of a vault like the one that the vault's own button opens, with values that somebody may have agreed to have read.
+test("a comparison that the menu of a vault has begun stays in sight when another vault opens meanwhile", async () => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["build-agents"] });
+  let allow!: (yes: boolean) => void;
+  go.AllowVault.mockImplementationOnce(() => new Promise((resolve) => (allow = resolve)));
+  const user = await open("payments-prod");
+  await user.click(vault("build-agents"));
+  await rightClick(user, vault("web-prod"));
+  await user.click(entry("Compare with another vault…"));
+  const dialog = screen.getByRole("dialog", { name: "Compare web-prod with another vault" });
+  const other = within(dialog).getByRole("combobox", { name: "With" });
+  other.focus();
+  await act(async () => allow(true));
+  expect(tabs()).toEqual(["payments-prod (open)", "build-agents, not looked at yet"]);
+  expect(screen.getByRole("dialog", { name: "Compare web-prod with another vault" })).toBe(dialog);
+  expect(focused()).toBe(other);
+  expect(within(dialog).getByText("build-agents is open in its tab.")).toBeTruthy();
+});
+
 test("without a list of vaults there is nothing to look inside", async () => {
   go.Settings.mockResolvedValue({ ...settings, pins: ["build-agents"] });
   go.Vaults.mockResolvedValue([]);
   const user = start();
   await rightClick(user, await screen.findByRole("button", { name: "build-agents" }));
-  expect(entries()).toEqual(["Open", "Unpin", "Copy name", "Copy address"]);
+  expect(entries()).toEqual(["Open", "Unpin", "Copy name", "Copy address", "Compare with another vault…"]);
 });
 
 test("the menu of a vault looks inside all vaults for what was typed, as the button does", async () => {
