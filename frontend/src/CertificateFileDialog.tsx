@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState, type FormEvent } from "react";
+import { useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Kind, problem, Reason, service, tried, until, type CertificateFile, type Problem } from "./api";
 import { AppContext } from "./context";
 import { Dialog } from "./Dialog";
@@ -9,6 +9,9 @@ import { typed } from "./Sidebar";
 import { roleFor, Trouble } from "./Trouble";
 
 type Props = Doubts & { vault: string };
+
+/** start is what a file is called, for a sentence: all of it, or how it begins. Whoever made the file has chosen its name, and Go lets 255 characters through. */
+const start = (name: string, most = 60) => ([...name].length > most ? `${[...name].slice(0, most).join("")}…` : name);
 
 /**
  * CertificateFileDialog is where people choose a file that holds a certificate with its private key, and say what
@@ -24,7 +27,9 @@ export function CertificateFileDialog(props: Props) {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState<"" | "choosing" | "sending">("");
   const [trouble, setTrouble] = useState<{ problem: Problem; at?: "name" | "password" } | null>(null); // what went wrong, and at which field if it is about one
-  const [note, setNote] = useState(""); // what has become of the file without the user's doing, for the line of the dialog
+  // What has become of the file that the dialog showed, where the user is not at it: the keyboard is on a button
+  // then, and a screen reader hears what the line of the dialog says.
+  const [note, setNote] = useState<ReactNode>("");
   const asking = useRef<AbortController>(null);
   const chooser = useRef<HTMLButtonElement>(null);
   const submit = useRef<HTMLButtonElement>(null);
@@ -65,6 +70,9 @@ export function CertificateFileDialog(props: Props) {
         setBusy("");
         if (!chosen) return; // nobody has chosen one, and Go keeps what it has
         setFile(chosen);
+        // The first file takes the keyboard to the name. One that takes the place of another leaves it on the button.
+        const called = chosen.file ? <>The file is <bdi>{start(chosen.file)}</bdi> now</> : "Another file is chosen now";
+        if (file) setNote(<>{called}, and {chosen.needsPassword ? "the field for its password is empty" : "it needs no password"}.</>);
         if (fields.password.current) fields.password.current.value = ""; // which was that of the file before
         setTrouble(null); // and so was what went wrong
       },
@@ -87,6 +95,7 @@ export function CertificateFileDialog(props: Props) {
     submit.current!.focus(); // the fields are about to let go of the keyboard
     setBusy("sending");
     setTrouble(null);
+    setNote("");
     doubtful.begin();
     const stop = (asking.current = new AbortController());
     until(stop.signal, service.ImportCertificate(vault, name, fields.password.current?.value ?? "")).then(
@@ -141,22 +150,12 @@ export function CertificateFileDialog(props: Props) {
               </button>
             </fieldset>
             <fieldset disabled={!!busy}>
-              <Field label="Name" hint="What the certificate is called in the vault.">
-                {(field) => (
-                  <>
-                    <input {...field} {...typed} ref={fields.name} required pattern="[0-9A-Za-z\-]{1,127}" title="Letters, digits and hyphens" value={name} onChange={(e) => setName(e.target.value)} />
-                    {trouble?.at === "name" && alert}
-                  </>
-                )}
+              <Field label="Name" hint="What the certificate is called in the vault." error={trouble?.at === "name" && alert}>
+                {(field) => <input {...field} {...typed} ref={fields.name} required pattern="[0-9A-Za-z\-]{1,127}" title="Letters, digits and hyphens" value={name} onChange={(e) => setName(e.target.value)} />}
               </Field>
               {file.needsPassword && (
-                <Field label="Password" hint="It opens the file. It goes to Azure with the file, and Strongroom does not keep it.">
-                  {(field) => (
-                    <>
-                      <input {...field} {...typed} ref={fields.password} type="password" required />
-                      {trouble?.at === "password" && alert}
-                    </>
-                  )}
+                <Field label="Password" hint="It opens the file. It goes to Azure with the file, and Strongroom does not keep it." error={trouble?.at === "password" && alert}>
+                  {(field) => <input {...field} {...typed} ref={fields.password} type="password" required />}
                 </Field>
               )}
             </fieldset>
@@ -169,7 +168,11 @@ export function CertificateFileDialog(props: Props) {
           </div>
         )}
         <div className="buttons">
-          <p role="status">{busy === "choosing" ? "Waiting for you to choose a file…" : busy ? "Asking Azure…" : [note, doubtful.line].filter(Boolean).join(" ")}</p>
+          <p role="status">
+            {busy === "choosing" ? "Waiting for you to choose a file…" : busy ? "Asking Azure…" : note}
+            {!busy && note && doubtful.line && " "}
+            {!busy && doubtful.line}
+          </p>
           <button type="button" onClick={cancel}>
             Cancel
           </button>

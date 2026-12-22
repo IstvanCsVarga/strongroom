@@ -951,6 +951,98 @@ test("the name of a file is text and never markup, on one line of which a long o
   expect(name.parentElement!.className).toBe("file");
 });
 
+// The keyboard stays on the button that was pressed, so a screen reader hears nothing of the file that the dialog shows now, nor that the password is gone.
+test("the dialog says which file has taken the place of the one before, and that the field for its password is empty", async () => {
+  const user = await open("payments-prod");
+  await bring(user, "tls", secret);
+  expect(line()).toBe(""); // the first choice takes the keyboard to the name
+  offer({ file: "other.pfx" });
+  await user.click(button("Choose another file…"));
+  await waitFor(() => expect(line()).toBe("The file is other.pfx now, and the field for its password is empty."));
+  expect(written(secret)).toBe(false);
+  await user.type(field("Password"), secret);
+  offer({ file: "site.pem", kind: "pem", needsPassword: false });
+  await user.click(button("Choose another file…"));
+  await waitFor(() => expect(line()).toBe("The file is site.pem now, and it needs no password."));
+  expect(written(secret)).toBe(false);
+  // A name that cannot be shown is not made up here either, and one that reads like markup is text.
+  offer({ file: "" });
+  await user.click(button("Choose another file…"));
+  await waitFor(() => expect(line()).toBe("Another file is chosen now, and the field for its password is empty."));
+  const evil = `<img src=x onerror="document.title='owned'"><b>bold</b>.pfx`;
+  offer({ file: evil });
+  await user.click(button("Choose another file…"));
+  await waitFor(() => expect(line()).toBe(`The file is ${evil} now, and the field for its password is empty.`));
+  expect(box().getByRole("status").querySelector("bdi")!.textContent).toBe(evil); // whichever way its letters run
+  expect(document.querySelector("dialog img, dialog b")).toBeNull();
+  expect(document.title).not.toBe("owned");
+  // Whoever made the file has chosen its name, which can have 255 characters. The line has the beginning of a long one, and the dialog shows all of it above.
+  const long = `${"\u{1F512}".repeat(40)}${"x".repeat(60)}.pfx`;
+  offer({ file: long });
+  await user.click(button("Choose another file…"));
+  await waitFor(() => expect(line()).toBe(`The file is ${"\u{1F512}".repeat(40)}${"x".repeat(20)}… now, and the field for its password is empty.`));
+  expect(file()[0]).toBe(long);
+  // Whoever chooses none has the file from before, and nothing new to hear. The line is over when the import is asked for.
+  go.ChooseCertificateFile.mockResolvedValueOnce(null);
+  await user.click(button("Choose another file…"));
+  await waitFor(() => expect(off("Choose another file…")).toBe(false));
+  expect(line()).toBe("");
+  offer({ file: "other.pfx" });
+  await user.click(button("Choose another file…"));
+  await waitFor(() => expect(line()).toMatch(/^The file is other\.pfx now/));
+  await user.type(field("Password"), secret);
+  go.ImportCertificate.mockResolvedValueOnce(null); // a no to the question
+  await user.click(button("Import…"));
+  await waitFor(() => expect(off("Import…")).toBe(false));
+  expect(line()).toBe("");
+});
+
+// A screen reader reads a field with what is tied to it. The alert alone does not say which field it is about.
+test("what is wrong at a field is tied to that field, which is marked as wrong, in both dialogs for a certificate", async () => {
+  const about = (label: string) => (field(label).getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean).map((id) => document.getElementById(id)!.textContent);
+  const marked = () => [...screen.getByRole("dialog").querySelectorAll("[aria-invalid]")].map((e) => [(e as HTMLInputElement).labels![0].textContent, e.getAttribute("aria-invalid")]);
+  const user = await open("payments-prod");
+  await bring(user, "tls", secret);
+  const hint = "It opens the file. It goes to Azure with the file, and Strongroom does not keep it.";
+  expect([marked(), about("Password")]).toEqual([[], [hint]]);
+  go.ImportCertificate.mockRejectedValueOnce(trouble(Reason.WrongPassword, { message: "the password does not open the file" }));
+  await user.click(button("Import…"));
+  let alert = await box().findByRole("alert");
+  expect(marked()).toEqual([["Password", "true"]]);
+  expect(about("Password")).toEqual([alert.textContent, hint]);
+  expect(alert.textContent).toBe("That did not workThe password does not open the file");
+  go.ImportCertificate.mockRejectedValueOnce(trouble(Reason.Exists, { message: "payments-prod already has a certificate named tls. Choose another name" }));
+  await user.click(button("Import…"));
+  await waitFor(() => expect(marked()).toEqual([["Name", "true"]]));
+  alert = box().getByRole("alert");
+  expect(about("Name")).toEqual([alert.textContent, "What the certificate is called in the vault."]);
+  expect(about("Password")).toEqual([hint]);
+  expect(field("Password").value).toBe(secret); // marking a field does not touch what is in it
+  expect(written(secret)).toBe(false);
+  // What is about no field marks none.
+  go.ImportCertificate.mockRejectedValueOnce(trouble(Reason.Unreachable));
+  await user.click(button("Import…"));
+  await waitFor(() => expect(box().getByRole("alert").textContent).toMatch(/^No answer from payments-prod/));
+  expect([marked(), about("Name")]).toEqual([[], ["What the certificate is called in the vault."]]);
+  await user.click(button("Cancel"));
+  await closed();
+  // A new certificate.
+  await begin(user);
+  await user.type(field("Host names"), "10.0.0.7");
+  const hosts = "One on each line, up to 10, such as www.example.com or *.example.com. You can leave this empty.";
+  expect([marked(), about("Name"), about("Host names")]).toEqual([[], [], [hosts]]);
+  go.CreateCertificate.mockRejectedValueOnce(trouble(Reason.Other, { message: '"10.0.0.7" ends in a number, as an address does. Strongroom makes a certificate for host names, such as www.example.com' }));
+  await user.click(button("Create…"));
+  alert = await box().findByRole("alert");
+  expect(marked()).toEqual([["Host names", "true"]]);
+  expect(about("Host names")).toEqual([alert.textContent, hosts]);
+  go.CreateCertificate.mockRejectedValueOnce(trouble(Reason.Deleted));
+  await user.click(button("Create…"));
+  await waitFor(() => expect(marked()).toEqual([["Name", "true"]]));
+  expect(about("Name")).toEqual([box().getByRole("alert").textContent]);
+  expect(about("Host names")).toEqual([hosts]);
+});
+
 test("whoever chooses no file leaves the dialog as it was", async () => {
   go.ChooseCertificateFile.mockResolvedValueOnce(null);
   const user = await open("payments-prod");

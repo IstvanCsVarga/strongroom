@@ -107,24 +107,14 @@ export function CertificateDialog(props: Props) {
       <p>Strongroom makes a certificate that signs itself: no certificate authority stands behind it.</p>
       <form onSubmit={create}>
         <fieldset disabled={busy}>
-          <Field label="Name">
-            {(field) => (
-              <>
-                <input {...field} {...typed} ref={fields.name} required pattern="[0-9A-Za-z\-]{1,127}" title="Letters, digits and hyphens" value={name} onChange={(e) => setName(e.target.value)} />
-                {trouble?.at === "name" && alert}
-              </>
-            )}
+          <Field label="Name" error={trouble?.at === "name" && alert}>
+            {(field) => <input {...field} {...typed} ref={fields.name} required pattern="[0-9A-Za-z\-]{1,127}" title="Letters, digits and hyphens" value={name} onChange={(e) => setName(e.target.value)} />}
           </Field>
           <Field label="Common name" hint="Whom the certificate is for, such as www.example.com.">
             {(field) => <input {...field} {...typed} required maxLength={64} pattern="(?= *[^ ])[\p{L}\p{Nd} .\-_*@\(\)']+" title="Up to 64 letters, digits, spaces and . - _ * @ ( ) ', and not spaces alone" value={commonName} onChange={(e) => setCommonName(e.target.value)} />}
           </Field>
-          <Field label="Host names" hint={`One on each line, up to ${most}, such as www.example.com or *.example.com. You can leave this empty.`}>
-            {(field) => (
-              <>
-                <textarea {...field} {...typed} ref={fields.names} rows={3} value={names} onChange={(e) => setNames(e.target.value)} />
-                {trouble?.at === "names" && alert}
-              </>
-            )}
+          <Field label="Host names" hint={`One on each line, up to ${most}, such as www.example.com or *.example.com. You can leave this empty.`} error={trouble?.at === "names" && alert}>
+            {(field) => <textarea {...field} {...typed} ref={fields.names} rows={3} value={names} onChange={(e) => setNames(e.target.value)} />}
           </Field>
           <Field label="Valid for, in months" hint="From 1 to 120.">
             {(field) => <input {...field} type="number" required min={1} max={120} value={months} onChange={(e) => setMonths(e.target.value)} />}
