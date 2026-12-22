@@ -55,7 +55,8 @@ type Options struct {
 	FromStore bool
 	Quit      func()
 	// OpenTerminal starts the system's own terminal with these values, and
-	// returns the names of the variables that it has set there.
+	// returns the names of the variables that it has set there. In a demo it
+	// starts nothing, and returns the names that a terminal would have.
 	OpenTerminal func(terminal.Values) ([]string, error)
 	// SavePath lets the user choose where to save a file with the given name.
 	// It is empty if they don't want to.

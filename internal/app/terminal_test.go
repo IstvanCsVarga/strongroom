@@ -128,7 +128,8 @@ func TestATerminalThatFailsIsNotTheNetwork(t *testing.T) {
 	}
 }
 
-// A page that has gone wrong cannot fill the screen with terminals.
+// A page that has gone wrong asks again and again. It gets one terminal in a
+// second.
 func TestOneTerminalASecond(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := signedIn(t)
@@ -162,8 +163,8 @@ func TestOneTerminalASecond(t *testing.T) {
 	})
 }
 
-// Nor can a page that takes its time. Five open within a minute, for all
-// vaults together, and whoever asks for more is told how long to wait.
+// And five in a minute, for all vaults together. Whoever asks for more is
+// told how long to wait.
 func TestFiveTerminalsAMinute(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := signedIn(t)
