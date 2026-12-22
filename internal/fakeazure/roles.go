@@ -69,11 +69,27 @@ type Eligible struct {
 
 func (e *Eligible) active() bool { return time.Since(e.Since) < e.For }
 
-// reads tells whether a role that the user has switched on opens the vault.
-func (a *Azure) reads(v *Vault) bool {
+// allows tells whether the role lets somebody do this with what is in a vault.
+// Azure does not care about case, and a star stands for anything.
+func (r *Role) allows(action string) bool {
+	has := func(pattern string) bool {
+		like, err := regexp.Compile("(?i)^" + strings.ReplaceAll(regexp.QuoteMeta(pattern), `\*`, ".*") + "$")
+		return err == nil && like.MatchString(action)
+	}
+	return slices.ContainsFunc(r.DataActions, has) && !slices.ContainsFunc(r.NotDataActions, has)
+}
+
+// reads tells whether a role that the user has switched on opens what the
+// vault has of a kind: "secrets", "keys" or "certificates". A role opens what
+// it lets people list, and nothing else.
+func (a *Azure) reads(v *Vault, kind string) bool {
+	action := "Microsoft.KeyVault/vaults/" + kind + "/read"
+	if kind == "secrets" {
+		action = "Microsoft.KeyVault/vaults/secrets/readMetadata/action"
+	}
 	return slices.ContainsFunc(v.Eligible, func(e *Eligible) bool {
 		role := a.Roles[e.Role]
-		return e.active() && role != nil && len(role.DataActions) > 0
+		return e.active() && role != nil && role.allows(action)
 	})
 }
 

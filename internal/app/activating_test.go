@@ -220,6 +220,53 @@ func TestActivateRoleAsksTheTruth(t *testing.T) {
 	}
 }
 
+// A role opens what it reads, and nothing else. What Go tells the window about
+// a role is what the made-up Azure does for it then, kind by kind.
+func TestARoleOpensWhatItReads(t *testing.T) {
+	const custom = "cccccccc-0000-0000-0000-000000000002"
+	all := []azure.Kind{azure.Secret, azure.Key, azure.Certificate}
+	for name, tt := range map[string]struct {
+		role  string
+		opens []azure.Kind
+	}{
+		"Key Vault Secrets User":     {fakeazure.SecretsUser, []azure.Kind{azure.Secret}},
+		"Key Vault Reader":           {fakeazure.Reader, all},
+		"Key Vault Administrator":    {fakeazure.Administrator, all},
+		"one that somebody has made": {custom, []azure.Kind{azure.Key, azure.Certificate}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := signedIn(t)
+			f.azure.Change(func() {
+				f.azure.Roles[custom] = &fakeazure.Role{Name: "Custom", DataActions: []string{"Microsoft.KeyVault/Vaults/*"}, NotDataActions: []string{"Microsoft.KeyVault/vaults/secrets/*"}}
+			})
+			f.eligible(role(tt.role, inGroup))
+			open := func() (kinds []azure.Kind) {
+				for _, kind := range all {
+					if _, err := f.Items(t.Context(), "payments-prod", kind, ""); err == nil {
+						kinds = append(kinds, kind)
+					} else if reason(err) != azure.NoRole {
+						t.Errorf("%s: got %v", kind, err)
+					}
+				}
+				return kinds
+			}
+			if got := open(); len(got) != 0 {
+				t.Fatalf("before: %q are open", got)
+			}
+			offered := f.offered(t, "payments-prod")
+			if len(offered) != 1 || !slices.Equal(offered[0].Reads, tt.opens) {
+				t.Fatalf("got %+v", offered)
+			}
+			if got, err := f.ActivateRole(t.Context(), "payments-prod", offered[0].Handle, 60, "x"); err != nil || got == nil || got.Outcome != azure.Active {
+				t.Fatalf("got %+v, %v", got, err)
+			}
+			if got := open(); !slices.Equal(got, tt.opens) {
+				t.Errorf("%q are open, and Go has said %q", got, tt.opens)
+			}
+		})
+	}
+}
+
 // What stands for a role is only good for the vault that it was read for, in
 // the session that has read it, until that vault's roles are read again. So
 // the window cannot make Go switch on anything that Go has not just found for

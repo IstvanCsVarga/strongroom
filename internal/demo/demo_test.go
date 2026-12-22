@@ -489,8 +489,8 @@ func TestWhatIsDeletedInTheDemo(t *testing.T) {
 // "The vault refuses me until I have activated my role." Whoever tries the demo
 // finds a vault like that, with a role for its resource group that wants a
 // reason and is not given for a whole day's work, and a wider one that somebody
-// has to approve. Once the first is active, the vault opens after a while, as
-// in Azure.
+// has to approve. Once the first is active, the vault opens its secrets after a
+// while, as in Azure. Its keys and certificates take the wider role.
 func TestARoleForATimeInTheDemo(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		settings, err := store.Open(filepath.Join(t.TempDir(), "settings.json"))
@@ -550,8 +550,14 @@ func TestARoleForATimeInTheDemo(t *testing.T) {
 		if page, err := s.Items(t.Context(), "people-prod", azure.Secret, ""); err != nil || len(page.Items) == 0 {
 			t.Errorf("the vault has stayed shut: %+v, %v", page, err)
 		}
-		// Only what waits for somebody is left to ask for.
-		if found, err := s.EligibleRoles(t.Context(), "people-prod"); err != nil || len(found.Roles) != 1 || found.Roles[0].Name != wide.Name {
+		// The role reads secrets and nothing else, so the rest stays shut.
+		for _, kind := range []azure.Kind{azure.Key, azure.Certificate} {
+			if page, err := s.Items(t.Context(), "people-prod", kind, ""); err == nil || !strings.Contains(err.Error(), "not authorized") {
+				t.Errorf("%s: got %+v, %v", kind, page, err)
+			}
+		}
+		// Only what waits for somebody is left to ask for, and that would open them.
+		if found, err := s.EligibleRoles(t.Context(), "people-prod"); err != nil || len(found.Roles) != 1 || found.Roles[0].Name != wide.Name || len(found.Roles[0].Reads) != 3 {
 			t.Errorf("got %+v, %v", found, err)
 		}
 	})

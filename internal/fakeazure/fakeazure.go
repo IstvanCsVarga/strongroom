@@ -256,7 +256,7 @@ func (a *Azure) authorize(w http.ResponseWriter, r *http.Request, v *Vault) {
 	at := v.Name + ";location=" + v.Location
 	kind, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	refuse := v.Refuse
-	if time.Since(v.changed) >= a.Propagation && (refuse == NoRole && (v.hasReadRoles() || a.reads(v)) || refuse == Firewall && v.lets(Address)) {
+	if time.Since(v.changed) >= a.Propagation && (refuse == NoRole && (v.hasReadRoles() || a.reads(v, strings.TrimPrefix(kind, "deleted"))) || refuse == Firewall && v.lets(Address)) {
 		refuse = ""
 	}
 	if refuse == "" && v.ReadOnly && r.Method != http.MethodGet {

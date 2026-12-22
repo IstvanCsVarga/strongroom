@@ -86,8 +86,8 @@ func Azure() *fakeazure.Azure {
 		vault("identity-prod", production, "rg-identity-prod", web),
 		vault("data-platform-prod", production, "rg-data-prod", large),
 		// The user has to activate a role before they can read this one. The
-		// narrow role wants a reason and is not for a whole day's work, and
-		// somebody has to approve the wide one.
+		// narrow role wants a reason, is not for a whole day's work and opens the
+		// secrets only. Somebody has to approve the wide one, which opens the rest.
 		vault("people-prod", production, "rg-people", func(v *fakeazure.Vault) {
 			web(v)
 			v.Refuse = fakeazure.NoRole
