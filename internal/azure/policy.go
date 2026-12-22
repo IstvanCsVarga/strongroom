@@ -80,6 +80,7 @@ type OwnPolicy struct {
 
 // policyEntry is what Azure says about one entry of a vault's access policies.
 type policyEntry struct {
+	Tenant      string              `json:"tenantId"`
 	ObjectID    string              `json:"objectId"`
 	Application string              `json:"applicationId"`
 	Permissions map[string][]string `json:"permissions"`
@@ -159,15 +160,21 @@ func (c *Client) OwnPolicy(ctx context.Context, v Vault, who auth.Account, wants
 		return OwnPolicy{}, fmt.Errorf("Azure did not send the access policies of %s", v.Name)
 	}
 	own := OwnPolicy{wants: wants, tenant: p.Tenant, send: map[string][]string{"secrets": {}, "keys": {}, "certificates": {}}}
+	unshown := fmt.Errorf("your access policy on %s has something in it that Strongroom cannot show you, so it leaves the policy as it is. The Azure portal can change it", v.Name)
 	for _, e := range entries {
 		if !strings.EqualFold(e.ObjectID, who.ObjectID) || e.Application != "" {
 			continue
+		}
+		// Azure only takes entries of the vault's tenant. One that names another
+		// is not what Microsoft describes, and what is sent would not be it.
+		if !strings.EqualFold(e.Tenant, p.Tenant) {
+			return OwnPolicy{}, unshown
 		}
 		own.Had = true
 		for kind, names := range e.Permissions {
 			for _, name := range names {
 				if !slices.Contains(policyKinds, kind) || !permissionName.MatchString(name) {
-					return OwnPolicy{}, fmt.Errorf("your access policy on %s has something in it that Strongroom cannot show you, so it leaves the policy as it is. The Azure portal can change it", v.Name)
+					return OwnPolicy{}, unshown
 				}
 				if !slices.ContainsFunc(own.send[kind], func(has string) bool { return strings.EqualFold(has, name) }) {
 					own.send[kind] = append(own.send[kind], name)

@@ -314,6 +314,12 @@ func TestAnAccessPolicyNeedsAVaultOfTheSessionsTenant(t *testing.T) {
 	if p := opens(t, client, "oldvault"); p != nil {
 		t.Errorf("the vault still says %+v", p)
 	}
+	// The entry is theirs also if it names the tenant in other letters than the
+	// vault does.
+	az.Change(func() { v.Policies[0].Tenant = fabrikam })
+	if seen, err := client.OwnPolicy(t.Context(), oldVault, who, []Want{{Key, Read}}); err != nil || !seen.Had {
+		t.Errorf("got %+v, %v", seen, err)
+	}
 }
 
 // Microsoft does not say whether more for somebody who has an entry is added
@@ -592,6 +598,37 @@ func TestAnAccessPolicyNeedsAClearLook(t *testing.T) {
 	}
 	if err := allowMore(t.Context(), client, known, Want{Secret, Read}); err != nil || len(changes(az)) != 1 {
 		t.Errorf("got %v, sent %v", err, changes(az))
+	}
+}
+
+// The question shows the user's entry as it is, and what is sent is that entry
+// with more in it. So an entry that is not as Microsoft describes one stays as
+// it is, and the window says that the Azure portal can change it.
+func TestAnAccessPolicyThatCannotBeShown(t *testing.T) {
+	const says = "your access policy on oldvault has something in it that Strongroom cannot show you, so it leaves the policy as it is. The Azure portal can change it"
+	for name, mine := range map[string][]*fakeazure.Policy{
+		"an entry of another tenant": {{Tenant: "22222222-2222-2222-2222-222222222222", ObjectID: fakeazure.ObjectID, Permissions: map[string][]string{"secrets": {"get"}}}},
+		"one of two is of another tenant": {
+			entry(fakeazure.ObjectID, "get"),
+			{Tenant: "22222222-2222-2222-2222-222222222222", ObjectID: strings.ToUpper(fakeazure.ObjectID), Permissions: map[string][]string{}},
+		},
+	} {
+		v := withPolicies(append([]*fakeazure.Policy{entry(group, "get")}, mine...)...)
+		client, az, known := listed(t, v)
+		before := must(json.Marshal(v.Policies))
+		err := allowMore(t.Context(), client, known, Want{Secret, Read})
+		if p := Explain(err); p == nil || p.Reason != Other || p.Message != says {
+			t.Errorf("%s: got %+v", name, p)
+		}
+		if c := changes(az); len(c) != 0 || !bytes.Equal(must(json.Marshal(v.Policies)), before) {
+			t.Errorf("%s: sent %v", name, c)
+		}
+	}
+	// Somebody else's entry is not looked at, whatever it says.
+	v := withPolicies(&fakeazure.Policy{Tenant: "22222222-2222-2222-2222-222222222222", ObjectID: group, Permissions: map[string][]string{"secrets": {"get"}}})
+	client, _, known := listed(t, v)
+	if err := allowMore(t.Context(), client, known, Want{Secret, Read}); err != nil || len(v.Policies) != 2 {
+		t.Errorf("got %v, now %s", err, must(json.Marshal(v.Policies)))
 	}
 }
 
