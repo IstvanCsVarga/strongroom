@@ -50,7 +50,7 @@ The settings tell the user which names Strongroom did not understand, without th
 
 ## Windows
 
-Strongroom reads the values of the key `HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Strongroom`. Only administrators can write there. It does not look at the same key under `HKEY_CURRENT_USER`, which the user can write.
+Strongroom reads the values of the key `HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Strongroom`, which is the computer's. Only administrators can write there. It never reads the same key under `HKEY_CURRENT_USER`, which is the user's. So a group policy only counts under **Computer Configuration**, and not under **User Configuration**.
 
 A text is a string value (`REG_SZ`), and a number is a DWORD (`REG_DWORD`). This file sets all of them:
 
@@ -66,8 +66,6 @@ Windows Registry Editor Version 5.00
 ```
 
 `0000003c` is 60. Import the file as an administrator with the Registry Editor or with `reg import`, or have a group policy or your device management set the same values. There is no template for the Group Policy editor.
-
-Strongroom is a 64-bit program and reads the 64-bit part of the registry. A 32-bit tool writes to `SOFTWARE\WOW6432Node` unless it is told otherwise, and Strongroom does not look there.
 
 ## macOS
 

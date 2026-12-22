@@ -9,8 +9,8 @@ import (
 
 // Read returns the rules that the values of this key are. Only an administrator
 // can write below HKEY_LOCAL_MACHINE\SOFTWARE\Policies, by hand or with a group
-// policy. What the user can write, such as the same key under
-// HKEY_CURRENT_USER, is not looked at.
+// policy for the computer. The same key under HKEY_CURRENT_USER, where a
+// policy for a user goes, is never read.
 func Read() Rules { return fromKey(registry.LOCAL_MACHINE, `SOFTWARE\Policies\Strongroom`) }
 
 // fromKey takes the key to read, for tests.
