@@ -66,7 +66,7 @@ function report({ file, saved, left, formulas, refused }: Saved) {
 /** VaultView is an open vault. While another tab is active it stays, but hidden. */
 export function VaultView({ name, vault, vaults, stale, copied, active, visits, goal }: Props) {
   const app = useContext(AppContext);
-  const { lists, again, refresh, check, changed, removed } = useItems(name, app.session.connection);
+  const { lists, again, refresh, check, looks, changed, removed } = useItems(name, app.session.connection);
   const [kind, setKind] = useState(Kind.$zero);
   const [query, setQuery] = useState("");
   const [regex, setRegex] = useState(false);
@@ -606,7 +606,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
                   )
                 )}
               </Table>
-              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} turned={turned} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
+              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} turned={turned} vault={name} item={item} again={again} looks={looks(item.kind)} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
             </div>
             {/* Below the list and across it, so that the rows stay where they are. What is selected is certain, also in a list that is not
                 complete. It is in one element with the list, so the keyboard goes on in the list when the bar goes away with it. */}

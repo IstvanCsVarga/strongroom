@@ -949,6 +949,46 @@ test("a look that Azure does not answer leaves a list that is open as it is, and
   expect(status()).toMatch(/Secrets are missing\. The vault's firewall keeps you out/);
 });
 
+// What the details say is as old as the list. A look at the list is a look at the item that is open as well.
+test("the details of an item come right by themselves while the vault opens", async () => {
+  go.Items.mockRejectedValue(trouble(Reason.NoRole));
+  const user = await open("payments-prod");
+  await user.click(await screen.findByRole("button", { name: "Give yourself access" }));
+  await screen.findByText(/You have the roles now/);
+  go.Items.mockImplementation(async (name, kind) => {
+    if (kind === Kind.Key) throw trouble(Reason.NoRole);
+    return { items: contents[name].filter((i) => i.kind === kind), next: "" };
+  });
+  await later(10_100);
+  go.Versions.mockRejectedValueOnce(trouble(Reason.NoRole)); // another computer of Azure's, which has not heard of the role yet
+  await user.click(screen.getByRole("row", { name: /^db-password\b/ }));
+  await later(500);
+  const details = () => within(screen.getByRole("region", { name: "db-password" }));
+  const refusal = details().getByRole("alert");
+  const asked = go.Versions.mock.calls.length;
+  await later(10_100); // the next look, which the keys are waited for with
+  expect(refusal.isConnected).toBe(true); // until there is an answer, what was said stays
+  await later(500);
+  expect(go.Versions.mock.calls.length).toBe(asked + 1);
+  expect(details().queryByRole("alert")).toBeNull();
+  expect(details().getByRole("button", { name: "Edit" }).getAttribute("aria-disabled")).toBe("false");
+  // Somebody else saves a new version. The list hears of it with a look, and so do the details.
+  const fresh = new Date().toISOString();
+  contents["payments-prod"] = contents["payments-prod"].map((i) => (i.name === "db-password" ? { ...i, created: fresh, updated: fresh } : i));
+  await later(10_100);
+  await later(500);
+  expect(go.Versions.mock.calls.length).toBe(asked + 2);
+  expect(details().getByRole("button", { name: "Edit" }).getAttribute("aria-disabled")).toBe("false");
+  // A look that finds nothing new leaves alone what the user does there: a value that is shown stays.
+  await user.click(details().getByRole("button", { name: /^Show/ }));
+  await later(500);
+  const hide = details().getByRole("button", { name: /^Hide/ });
+  await later(10_100);
+  await later(500);
+  expect(go.Versions.mock.calls.length).toBe(asked + 3);
+  expect(hide.isConnected).toBe(true);
+});
+
 test("a vault is not called empty while a part of it is missing", async () => {
   contents["payments-prod"] = [item(Kind.Secret, "db-password")];
   go.Items.mockRejectedValue(trouble(Reason.NoRole));

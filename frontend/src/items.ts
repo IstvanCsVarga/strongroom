@@ -90,6 +90,8 @@ export function useItems(vault: string, connection: number) {
     again,
     refresh,
     check,
+    /** looks says how often a kind was checked. Whatever else is about that kind may answer otherwise since. */
+    looks: (kind: Kind) => checks[kind] ?? 0,
     /** changed shows a secret as Azure has just saved it, if that is known, and reads everything again. */
     changed: (secret?: Item) => {
       if (secret) setSecrets((old) => ({ ...old, items: [...old.items.filter((i) => i.name !== secret.name), secret] }));

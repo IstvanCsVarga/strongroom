@@ -18,6 +18,7 @@ type Props = {
   version?: string; // to open at first, in place of the current one
   turned: () => void; // the user has picked another one than that
   again: string; // what was loaded is out of date when this changes
+  looks: number; // how often the vault was asked whether it answers otherwise by now, which what was loaded may do as well
   made: string; // the last version that the user has added to something
   write: (w: Writing) => void;
   /** copy is for another vault, or for another name. */
@@ -38,9 +39,9 @@ export type Removal = { name: string; problem?: Problem };
 export type Restoring = { name: string; version: string; problem?: Problem };
 
 /** Details is the panel about one item. Its value is hidden, and gone with it. */
-export function Details({ vault, item, version: wanted = "", turned, again, made, write, copy, remove, removal, restore, restoring, menu, close }: Props) {
+export function Details({ vault, item, version: wanted = "", turned, again, looks, made, write, copy, remove, removal, restore, restoring, menu, close }: Props) {
   const app = useContext(AppContext);
-  const versions = useLoad("versions", () => service.Versions(vault, item.kind, item.name), { again, wait: pause });
+  const versions = useLoad("versions", () => service.Versions(vault, item.kind, item.name), { again, looks, wait: pause });
   const [chosen, choose] = useState<Item | null>(null); // a version, or null for the current one
   useEffect(() => choose(null), [made]);
   const all = versions.value ?? [];
@@ -195,8 +196,8 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
           </dl>
         </>
       )}
-      {item.kind === Kind.Key && <KeyPart vault={vault} name={item.name} version={version} again={again} />}
-      {item.kind === Kind.Certificate && <CertificatePart vault={vault} name={item.name} version={version} again={again} />}
+      {item.kind === Kind.Key && <KeyPart vault={vault} name={item.name} version={version} again={again} looks={looks} />}
+      {item.kind === Kind.Certificate && <CertificatePart vault={vault} name={item.name} version={version} again={again} looks={looks} />}
       {(own || all.length > 0) && (
         <>
           <div className="titled">
@@ -370,11 +371,11 @@ function Value({ vault, name, version, older, offer }: { vault: string; name: st
   );
 }
 
-type PartProps = { vault: string; name: string; version: string; again: string };
+type PartProps = { vault: string; name: string; version: string; again: string; looks: number };
 
-function KeyPart({ vault, name, version, again }: PartProps) {
+function KeyPart({ vault, name, version, again, looks }: PartProps) {
   const { session } = useContext(AppContext);
-  const key = useLoad(version || "current", () => service.KeyDetails(vault, name, version), { again, wait: pause });
+  const key = useLoad(version || "current", () => service.KeyDetails(vault, name, version), { again, looks, wait: pause });
   return (
     <>
       {key.problem && <Trouble problem={key.problem} vault={vault} role={roleFor(Kind.Key)} retry={key.reload} />}
@@ -393,9 +394,9 @@ function KeyPart({ vault, name, version, again }: PartProps) {
   );
 }
 
-function CertificatePart({ vault, name, version, again }: PartProps) {
+function CertificatePart({ vault, name, version, again, looks }: PartProps) {
   const { session } = useContext(AppContext);
-  const { value, problem, reload } = useLoad(version || "current", () => service.CertificateDetails(vault, name, version), { again, wait: pause });
+  const { value, problem, reload } = useLoad(version || "current", () => service.CertificateDetails(vault, name, version), { again, looks, wait: pause });
   return (
     <>
       {problem && <Trouble problem={problem} vault={vault} role={roleFor(Kind.Certificate)} retry={reload} />}
