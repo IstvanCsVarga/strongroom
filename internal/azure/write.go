@@ -443,13 +443,20 @@ func tags(now, from, to map[string]string) map[string]*string {
 	return all
 }
 
-// leftKey is where a change keeps whether it has left for Azure.
+// leftKey is where a change keeps what has become of its tries.
 type leftKey struct{}
 
+// tries is what a change keeps of its tries.
+type tries struct {
+	left bool // one has left for Azure
+	open bool // one that left did not get Azure's no, so it may have made the change
+}
+
 // watched returns the context for a request that changes something. From it,
-// unsure reads whether the request has left for Azure.
+// unsure reads whether the request has left for Azure. The SDK sends such a
+// request again if Azure is busy or does not answer.
 func watched(ctx context.Context) context.Context {
-	return context.WithValue(ctx, leftKey{}, new(bool))
+	return context.WithValue(ctx, leftKey{}, new(tries))
 }
 
 // onceKey marks the context of a change that Azure is to get once.
@@ -481,8 +488,8 @@ func (leaving) Do(r *policy.Request) (*http.Response, error) {
 	// whatever form that 401 comes. Azure's own was no try that has left: see
 	// tokenRefused. Any other can hide a change that was made, so a change
 	// from once does not leave a second time, and unsure says that nobody knows.
-	left, _ := r.Raw().Context().Value(leftKey{}).(*bool)
-	if left != nil && *left && r.Raw().Context().Value(onceKey{}) != nil {
+	tried, _ := r.Raw().Context().Value(leftKey{}).(*tries)
+	if tried != nil && tried.left && r.Raw().Context().Value(onceKey{}) != nil {
 		return nil, errSentOnce
 	}
 	resp, err := r.Next()
@@ -495,8 +502,14 @@ func (leaving) Do(r *policy.Request) (*http.Response, error) {
 	// SDK may try again, so this is about each try: one that has left stays so.
 	var elsewhere *egress.InterceptedError
 	away := errors.As(err, &elsewhere) && !errors.Is(err, egress.ErrWebPage)
-	if left != nil && r.Raw().Header.Get("Authorization") != "" && !away && !tokenRefused(resp, err) {
-		*left = true
+	if tried != nil && r.Raw().Header.Get("Authorization") != "" && !away && !tokenRefused(resp, err) {
+		tried.left = true
+		// Azure's no is about the try that it answers. Whatever else a try ends
+		// with leaves open whether Azure has made the change, and so it stays
+		// when the SDK tries again.
+		if err != nil || resp.StatusCode/100 != 4 || errorCode(runtime.NewResponseError(resp)) == "" {
+			tried.open = true
+		}
 	}
 	return resp, err
 }
@@ -518,13 +531,18 @@ func tokenRefused(resp *http.Response, err error) bool {
 // and so does what went wrong after Azure has refused a try for its token. If
 // the time of the change is over by then, as when its token does not come, it
 // is that Azure did not answer in time and that the change was not sent.
-// After that only Azure's no is as clear, which comes in the form of its errors.
+// After that only Azure's no is as clear, which comes in the form of its errors,
+// and only if every try that left before it got such a no as well: the SDK
+// sends a change from watched again, and Azure's no to a later try says
+// nothing about one before it. Azure's answer stays in the error then, for
+// whoever takes one of its codes for more than a no.
 // Everything else may hide a change that was made. A proxy can pass a change on
 // and keep what Azure says about it, and HTTP/2 can give up an answer that has
 // begun. What comes back can hold a secret, so the error quotes Azure's errors
 // and those of the network, and nothing else.
 func unsure(ctx context.Context, err error) error {
-	if left, _ := ctx.Value(leftKey{}).(*bool); err == nil || left == nil || !*left {
+	tried, _ := ctx.Value(leftKey{}).(*tries)
+	if err == nil || tried == nil || !tried.left {
 		return late(ctx, err)
 	}
 	p := Explain(err)
@@ -537,8 +555,10 @@ func unsure(ctx context.Context, err error) error {
 		message, network = p.Message, true
 	case errors.As(err, &answer) && errorCode(err) == "":
 		message, network = "the answer was "+inWords(answer.StatusCode), answer.StatusCode/100 == 4
-	case answer != nil && answer.StatusCode/100 == 4:
+	case answer != nil && answer.StatusCode/100 == 4 && !tried.open:
 		return err // Azure's no
+	case answer != nil && answer.StatusCode/100 == 4:
+		return errors.Join(&finding{Unsure, "the change was sent more than once, and Azure's no is only about the last time: " + p.Message}, err)
 	case answer != nil, p.Reason == Unreachable:
 		message = p.Message
 	}
