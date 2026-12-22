@@ -807,6 +807,30 @@ test("where Azure wants a new sign-in for the change, the dialog offers it, and 
   expect(go.AllowMe).toHaveBeenCalledTimes(2);
 });
 
+// The dialog for a role goes when the vault opens before anything was sent: it only offers what opens the vault.
+// This one is for writing and deleting as well, which no list shows, and what is ticked in it is the user's.
+test("the dialog stays with what is ticked where the vault opens after a sign-in, and nothing is sent by itself", async () => {
+  const user = await asked();
+  await user.click(tick("Delete Secrets"));
+  go.AllowMe.mockRejectedValueOnce(trouble(Reason.SignIn, { message: "Azure asks for more proof that it is you", signIn: "what-go-made-up" }));
+  await user.click(send());
+  keeps({}); // whoever has signed in now may read it all
+  await user.click(await box().findByRole("button", { name: "Sign in" }));
+  await waitFor(() => expect(rows()).toHaveLength(5));
+  await later(30_000);
+  expect(screen.getAllByRole("dialog", { name: "Your access policy on payments-prod" })).toHaveLength(1);
+  expect(ticked()).toEqual(["Read Secrets", "Delete Secrets", "Read Keys", "Read Certificates"]);
+  expect(box().queryByRole("alert")).toBeNull();
+  expect(go.AllowMe).toHaveBeenCalledOnce();
+  // What they ticked is still theirs to ask for, and the vault has nothing to wait for then.
+  go.AllowMe.mockResolvedValueOnce({ changed: true, message: changed });
+  await user.click(send());
+  await closed();
+  expect(go.AllowMe).toHaveBeenCalledTimes(2);
+  expect(status()).toBe(changed);
+  expect(screen.queryByText(/Waiting for Azure|open now/)).toBeNull();
+});
+
 // The dialog can be longer than the window, and its buttons stay over what is below the boxes.
 test("what went wrong with a change is brought into view in the dialog", async () => {
   const user = await asked();

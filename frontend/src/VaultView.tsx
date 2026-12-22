@@ -279,6 +279,10 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
   // Where access policies keep the user out, they can tick what their own is to allow. That starts with reading
   // what the vault refuses in view, or with what it takes to read a thing or to change it, where the policies did
   // not allow that. Go decides whether the vault is one that a policy helps with: this only offers.
+  // The dialog for it stays until the user closes it or Go says that the policy allows what is ticked, also where
+  // the vault opens meanwhile, as it can after a sign-in from the dialog. The one for a role goes then, because it
+  // only offers what opens the vault in view. This one is for writing and deleting as well, which no list shows,
+  // and what is ticked in it is the user's: it would be lost with the dialog.
   const [granting, grant] = useState<Want[] | null>(null); // what the dialog for an access policy begins with
   const [allowed, setAllowed] = useState(0); // how often Go has said that the user's access policy allows what was ticked
   // Only a vault that Azure lists can be changed.
