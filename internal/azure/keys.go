@@ -297,7 +297,7 @@ func (c *Client) DeletableKey(ctx context.Context, vault, name string) (Removabl
 // it, as those of a secret and of a key do, so that is read of the certificate
 // itself.
 func (c *Client) DeletableCertificate(ctx context.Context, vault, name string) (Removable, error) {
-	versions, err := c.Versions(ctx, vault, Certificate, name)
+	versions, err := c.allVersions(ctx, vault, Certificate, name)
 	switch {
 	case err != nil:
 		return Removable{}, err

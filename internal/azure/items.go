@@ -128,23 +128,48 @@ func (c *Client) Secrets(ctx context.Context, vault string) ([]Item, error) {
 
 // Versions lists every version of an item, newest first.
 func (c *Client) Versions(ctx context.Context, vault string, kind Kind, name string) ([]Item, error) {
-	l, err := c.versions(vault, kind, name)
-	if err != nil {
-		return nil, err
+	versions, _, err := c.readVersions(ctx, vault, kind, name)
+	return versions, err
+}
+
+// allVersions is Versions for what is about to change an item or to delete
+// it. That goes by the versions that the item has and by those that it does
+// not have: one that is missing can be the current one, or the one that says
+// that the item belongs to a certificate. Azure's answer is a list, and each
+// entry says which version it is about. The SDK also takes an answer without
+// a list, and an entry that says nothing. Neither tells what the item has, so
+// it is an error, as it is before a new secret, and not an item without
+// versions.
+func (c *Client) allVersions(ctx context.Context, vault string, kind Kind, name string) ([]Item, error) {
+	versions, unread, err := c.readVersions(ctx, vault, kind, name)
+	if err == nil && unread {
+		return nil, &finding{Intercepted, "what came back for the versions of " + name + " is not a list as Azure sends it, so nothing was changed"}
 	}
-	versions := []Item{}
+	return versions, err
+}
+
+// readVersions lists every version of an item, newest first. unread tells that
+// a page had no list, or an entry that says nothing.
+func (c *Client) readVersions(ctx context.Context, vault string, kind Kind, name string) (versions []Item, unread bool, err error) {
+	l, err := c.versions(vault, kind, name, &unread)
+	if err != nil {
+		return nil, false, err
+	}
+	versions = []Item{}
 	for l.More() {
 		page, err := l.Next(ctx)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		versions = append(versions, page...)
 	}
 	slices.SortStableFunc(versions, func(a, b Item) int { return b.Created.Compare(a.Created) })
-	return versions, nil
+	return versions, unread, nil
 }
 
-func (c *Client) versions(vault string, kind Kind, name string) (*List, error) {
+// versions lists the versions of an item a page at a time, and notes in unread
+// if a page has no list, or an entry that says nothing.
+func (c *Client) versions(vault string, kind Kind, name string, unread *bool) (*List, error) {
 	v, err := c.open(vault)
 	if err != nil {
 		return nil, err
@@ -155,15 +180,25 @@ func (c *Client) versions(vault string, kind Kind, name string) (*List, error) {
 	path := "/" + string(kind) + "s/" + name + "/versions"
 	switch kind {
 	case Secret:
-		return list(path, v.secrets.NewListSecretPropertiesVersionsPager(name, nil), func(p azsecrets.ListSecretPropertiesVersionsResponse) []Item { return convert(p.Value, secretItem) }), nil
+		return list(path, v.secrets.NewListSecretPropertiesVersionsPager(name, nil), func(p azsecrets.ListSecretPropertiesVersionsResponse) []Item {
+			return whole(p.Value, secretItem, unread)
+		}), nil
 	case Key:
-		return list(path, v.keys.NewListKeyPropertiesVersionsPager(name, nil), func(p azkeys.ListKeyPropertiesVersionsResponse) []Item { return convert(p.Value, keyItem) }), nil
+		return list(path, v.keys.NewListKeyPropertiesVersionsPager(name, nil), func(p azkeys.ListKeyPropertiesVersionsResponse) []Item { return whole(p.Value, keyItem, unread) }), nil
 	case Certificate:
 		return list(path, v.certificates.NewListCertificatePropertiesVersionsPager(name, nil), func(p azcertificates.ListCertificatePropertiesVersionsResponse) []Item {
-			return convert(p.Value, certificateItem)
+			return whole(p.Value, certificateItem, unread)
 		}), nil
 	}
 	return nil, fmt.Errorf("unknown kind %q", kind)
+}
+
+// whole is convert, and notes in unread if there is no list, or an entry in
+// it that convert has left out.
+func whole[P any](from []*P, item func(*P) Item, unread *bool) []Item {
+	items := convert(from, item)
+	*unread = *unread || from == nil || len(items) != len(from)
+	return items
 }
 
 func convert[P any](from []*P, item func(*P) Item) []Item {

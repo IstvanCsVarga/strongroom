@@ -95,7 +95,7 @@ func (c *Client) Changeable(ctx context.Context, vault, name string) error {
 // changeable lists the versions of a secret that Strongroom would change, the
 // newest first. Its errors are those of Changeable.
 func (c *Client) changeable(ctx context.Context, vault, name string) ([]Item, error) {
-	versions, err := c.Versions(ctx, vault, Secret, name)
+	versions, err := c.allVersions(ctx, vault, Secret, name)
 	switch {
 	case err != nil:
 		return nil, err
@@ -136,7 +136,7 @@ func (c *Client) versionsFor(ctx context.Context, vault, name, version string) (
 	if version == "" {
 		return nil, errors.New("only a version of a secret can become the current one")
 	}
-	return c.Versions(ctx, vault, Secret, name)
+	return c.allVersions(ctx, vault, Secret, name)
 }
 
 func older(all []Item, vault, name, version string) (Restorable, error) {
@@ -334,7 +334,7 @@ func (c *Client) UpdateSecret(ctx context.Context, vault, name, version string, 
 		send.ContentType = &to.ContentType
 	}
 	if !maps.Equal(from.Tags, to.Tags) {
-		now, err := c.Versions(ctx, vault, Secret, name)
+		now, err := c.allVersions(ctx, vault, Secret, name)
 		if err != nil {
 			return Item{}, err
 		}
@@ -375,7 +375,7 @@ func (c *Client) Enable(ctx context.Context, vault string, listed Item, enabled 
 	looking, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
 	name := listed.Name
-	versions, err := c.Versions(looking, vault, Secret, name)
+	versions, err := c.allVersions(looking, vault, Secret, name)
 	switch {
 	case err != nil:
 		return late(looking, err)

@@ -82,7 +82,7 @@ func (c *Client) Deletable(ctx context.Context, vault, name string) (Deletable, 
 // deletable lists the versions of a secret or a key that Strongroom would
 // delete, the newest first. Its errors are those of Deletable.
 func (c *Client) deletable(ctx context.Context, vault string, kind Kind, name string) ([]Item, error) {
-	versions, err := c.Versions(ctx, vault, kind, name)
+	versions, err := c.allVersions(ctx, vault, kind, name)
 	switch {
 	case err != nil:
 		return nil, err
@@ -307,14 +307,19 @@ func (c *Client) deletedItems(ctx context.Context, vault string, kind Kind) (all
 // Deleted returns something that can be brought back, or an error if
 // DeletedItems does not have it. It is the look before a bring-back or a
 // purge. Nobody can give up on those, so each page of the list has two
-// minutes, as everything has that is read before a change.
+// minutes, as everything has that is read before a change. An answer that is
+// not all a list as Azure sends it does not tell what is deleted, so it is an
+// error as well, and not a thing that is not there.
 func (c *Client) Deleted(ctx context.Context, vault string, kind Kind, name string) (DeletedItem, error) {
 	if err := CheckItem(name, ""); err != nil {
 		return DeletedItem{}, err
 	}
-	deleted, err := c.DeletedItems(ForChange(ctx), vault, kind)
-	if err != nil {
+	deleted, unread, err := c.deletedItems(ForChange(ctx), vault, kind)
+	switch {
+	case err != nil:
 		return DeletedItem{}, err
+	case unread:
+		return DeletedItem{}, &finding{Intercepted, "what came back for the deleted " + string(kind) + "s of " + vault + " is not a list as Azure sends it, so nothing was changed"}
 	}
 	for _, d := range deleted {
 		if strings.EqualFold(d.Name, name) {
