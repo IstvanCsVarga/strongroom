@@ -36,7 +36,8 @@ const mostCertificates = 10
 // opening is how long a file may take to open. A PKCS #12 file says how often
 // its password is to be stirred before it opens, and the library goes by what
 // the file says, however much that is. What other programs ask for takes a
-// fraction of a second.
+// fraction of a second. PEM can take as long too: an RSA key that fills the
+// megabyte of a file takes twenty seconds to read.
 var opening = 10 * time.Second
 
 // opens is taken while a file is being opened: one at a time. What a file
