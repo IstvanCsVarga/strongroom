@@ -97,13 +97,20 @@ test("Ctrl and a click on a Mac add no row to the selection", async () => {
   await holding(user, "Meta", async () => user.click(await row("old-token")));
   expect(selected()).toEqual(["api-token", "old-token"]);
   const held = { ctrlKey: true };
-  const other = await row("signing");
-  fireEvent.pointerDown(other, held);
-  fireEvent.mouseDown(other, held);
-  fireEvent.contextMenu(other, held);
-  fireEvent.pointerUp(other, held);
-  fireEvent.mouseUp(other, held);
-  fireEvent.click(other, held);
+  // As WebKit tells the page about it: a click follows when the button comes up, because the system has shown no menu of its own.
+  const ctrlClick = (target: Element) => {
+    fireEvent.pointerDown(target, held);
+    fireEvent.mouseDown(target, held);
+    fireEvent.contextMenu(target, held);
+    fireEvent.pointerUp(target, held);
+    fireEvent.mouseUp(target, held);
+    fireEvent.click(target, held);
+  };
+  // On one of the selected rows the menu is about all of them, and they stay selected.
+  ctrlClick(await row("old-token"));
+  expect(selected()).toEqual(["api-token", "old-token"]);
+  expect(screen.getByRole("menu", { name: "2 selected" })).toBeTruthy();
+  ctrlClick(await row("signing"));
   expect(selected()).toEqual(["signing"]);
   expect(screen.getByRole("menu", { name: "signing" })).toBeTruthy();
 });

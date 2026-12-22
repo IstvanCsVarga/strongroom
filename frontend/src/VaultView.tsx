@@ -83,7 +83,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const [guarded, guard] = useState(false); // looking at how the vault is protected
   const [made, setMade] = useState(""); // the last version that the user has added
   const [kept, keep] = useState<string[]>([]); // what they have changed since the last search, which may not find it any more
-  const [menu, setMenu] = useState<{ of: string; at: At } | null>(null); // of an item, which its details draw
+  const [menu, setMenu] = useState<{ of: string | ReadonlySet<string>; at: At } | null>(null); // of an item, which its details draw, or of several, which their bar draws
   const search = useRef<HTMLInputElement>(null);
   const reload = useRef<HTMLButtonElement>(null);
   const table = useRef<TableHandle>(null);
@@ -120,7 +120,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   // The details are about one item, and so are their buttons.
   const item = several ? undefined : shown.find((i) => id(i) === selected);
   // What takes the details of an item away takes its menu along, and that does not come back with them.
-  const about = active && item ? selected : "";
+  // Nor does the menu of several rows, once they are not the same rows any more.
+  const about = !active ? "" : several ? chosen : item ? selected : "";
   useEffect(() => setMenu((old) => (old?.of === about ? old : null)), [about]);
   const lost = sought && !target && ![sought.kind, Kind.Certificate].some((k) => lists[k].busy || lists[k].problem);
   useEffect(() => {
@@ -481,7 +482,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
           </div>
         ) : (
           <div className="contents">
-            <Table vault={name} items={shown} busy={busy} asked={asked} columns={columns} choose={() => choose(true)} order={order} sort={setOrder} selected={selected} several={several ? chosen : none} select={select} menu={(of, at) => of && setMenu({ of, at })} handle={table}>
+            <Table vault={name} items={shown} busy={busy} asked={asked} columns={columns} choose={() => choose(true)} order={order} sort={setOrder} selected={selected} several={several ? chosen : none} select={select} menu={(of, at) => setMenu({ of: of || chosen, at })} handle={table}>
               {busy ? (
                 <div className="skeleton">
                   <span className="unseen">Loading {name}…</span>
@@ -519,6 +520,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
               select("");
               table.current?.focus(); // the button that had the keyboard is gone
             }}
+            menu={menu?.of === chosen ? { at: menu.at, close: () => setMenu(null) } : undefined}
           />
         )}
         {/* Not a part of the details, which can go away while the user types. */}

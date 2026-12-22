@@ -16,6 +16,12 @@ const off = (name: string) => [button(name).getAttribute("aria-disabled"), butto
 const box = () => within(screen.getByRole("dialog"));
 const news = () => screen.getAllByRole("status").map((s) => s.textContent).join(" ");
 const nobody = "This is for secrets that do not belong to a certificate. None is selected.";
+/** rightClick presses the other button of the mouse. */
+const rightClick = (user: UserEvent, target: Element) => user.pointer({ keys: "[MouseRight]", target });
+const menu = () => screen.queryByRole("menu");
+const entries = () => within(screen.getByRole("menu")).getAllByRole("menuitem").map((e) => e.textContent);
+const entry = (name: string) => within(screen.getByRole("menu")).getByRole("menuitem", { name });
+const offered = ["Copy 2 secrets to a vault…", "Save 2 secrets to a file…", "Switch on 2 secrets", "Switch off 2 secrets", "Delete 2 secrets…", "Clear selection"];
 const all = ["Copy to a vault…", "Save to a file…", "Switch on", "Switch off", "Delete…"];
 /** said is what the dialog says where screen readers listen, line by line. */
 const said = () => [...box().getByRole("status").querySelectorAll("p")].map((p) => p.textContent);
@@ -462,4 +468,131 @@ test("names and messages in a report are never markup", async () => {
   await waitFor(() => expect(said()).toEqual(["1 secret was deleted: <b>a</b>.", "It stopped at <img src=x>."]));
   expect(box().getByRole("alert").textContent).toContain("<i>no</i>");
   expect(screen.getByRole("dialog").querySelector("b, img, i")).toBeNull();
+});
+
+test("a right click on one of several selected rows is about all of them", async () => {
+  const user = await some("api-token", "db-password", "signing");
+  const one = await row("db-password");
+  await rightClick(user, one);
+  expect(selected()).toEqual(["api-token", "db-password", "signing"]);
+  expect(screen.queryByRole("region")).toBeNull();
+  expect(screen.getByRole("menu", { name: "3 selected" })).toBeTruthy();
+  expect(entries()).toEqual(offered);
+  expect(within(menu()!).getAllByRole("separator")).toHaveLength(3);
+  expect(entry("Delete 2 secrets…").className).toBe("danger");
+  expect(fireEvent.contextMenu(one)).toBe(false); // the system does not show its own as well
+  expect(document.activeElement).toBe(entry("Copy 2 secrets to a vault…"));
+  // What the button of the bar would not do now, the entry does not do either, and it says the same about it.
+  for (const name of offered) expect([entry(name).getAttribute("aria-disabled"), entry(name).title], name).toEqual(name === "Switch on 2 secrets" ? ["true", "They are all switched on already."] : [name === "Clear selection" ? null : "false", ""]);
+  expect(off("Switch on")).toEqual(["true", "They are all switched on already."]);
+  await user.click(entry("Switch on 2 secrets"));
+  expect(menu()).toBeTruthy();
+  expect(go.EnableSecrets).not.toHaveBeenCalled();
+});
+
+test("the entries of the menu of several rows do what the buttons of the bar do", async () => {
+  const user = await some("api-token", "db-password", "old-token", "pay");
+  const three = ["api-token", "db-password", "old-token"];
+  const choose = async (name: string) => {
+    await rightClick(user, await row("api-token"));
+    await user.click(entry(name));
+    expect(menu(), name).toBeNull();
+  };
+  await choose("Copy 3 secrets to a vault…");
+  expect(screen.getByRole("dialog", { name: "Copy 3 secrets from payments-prod" })).toBeTruthy();
+  expect(box().getByText(/^The current version of each selected secret/)).toBeTruthy();
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  await choose("Save 3 secrets to a file…");
+  expect(go.ExportSecrets).toHaveBeenCalledExactlyOnceWith("payments-prod", three);
+  await waitFor(() => expect(news()).toMatch(/3 secrets were saved/));
+  await choose("Switch off 3 secrets");
+  expect(go.EnableSecrets).toHaveBeenCalledExactlyOnceWith("payments-prod", three, false);
+  expect(await screen.findByText("3 secrets were switched off.")).toBeTruthy();
+  await waitFor(() => expect(off("Switch off")[0]).toBe("true"));
+  await choose("Switch on 3 secrets");
+  expect(go.EnableSecrets).toHaveBeenLastCalledWith("payments-prod", three, true);
+  expect(await screen.findByText("3 secrets were switched on.")).toBeTruthy();
+  const answer = later(go.DeleteSecrets);
+  await choose("Delete 3 secrets…");
+  expect(go.DeleteSecrets).toHaveBeenCalledExactlyOnceWith("payments-prod", three);
+  expect(screen.getByRole("dialog", { name: "Delete 3 secrets from payments-prod" })).toBeTruthy();
+  await answer();
+  expect(await screen.findByText("3 secrets were deleted. For a while they can be brought back.")).toBeTruthy();
+  expect(selected()).toEqual(["pay"]);
+});
+
+test("the menu of several rows clears the selection, and the keyboard is on the list then", async () => {
+  const user = await some("api-token", "db-password");
+  await rightClick(user, await row("api-token"));
+  await user.click(entry("Clear selection"));
+  expect(menu()).toBeNull();
+  expect(selected()).toEqual([]);
+  expect(bar()).toBeNull();
+  expect(document.activeElement).toBe(grid());
+});
+
+// Keys, certificates and the secrets of certificates have nothing that could be done to all of them.
+test("without a secret that people look after, the menu of several rows only clears the selection", async () => {
+  const user = await some("signing", "pay");
+  await rightClick(user, await row("pay"));
+  expect(screen.getByRole("menu", { name: "2 selected" })).toBeTruthy();
+  expect(entries()).toEqual(["Clear selection"]);
+});
+
+test("a right click on a row that is not one of the selected ones selects it alone, and the menu is its own", async () => {
+  const user = await some("api-token", "db-password");
+  await rightClick(user, await row("old-token"));
+  expect(selected()).toEqual(["old-token"]);
+  expect(bar()).toBeNull();
+  expect(screen.getByRole("menu", { name: "old-token" })).toBeTruthy();
+  expect(entries().at(-1)).toBe("Delete secret");
+});
+
+test.each(["{Shift>}{F10}{/Shift}", "{ContextMenu}"])("%s opens the menu of several selected rows, and Escape closes it before it clears them", async (key) => {
+  const user = await some("api-token", "db-password", "signing");
+  act(() => grid().focus());
+  await user.keyboard(key);
+  expect(screen.getByRole("menu", { name: "3 selected" })).toBeTruthy();
+  expect(entries()).toEqual(offered);
+  expect(document.activeElement).toBe(entry("Copy 2 secrets to a vault…"));
+  await user.keyboard("{End}");
+  expect(document.activeElement).toBe(entry("Clear selection"));
+  await user.keyboard("{Escape}");
+  expect(menu()).toBeNull();
+  expect(selected()).toEqual(["api-token", "db-password", "signing"]);
+  expect(document.activeElement).toBe(grid());
+  await user.keyboard("{Escape}");
+  expect(selected()).toEqual([]);
+});
+
+// Enter in a menu that was about other rows for a moment would do to those what was meant for these.
+test("the menu of several rows goes when they are not the same rows any more, and does not come back", async () => {
+  const user = await some("api-token", "db-password", "old-token");
+  await rightClick(user, await row("api-token"));
+  expect(entries()[0]).toBe("Copy 3 secrets to a vault…");
+  const whole = contents["payments-prod"];
+  contents["payments-prod"] = whole.filter((i) => i.name !== "db-password");
+  fireEvent.keyDown(window, { key: "F5" });
+  await waitFor(() => expect(screen.queryByRole("row", { name: /^db-password/ })).toBeNull());
+  expect(menu()).toBeNull();
+  expect(selected()).toEqual(["api-token", "old-token"]);
+  // A list that is read again and still has them all leaves the menu where it is.
+  await rightClick(user, await row("api-token"));
+  expect(entries()[0]).toBe("Copy 2 secrets to a vault…");
+  contents["payments-prod"] = whole;
+  fireEvent.keyDown(window, { key: "F5" });
+  await row("db-password");
+  expect(entries()[0]).toBe("Copy 2 secrets to a vault…");
+  // Other rows are another selection.
+  fireEvent.click(await row("db-password"), { shiftKey: true }); // without the button going down first, so the menu does not close by itself
+  expect(selected()).toEqual(["db-password", "old-token"]);
+  expect(menu()).toBeNull();
+  // Nor is the menu back after another vault has come to the front without a click, as one does that opens late.
+  await rightClick(user, await row("old-token"));
+  expect(screen.getByRole("menu", { name: "2 selected" })).toBeTruthy();
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Vaults" })).getByRole("button", { name: "web-prod" }));
+  expect(menu()).toBeNull();
+  fireEvent.click(screen.getByRole("tab", { name: "payments-prod" }));
+  expect(within(bar()!).getByText("2 selected")).toBeTruthy();
+  expect(menu()).toBeNull();
 });
