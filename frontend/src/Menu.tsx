@@ -83,7 +83,9 @@ export function Menu({ label, at, entries, close }: Props) {
   // or the last one.
   useLayoutEffect(() => {
     const all = lines();
-    if (document.activeElement === document.body) all[Math.min(on.current, all.length - 1)]?.focus({ preventScroll: true });
+    const still = all.indexOf(document.activeElement as HTMLElement);
+    if (still >= 0) on.current = still; // what has come or gone before it has moved it
+    else if (document.activeElement === document.body) all[Math.min(on.current, all.length - 1)]?.focus({ preventScroll: true });
   });
   useEffect(() => {
     const here = menu.current!;
@@ -171,12 +173,13 @@ export function Menu({ label, at, entries, close }: Props) {
         e.stopPropagation();
       }}
     >
-      {groups.map((group, i) => (
-        <Fragment key={i}>
-          {i > 0 && <div role="separator" />}
-          {group.map((entry, j) => (
+      {/* An entry is told by what it is called, and not by its place or that of its group. Told by a place, the one
+          that has the keyboard would turn into its neighbour when something before it goes away. */}
+      {groups.flatMap((group, i) =>
+        group.map((entry, j) => (
+          <Fragment key={entry.label}>
+            {i > 0 && j === 0 && <div role="separator" />}
             <button
-              key={j}
               role="menuitem"
               tabIndex={-1}
               className={entry.danger ? "danger" : undefined}
@@ -189,9 +192,9 @@ export function Menu({ label, at, entries, close }: Props) {
               <span>{entry.label}</span>
               {entry.keys && <kbd aria-hidden="true">{shortcut(...entry.keys)}</kbd>}
             </button>
-          ))}
-        </Fragment>
-      ))}
+          </Fragment>
+        )),
+      )}
     </div>,
     document.body,
   );

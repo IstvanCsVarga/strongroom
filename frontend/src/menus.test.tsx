@@ -430,6 +430,49 @@ test("the neighbour is the entry that takes the place of the one that went away,
   expect(focused()).toBe(elsewhere);
 });
 
+// An entry is told by what it is called, and not by its place. Told by its place, the one that has the keyboard
+// would turn into its neighbour when something before it goes away, and Enter would do what nobody has chosen.
+test("the keyboard stays on its entry when others come or go before it, and Enter does what that entry says", async () => {
+  const ran: string[] = [];
+  const [value, name, portal, edit, remove] = ["Copy value", "Copy name", "Open in the Azure portal", "Edit", "Delete secret"].map((label) => ({ label, run: () => void ran.push(label) }));
+  const at = { x: 0, y: 0 }; // the same place, or the menu would be asked for anew
+  const drawn = (...entries: (typeof value)[][]) => createElement(Menu, { label: "db-password", at, entries, close: () => {} });
+  const lines = () => screen.getAllByRole("separator").length;
+  const { rerender } = render(drawn([value], [portal], [remove]));
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  // A group before it goes away, as the one about the value does when the item is no secret of the user's any more.
+  await user.keyboard("o");
+  const there = focused();
+  expect(there).toBe(entry("Open in the Azure portal"));
+  rerender(drawn([], [portal], [remove]));
+  expect(focused()).toBe(there);
+  expect(there).toBe(entry("Open in the Azure portal"));
+  expect(lines()).toBe(1);
+  // It comes back, and more with it.
+  rerender(drawn([value, name], [edit, portal], [remove]));
+  expect(focused()).toBe(there);
+  expect(there).toBe(entry("Open in the Azure portal"));
+  expect(entries()).toEqual(["Copy value", "Copy name", "Edit", "Open in the Azure portal", "Delete secret"]);
+  expect(lines()).toBe(2);
+  // An entry of its own group goes away before it.
+  rerender(drawn([value, name], [portal], [remove]));
+  expect(focused()).toBe(there);
+  expect(there).toBe(entry("Open in the Azure portal"));
+  await user.keyboard("{Enter}");
+  expect(ran).toEqual(["Open in the Azure portal"]);
+  // When it goes away itself after that, the one that takes its place gets the keyboard. Its place is where it
+  // is by then, and not where it was when the keyboard came to it.
+  rerender(drawn([value, name], [portal], [edit], [remove]));
+  expect(focused()).toBe(entry("Open in the Azure portal"));
+  rerender(drawn([value, name], [edit], [remove]));
+  expect(focused()).toBe(entry("Edit"));
+  // One that is called something else now is another entry. The keyboard is at its place.
+  await user.keyboard("{End}");
+  rerender(drawn([value, name], [edit], [{ ...remove, label: "Asking Azure…" }]));
+  expect(focused()).toBe(entry("Asking Azure…"));
+  expect(ran).toEqual(["Open in the Azure portal"]);
+});
+
 test("a menu opens at the pointer, or at what has the keyboard, and stays inside the window", async () => {
   const user = await three();
   const measured = measure();
