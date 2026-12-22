@@ -96,7 +96,7 @@ test("every reason gets its own explanation and a way out", async () => {
   const seen = new Set<string>();
   for (const [reason, more, text, ways] of [
     [Reason.NoRole, {}, /ask someone .* for the role .* ten minutes/i, ["Give yourself access", "Try again"]],
-    [Reason.NoPolicy, {}, /access policies/, ["Try again"]],
+    [Reason.NoPolicy, {}, /access policies/, ["Give yourself an access policy…", "Try again"]],
     [Reason.Firewall, { address: "203.0.113.7", public: true }, /203\.0\.113\.7/, ["Let this address through", "Try again"]],
     [Reason.Firewall, {}, /the address you connect from/, ["Try again"]],
     [Reason.PrivateOnly, {}, /network or VPN/, ["Try again"]],

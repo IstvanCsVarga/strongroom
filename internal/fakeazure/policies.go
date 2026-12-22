@@ -44,14 +44,15 @@ func (v *Vault) policies() []*Policy {
 	return all
 }
 
-// allows tells whether the own entry of who asks has a permission for a kind.
-// They are who their token says that they are in the vault's tenant.
+// allows tells whether the own entry of who asks has a permission for a kind
+// in the policies that the vault goes by. They are who their token says that
+// they are in the vault's tenant.
 //
 // Two guesses, from memory. Azure's word for everything, "all", is not for
 // purging. And an entry with an application is for somebody who comes through
 // that application, which the fake's user never does.
-func (v *Vault) allows(who, kind, permission string) bool {
-	return slices.ContainsFunc(v.Policies, func(p *Policy) bool {
+func allows(policies []*Policy, who, kind, permission string) bool {
+	return slices.ContainsFunc(policies, func(p *Policy) bool {
 		return strings.EqualFold(p.ObjectID, who) && p.Application == "" && slices.ContainsFunc(p.Permissions[kind], func(has string) bool {
 			return strings.EqualFold(has, permission) || strings.EqualFold(has, "all") && permission != "purge"
 		})
@@ -156,7 +157,13 @@ func (a *Azure) changePolicies(w http.ResponseWriter, r *http.Request, v *Vault)
 		refuse("A vault can have up to 1024 access policies.")
 		return
 	}
-	v.Policies, v.changed = next, time.Now()
+	// A change takes a while. Until then the vault goes by what it had: one that
+	// gets more goes on allowing what it allowed. A second change meanwhile does
+	// not bring the first one forward.
+	if time.Since(v.policed) >= a.Propagation {
+		v.was = v.Policies
+	}
+	v.Policies, v.policed = next, time.Now()
 	reply(w, status, map[string]any{
 		"id": v.ID() + "/accessPolicies/", "type": "Microsoft.KeyVault/vaults/accessPolicies",
 		"properties": map[string]any{"accessPolicies": v.policies()},

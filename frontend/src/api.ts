@@ -4,12 +4,12 @@ import type { Problem } from "../bindings/github.com/IstvanCsVarga/strongroom/in
 import { Reason } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
 
 export * as service from "../bindings/github.com/IstvanCsVarga/strongroom/internal/app/service";
-export type { Activation, Changed, Compared, Comparison, Copied, Eligibility, EligibleRole, Exported, Found, Imported, Look, Problem, Progress, Saved, Settings, State, Update } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/app/models";
+export type { Activation, Changed, Compared, Comparison, Copied, Eligibility, EligibleRole, Exported, Found, Imported, Look, PolicyChange, Problem, Progress, Saved, Settings, State, Update } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/app/models";
 export { Verdict } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/app/models";
 export { Method, type Tenant } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/auth/models";
 export { Expiry } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/app/models";
-export { Kind, Outcome, Place, Reach, Reason, Refusal, Setting } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
-export type { CertificateInfo, Item, KeyInfo, Properties, Protection, Vault } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
+export { Kind, Level, Outcome, Place, Reach, Reason, Refusal, Setting } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
+export type { CertificateInfo, Item, KeyInfo, Properties, Protection, Vault, Want } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
 
 /**
  * problem turns whatever was thrown into something to explain. The service's

@@ -123,7 +123,9 @@ type Vault struct {
 	Protected           bool // nobody can purge what is deleted, as with purge protection
 	NoPurge             bool // the user may not purge, whatever else they may do
 
-	changed time.Time // when its roles, its access policies or its firewall changed
+	changed time.Time // when its roles or its firewall changed
+	policed time.Time // when its access policies changed
+	was     []*Policy // what they were before that, which the vault goes by until the change has settled
 	making  []*making // the certificates that it was asked to make
 	asked   int       // how many such requests it has taken
 }
@@ -288,7 +290,11 @@ func (a *Azure) authorize(w http.ResponseWriter, r *http.Request, v *Vault) {
 	settled := time.Since(v.changed) >= a.Propagation
 	what, permission := needs(r)
 	roles := v.RBAC != nil && *v.RBAC // or the vault's access policies decide
-	if refuse == NoRole && (settled && v.hasReadRoles() || a.reads(v, strings.TrimPrefix(kind, "deleted"), value)) || refuse == Firewall && settled && v.lets(Address) || refuse == NoPolicy && settled && !roles && v.allows(who, what, permission) {
+	policies := v.Policies
+	if time.Since(v.policed) < a.Propagation {
+		policies = v.was
+	}
+	if refuse == NoRole && (settled && v.hasReadRoles() || a.reads(v, strings.TrimPrefix(kind, "deleted"), value)) || refuse == Firewall && settled && v.lets(Address) || refuse == NoPolicy && !roles && allows(policies, who, what, permission) {
 		refuse = ""
 	}
 	if refuse == "" && v.ReadOnly && r.Method != http.MethodGet {

@@ -1,6 +1,6 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { CancellablePromise } from "@wailsio/runtime";
-import { Kind, problem, Reason, service, until, type Exported, type Item, type Problem } from "./api";
+import { Kind, Level, problem, Reason, service, until, type Exported, type Item, type Problem } from "./api";
 import { AppContext, noFiles } from "./context";
 import { away, ends, moment, validity } from "./format";
 import { shortcut, unheld, useKeys, useLoad, visible } from "./hooks";
@@ -8,7 +8,7 @@ import * as Icon from "./icons";
 import { Menu, type At, type Entry } from "./Menu";
 import type { Writing } from "./SecretDialog";
 import { typed } from "./Sidebar";
-import { roleFor, Trouble, type Closed } from "./Trouble";
+import { roleFor, Trouble, type Action, type Closed } from "./Trouble";
 
 const pause = 150; // before loading, for people who hold an arrow key down
 
@@ -35,12 +35,15 @@ type Props = {
   seen?: () => void;
   /** held says why a deletion or a new version has to wait for something that Strongroom is doing for another item, if it has. */
   held?: { remove?: string; renew?: string };
+  /** allow lets the user tick an access policy with that much of a kind, and reading of it. It is there for a vault that Strongroom can change. */
+  allow?: (kind: Kind, level: Level) => void;
   menu?: { at: At; close: () => void }; // if the menu of this item was asked for, and where
   /** closed is what the vault has for the value that it has refused here for lack of a role. */
   closed?: Closed;
   /** unread tells the vault when it has refused a value so, and with 0 that the details do not say so any more. */
   unread: (at: number) => void;
   due: number; // changes when the user has got a role that reads values: what was refused before says nothing about now
+  allowed: number; // changes when Go has said that the user's access policy allows what they ticked: nor does what was refused for lack of a permission
   close: () => void;
 };
 
@@ -54,9 +57,13 @@ export type Restoring = { name: string; version: string; problem?: Problem };
 export type Renewing = { name: string; problem?: Problem };
 
 /** Details is the panel about one item. Its value is hidden, and gone with it. */
-export function Details({ vault, item, version: wanted = "", turned, again, looks, made, write, copy, remove, removal, restore, restoring, renew, renewing, seen, held, menu, closed, unread, due, close }: Props) {
+export function Details({ vault, item, version: wanted = "", turned, again, looks, made, write, copy, remove, removal, restore, restoring, renew, renewing, seen, held, allow, menu, closed, unread, due, allowed, close }: Props) {
   const app = useContext(AppContext);
-  const versions = useLoad("versions", () => service.Versions(vault, item.kind, item.name), { again, looks, wait: pause });
+  // What a change lacks in the vault's access policies, the user may be able to give themselves. Go decides whether they can.
+  const policy = (p: Problem, kind: Kind, level: Level) => (allow && p.reason === Reason.NoPolicy ? { label: "Give yourself an access policy…", run: () => allow(kind, level) } : undefined);
+  // So it is with what the vault does not let them read of a thing that it lists: a policy can allow listing without getting.
+  const reading = (p: Problem) => policy(p, item.kind, Level.Read);
+  const versions = useRead("versions", () => service.Versions(vault, item.kind, item.name), { again, looks, allowed });
   const [chosen, choose] = useState<Item | null>(null); // a version, or null for the current one
   useEffect(() => choose(null), [made]);
   const all = versions.value ?? [];
@@ -145,7 +152,7 @@ export function Details({ vault, item, version: wanted = "", turned, again, look
     if (early) menu?.close();
   }, [early]);
 
-  const trouble = versions.problem && <Trouble problem={versions.problem} vault={vault} role={roleFor(item.kind)} retry={versions.reload} />;
+  const trouble = versions.problem && <Trouble problem={versions.problem} vault={vault} role={roleFor(item.kind)} fix={reading(versions.problem)} retry={versions.reload} />;
   const panel = (contents: ReactNode) => (
     // Go asks about what the buttons here change, and Return says no to its question. A key that is held down
     // presses again and again, so it would bring the question back each time, or ask for the next thing after a yes.
@@ -176,7 +183,7 @@ export function Details({ vault, item, version: wanted = "", turned, again, look
         </p>
       )}
       {item.kind === Kind.Secret && (
-        <Value key={`${app.session.connection} ${version || current.created}`} vault={vault} name={item.name} version={version} older={older} offer={offer} closed={closed} unread={unread} due={due} />
+        <Value key={`${app.session.connection} ${version || current.created}`} vault={vault} name={item.name} version={version} older={older} offer={offer} fix={reading} closed={closed} unread={unread} due={due} allowed={allowed} />
       )}
       {offered}
       {trouble}
@@ -233,8 +240,8 @@ export function Details({ vault, item, version: wanted = "", turned, again, look
         </>
       )}
       {/* What was read of the version before is not about a new one, so it does not stay until that is read. */}
-      {item.kind === Kind.Key && <KeyPart key={version || current.created} vault={vault} name={item.name} version={version} again={again} looks={looks} />}
-      {item.kind === Kind.Certificate && <CertificatePart vault={vault} name={item.name} version={version} again={again} looks={looks} />}
+      {item.kind === Kind.Key && <KeyPart key={version || current.created} vault={vault} name={item.name} version={version} again={again} looks={looks} allowed={allowed} fix={reading} />}
+      {item.kind === Kind.Certificate && <CertificatePart vault={vault} name={item.name} version={version} again={again} looks={looks} allowed={allowed} fix={reading} />}
       {(own || ownKey || all.length > 0) && (
         <>
           <div className="titled">
@@ -255,8 +262,8 @@ export function Details({ vault, item, version: wanted = "", turned, again, look
               </div>
             )}
           </div>
-          {restoring?.problem && restoring.version === version && <Trouble problem={restoring.problem} vault={vault} change="restore" name={item.name} />}
-          {renewing?.problem && <Trouble problem={renewing.problem} vault={vault} change="renew" kind={Kind.Key} name={item.name} />}
+          {restoring?.problem && restoring.version === version && <Trouble problem={restoring.problem} vault={vault} change="restore" name={item.name} fix={policy(restoring.problem, Kind.Secret, Level.Write)} />}
+          {renewing?.problem && <Trouble problem={renewing.problem} vault={vault} change="renew" kind={Kind.Key} name={item.name} fix={policy(renewing.problem, Kind.Key, Level.Write)} />}
           {all.length > 0 && (
             <div className="versions" role="group" aria-labelledby="versions">
               {all.map((v, i) => {
@@ -290,7 +297,7 @@ export function Details({ vault, item, version: wanted = "", turned, again, look
           </button>
         </div>
       )}
-      {removal?.problem && <Trouble problem={removal.problem} vault={vault} change="delete" kind={item.kind} name={item.name} />}
+      {removal?.problem && <Trouble problem={removal.problem} vault={vault} change="delete" kind={item.kind} name={item.name} fix={policy(removal.problem, item.kind, Level.Delete)} />}
     </>,
   );
 }
@@ -320,8 +327,11 @@ function selectedIn(e: Element): string {
   return part.toString();
 }
 
+/** Fix is what Strongroom can do here about something that the vault does not let the user read, if anything. */
+type Fix = (p: Problem) => Action | undefined;
+
 /** Value shows a secret when asked, for a short time, and never by itself. offer takes what the menu of the secret has from here. */
-function Value({ vault, name, version, older, offer, closed, unread, due }: { vault: string; name: string; version: string; older: boolean; offer: (value: Entry[]) => void } & Pick<Props, "closed" | "unread" | "due">) {
+function Value({ vault, name, version, older, offer, fix, closed, unread, due, allowed }: { vault: string; name: string; version: string; older: boolean; offer: (value: Entry[]) => void; fix: Fix } & Pick<Props, "closed" | "unread" | "due" | "allowed">) {
   const app = useContext(AppContext);
   const [value, setValue] = useState<string | null>(null);
   const [trouble, setTrouble] = useState<Problem | null>(null);
@@ -362,6 +372,8 @@ function Value({ vault, name, version, older, offer, closed, unread, due }: { va
   }, [trouble]);
   // What Azure has refused before such a role was the user's says nothing about now. Nobody asks again but the user.
   useEffect(() => setTrouble((old) => (old?.reason === Reason.NoRole ? null : old)), [due]);
+  // Nor does what it has refused for lack of a permission, once the policy allows more.
+  useEffect(() => setTrouble((old) => (old?.reason === Reason.NoPolicy ? null : old)), [allowed]);
 
   // The browser would put it on the clipboard unmarked and for good. It asks
   // where the selection starts, so that can be anywhere in the window. And this
@@ -409,7 +421,7 @@ function Value({ vault, name, version, older, offer, closed, unread, due }: { va
       )}
       {value && ends(value) && <p className="hint">This value {ends(value)}. Copying keeps that.</p>}
       {value === "" && <p className="hint">This value is empty.</p>}
-      {trouble && <Trouble problem={trouble} vault={vault} {...closed} />}
+      {trouble && <Trouble problem={trouble} vault={vault} fix={fix(trouble)} {...closed} />}
       {/* A value is copied or shown at a press that was made for it, and never because Enter is still down from something else. */}
       <div className="buttons">
         <button className="primary" title={`Copy (${shortcut("mod", "shift", "C")})`} onKeyDown={unheld} onClick={copy}>
@@ -425,14 +437,30 @@ function Value({ vault, name, version, older, offer, closed, unread, due }: { va
   );
 }
 
-type PartProps = { vault: string; name: string; version: string; again: string; looks: number };
+type PartProps = { vault: string; name: string; version: string; again: string; looks: number; allowed: number; fix: Fix };
 
-function KeyPart({ vault, name, version, again, looks }: PartProps) {
+/**
+ * useRead is useLoad for what the details read by themselves, which is never a value. What the vault has refused of
+ * it for lack of a permission is read again once, when Go has said that the user's access policy allows what they
+ * ticked, and the refusal goes meanwhile. What the details had read stays as it is: it says nothing about the policy,
+ * and a vault that does not go by its new policy yet could refuse it, so that the details would lose what they showed.
+ */
+function useRead<T>(key: string, load: Parameters<typeof useLoad<T>>[1], { again, looks, allowed }: Pick<PartProps, "again" | "looks" | "allowed">) {
+  const [since, setSince] = useState(0); // the last yes that something refused was read again for
+  const read = useLoad(key, load, { again: `${again} ${since}`, looks, wait: pause });
+  const refused = read.problem?.reason === Reason.NoPolicy;
+  useEffect(() => {
+    if (refused) setSince(allowed);
+  }, [allowed]);
+  return read;
+}
+
+function KeyPart({ vault, name, version, again, looks, allowed, fix }: PartProps) {
   const { session } = useContext(AppContext);
-  const key = useLoad(version || "current", () => service.KeyDetails(vault, name, version), { again, looks, wait: pause });
+  const key = useRead(version || "current", () => service.KeyDetails(vault, name, version), { again, looks, allowed });
   return (
     <>
-      {key.problem && <Trouble problem={key.problem} vault={vault} role={roleFor(Kind.Key)} retry={key.reload} />}
+      {key.problem && <Trouble problem={key.problem} vault={vault} role={roleFor(Kind.Key)} fix={fix(key.problem)} retry={key.reload} />}
       {key.value && (
         <>
           <h3>Key</h3>
@@ -448,12 +476,12 @@ function KeyPart({ vault, name, version, again, looks }: PartProps) {
   );
 }
 
-function CertificatePart({ vault, name, version, again, looks }: PartProps) {
+function CertificatePart({ vault, name, version, again, looks, allowed, fix }: PartProps) {
   const { session } = useContext(AppContext);
-  const { value, problem, reload } = useLoad(version || "current", () => service.CertificateDetails(vault, name, version), { again, looks, wait: pause });
+  const { value, problem, reload } = useRead(version || "current", () => service.CertificateDetails(vault, name, version), { again, looks, allowed });
   return (
     <>
-      {problem && <Trouble problem={problem} vault={vault} role={roleFor(Kind.Certificate)} retry={reload} />}
+      {problem && <Trouble problem={problem} vault={vault} role={roleFor(Kind.Certificate)} fix={fix(problem)} retry={reload} />}
       {value && (
         <>
           <h3>Certificate</h3>
