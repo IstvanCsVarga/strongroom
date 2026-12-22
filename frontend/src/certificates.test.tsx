@@ -1137,6 +1137,45 @@ test("a password that does not open the file is said at the password, which is s
   expect(said("The certificate tls was imported.")).toBeTruthy();
 });
 
+// Go keeps a file for the session that it was chosen in, and signing in again is a new session, also of the same account.
+test("after a new sign-in the dialog goes back to nothing chosen and says that the file has to be chosen again, and the password goes", async () => {
+  const user = await open("payments-prod");
+  const other = () => trouble(Reason.OtherUser, { message: "the Azure CLI is signed in as somebody else" });
+  // Where no file was chosen, there is none to choose again.
+  await user.click(await more());
+  await user.click(entry("Import certificate…"));
+  expect(line()).toBe("");
+  go.ChooseCertificateFile.mockRejectedValueOnce(other());
+  await user.click(button("Choose a file…"));
+  await user.click(await box().findByRole("button", { name: "Continue with that account" }));
+  await waitFor(() => expect(box().queryByRole("alert")).toBeNull());
+  expect(line()).toBe("");
+  await user.click(button("Choose a file…"));
+  await box().findByLabelText("Name");
+  await user.type(field("Name"), "tls");
+  await user.type(field("Password"), secret);
+  expect(line()).toBe("");
+  go.ImportCertificate.mockRejectedValueOnce(other());
+  await user.click(button("Import…"));
+  await user.click(await box().findByRole("button", { name: "Continue with that account" }));
+  await waitFor(() => expect(box().queryByRole("group", { name: "File" })).toBeNull());
+  expect(line()).toBe("Strongroom does not keep a file when you sign in again. Choose the file again.");
+  expect(box().queryByRole("alert")).toBeNull();
+  expect(box().getAllByRole("button").map((b) => b.textContent)).toEqual(["Cancel", "Choose a file…"]);
+  expect(box().queryByLabelText("Password")).toBeNull();
+  expect(written(secret)).toBe(false);
+  expect(document.activeElement).toBe(button("Choose a file…"));
+  // The file is chosen again, and its password typed again. What the certificate is to be called is still there.
+  await user.keyboard("{Enter}");
+  await box().findByLabelText("Name");
+  expect([field("Name").value, field("Password").value, line()]).toEqual(["tls", "", ""]);
+  await user.type(field("Password"), secret);
+  await user.click(button("Import…"));
+  await closed();
+  expect(go.ImportCertificate).toHaveBeenCalledTimes(2);
+  expect(go.ImportCertificate).toHaveBeenLastCalledWith("payments-prod", "tls", secret);
+});
+
 // Go keeps a file for a few minutes after it was last used, and one at a time.
 test("an import whose file Strongroom does not keep any more goes back to nothing chosen, in Go's words, and the password goes", async () => {
   const user = await open("payments-prod");

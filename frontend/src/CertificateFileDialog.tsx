@@ -24,6 +24,7 @@ export function CertificateFileDialog(props: Props) {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState<"" | "choosing" | "sending">("");
   const [trouble, setTrouble] = useState<{ problem: Problem; at?: "name" | "password" } | null>(null); // what went wrong, and at which field if it is about one
+  const [note, setNote] = useState(""); // what has become of the file without the user's doing, for the line of the dialog
   const asking = useRef<AbortController>(null);
   const chooser = useRef<HTMLButtonElement>(null);
   const submit = useRef<HTMLButtonElement>(null);
@@ -33,6 +34,13 @@ export function CertificateFileDialog(props: Props) {
   const fields = { name: useRef<HTMLInputElement>(null), password: useRef<HTMLInputElement>(null) };
   useEffect(() => () => asking.current?.abort(), []);
   useEffect(() => setTrouble(null), [session.connection]); // signing in may have solved it
+  // Go keeps a file for the session that it was chosen in. A new sign-in is a new session, also of the same
+  // account, so Go has no file after it, and the dialog shows none. The field with the password goes with the file.
+  useEffect(() => {
+    if (!file) return; // as when the dialog has just opened
+    setFile(null);
+    setNote("Strongroom does not keep a file when you sign in again. Choose the file again.");
+  }, [session.connection]);
   // The keyboard begins at the one thing to do here. The button that was pressed goes away with the file that it
   // has brought or taken away, and a dialog does not get the keyboard back by itself.
   useEffect(() => (file ? fields.name : chooser).current!.focus(), [!file]);
@@ -50,6 +58,7 @@ export function CertificateFileDialog(props: Props) {
   const choose = () => {
     if (busy) return;
     setBusy("choosing");
+    setNote("");
     const stop = (asking.current = new AbortController());
     until(stop.signal, service.ChooseCertificateFile(vault)).then(
       (chosen) => {
@@ -158,7 +167,7 @@ export function CertificateFileDialog(props: Props) {
           </div>
         )}
         <div className="buttons">
-          <p role="status">{busy === "choosing" ? "Waiting for you to choose a file…" : busy ? "Asking Azure…" : doubtful.line}</p>
+          <p role="status">{busy === "choosing" ? "Waiting for you to choose a file…" : busy ? "Asking Azure…" : [note, doubtful.line].filter(Boolean).join(" ")}</p>
           <button type="button" onClick={cancel}>
             Cancel
           </button>
