@@ -38,8 +38,15 @@ export function CertificateDialog(props: Props) {
   useEffect(() => () => asking.current?.abort(), []);
   useEffect(() => setTrouble(null), [session.connection]); // signing in may have solved it
   const hosts = names.split(/[\s,]+/).filter(Boolean); // one on each line, and as somebody pastes them
-  // Go takes up to ten, and says so. The browser says it at the field, before anybody is asked.
-  useEffect(() => fields.names.current!.setCustomValidity(hosts.length > most ? `A certificate is for up to ${most} host names.` : ""), [hosts.length]);
+  // What Go takes for a host name has letters, digits, dots and hyphens, with a star and a dot in front at most. A
+  // name that is pasted can have something else that nobody sees, and Go's words about it would show a name that
+  // looks right. So the line is told, and not the name. Go checks the rest of what a host name is.
+  const odd = names.split("\n").findIndex((line) => line.split(/[\s,]+/).some((host) => host && !/^(\*\.)?[0-9A-Za-z.-]+$/.test(host)));
+  // Go takes up to ten, and says so. The browser says both at the field, before anybody is asked.
+  useEffect(() => {
+    const wrong = hosts.length > most ? `A certificate is for up to ${most} host names.` : odd < 0 ? "" : `Line ${odd + 1} is not a host name. One has letters, digits, dots and hyphens, with *. in front at most. If it looks right, it may have a character that does not show: type it again.`;
+    fields.names.current!.setCustomValidity(wrong);
+  }, [hosts.length, odd]);
   // Whoever is told at a field what is wrong with it is there to change it.
   useEffect(() => {
     if (trouble?.at) fields[trouble.at].current!.focus();
@@ -109,7 +116,7 @@ export function CertificateDialog(props: Props) {
             )}
           </Field>
           <Field label="Common name" hint="Whom the certificate is for, such as www.example.com.">
-            {(field) => <input {...field} {...typed} required maxLength={64} pattern="[\p{L}\p{Nd} .\-_*@\(\)']+" title="Up to 64 letters, digits, spaces and . - _ * @ ( ) '" value={commonName} onChange={(e) => setCommonName(e.target.value)} />}
+            {(field) => <input {...field} {...typed} required maxLength={64} pattern="(?= *[^ ])[\p{L}\p{Nd} .\-_*@\(\)']+" title="Up to 64 letters, digits, spaces and . - _ * @ ( ) ', and not spaces alone" value={commonName} onChange={(e) => setCommonName(e.target.value)} />}
           </Field>
           <Field label="Host names" hint={`One on each line, up to ${most}, such as www.example.com or *.example.com. You can leave this empty.`}>
             {(field) => (

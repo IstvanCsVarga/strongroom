@@ -198,8 +198,8 @@ test("a certificate that Go would refuse for its name, whom it is for, its month
   await refused("Name", "", "Letters, digits and hyphens");
   await refused("Name", "tls_2", "Letters, digits and hyphens");
   await fine("Name", "tls-2");
-  for (const whom of ["", "www.contoso.example, O=Contoso", "CN=www.contoso.example", "a+b", 'a"b', "a/b"]) await refused("Common name", whom, "Up to 64 letters, digits, spaces and . - _ * @ ( ) '");
-  for (const whom of ["*.contoso.example", "Ada's laptop (test) @ home_2", "Bücher Müller", "x".repeat(65)]) await fine("Common name", whom);
+  for (const whom of ["", "   ", " ", "www.contoso.example, O=Contoso", "CN=www.contoso.example", "a+b", 'a"b', "a/b"]) await refused("Common name", whom, "Up to 64 letters, digits, spaces and . - _ * @ ( ) ', and not spaces alone");
+  for (const whom of ["*.contoso.example", "Ada's laptop (test) @ home_2", "Bücher Müller", "  a ", "x".repeat(65)]) await fine("Common name", whom);
   expect(field("Common name").value).toBe("x".repeat(64)); // the field takes no more
   for (const months of ["", "0", "121", "1.5", "-3"]) await refused("Valid for, in months", months);
   for (const months of ["1", "120"]) await fine("Valid for, in months", months);
@@ -213,6 +213,37 @@ test("a certificate that Go would refuse for its name, whom it is for, its month
   expect(go.CreateCertificate).toHaveBeenCalledOnce();
   expect(go.CreateCertificate.mock.calls[0][1].names).toHaveLength(10);
   await closed();
+});
+
+// A name that is pasted can have a character that nobody sees, and Go's words about it show a name that looks right.
+test("a line of the host names with a character that no host name has is refused at the field, before anything is sent", async () => {
+  const user = await open("payments-prod");
+  await begin(user);
+  const why = (line: number) => `Line ${line} is not a host name. One has letters, digits, dots and hyphens, with *. in front at most. If it looks right, it may have a character that does not show: type it again.`;
+  for (const [text, line] of [
+    ["www\u200b.contoso.example", 1],
+    ["www.contoso.example\n\npay.contoso.example\nhttps://www.contoso.example/", 4],
+    ["a.contoso.example, b_c.contoso.example", 1],
+    ["www.contoso.example\n*.*.contoso.example", 2],
+    ["www.contoso.example\nb\u00fccher.example\nx y z!", 2], // the first such line
+  ] as const) {
+    fireEvent.change(field("Host names"), { target: { value: text } });
+    await user.click(button("Create…"));
+    expect(field("Host names").matches(":invalid"), text).toBe(true);
+    expect(field("Host names").validationMessage, text).toBe(why(line));
+  }
+  expect(go.CreateCertificate).not.toHaveBeenCalled();
+  // More than ten is said first: that is about all of them.
+  fireEvent.change(field("Host names"), { target: { value: Array.from({ length: 11 }, () => "a_b").join("\n") } });
+  expect(field("Host names").validationMessage).toBe("A certificate is for up to 10 host names.");
+  // What is written as a host name is goes to Go, which checks the rest.
+  for (const text of ["", " \n\n ", "www.contoso.example", "*.contoso.example\nA-b.CONTOSO.example,pay.contoso.example\n", "10.0.0.7"]) {
+    fireEvent.change(field("Host names"), { target: { value: text } });
+    expect(field("Host names").matches(":valid"), text).toBe(true);
+  }
+  await user.click(button("Create…"));
+  await closed();
+  expect(go.CreateCertificate.mock.calls.map(([, spec]) => spec.names)).toEqual([["10.0.0.7"]]);
 });
 
 // What the user types would end up in the system's word lists and forms.
