@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,6 +30,11 @@ type Settings struct {
 	Folded map[string][]string `json:"folded"`
 	// Columns are those of a vault's list after the name, in their order.
 	Columns []string `json:"columns"`
+	// PaneWidths and ColumnWidths are how wide the user has made the panes of
+	// the window and the columns of the lists, in pixels. What is not there is as
+	// wide as it is by itself. A column that is not shown keeps its width.
+	PaneWidths   map[string]int `json:"paneWidths"`
+	ColumnWidths map[string]int `json:"columnWidths"`
 	// Opened are vaults that Azure does not list and that the user still wanted
 	// to open. The window cannot add to them.
 	Opened []string `json:"opened"`
@@ -57,6 +63,15 @@ var Themes = []string{"system", "light", "dark"}
 
 // Columns are all that the list of a vault can have besides the name.
 var Columns = []string{"expires", "updated", "created", "type", "tags"}
+
+// PaneLimits are the narrowest and the widest that the list of vaults and the
+// details of an item can be, in pixels. The window also keeps them from taking
+// the room of the list between them, which only it can measure.
+var PaneLimits = map[string][2]int{"sidebar": {200, 480}, "details": {300, 2000}}
+
+// ColumnLimits are the same for each of Columns. At its narrowest, the heading
+// of a column still reads.
+var ColumnLimits = map[string][2]int{"expires": {80, 480}, "updated": {88, 480}, "created": {88, 480}, "type": {116, 480}, "tags": {64, 480}}
 
 // What to do about a newer version: install it without asking, tell the user, or
 // never look for one.
@@ -139,7 +154,15 @@ func repair(s Settings) Settings {
 	if s.Opened == nil {
 		s.Opened = d.Opened
 	}
+	maps.DeleteFunc(s.PaneWidths, func(pane string, width int) bool { return !Fits(PaneLimits, pane, width) })
+	maps.DeleteFunc(s.ColumnWidths, func(column string, width int) bool { return !Fits(ColumnLimits, column, width) })
 	return s
+}
+
+// Fits says whether limits have something of that name, and let it be that wide.
+func Fits(limits map[string][2]int, name string, width int) bool {
+	l, ok := limits[name]
+	return ok && width >= l[0] && width <= l[1]
 }
 
 func defaults() Settings {
@@ -245,6 +268,24 @@ func (st *Store) SetFolded(tenant, subscription string, folded bool) error {
 	})
 }
 
+// SetPaneWidth keeps how wide a pane is. 0 is for as wide as it is by itself.
+func (st *Store) SetPaneWidth(pane string, width int) error {
+	return st.Update(func(s *Settings) { set(s.PaneWidths, pane, width) })
+}
+
+// SetColumnWidth does the same for a column.
+func (st *Store) SetColumnWidth(column string, width int) error {
+	return st.Update(func(s *Settings) { set(s.ColumnWidths, column, width) })
+}
+
+func set(widths map[string]int, name string, width int) {
+	if width == 0 {
+		delete(widths, name)
+		return
+	}
+	widths[name] = width
+}
+
 func clone(s Settings) Settings {
 	s.Pins = append([]string{}, s.Pins...)
 	s.Columns = append([]string{}, s.Columns...)
@@ -254,6 +295,8 @@ func clone(s Settings) Settings {
 		folded[tenant] = slices.Clone(subscriptions)
 	}
 	s.Folded = folded
+	s.PaneWidths = maps.Collect(maps.All(s.PaneWidths))
+	s.ColumnWidths = maps.Collect(maps.All(s.ColumnWidths))
 	s.Account = slices.Clone(s.Account)
 	return s
 }

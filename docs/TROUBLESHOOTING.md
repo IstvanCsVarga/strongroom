@@ -7,6 +7,7 @@ If your problem is not here, [ask](https://github.com/IstvanCsVarga/strongroom/d
 - [Vaults](#vaults)
 - [Networks and proxies](#networks-and-proxies)
 - [Copying](#copying)
+- [The terminal](#the-terminal)
 - [The log](#the-log)
 - [Remove Strongroom](#remove-strongroom)
 
@@ -56,7 +57,7 @@ In Strongroom, sign out, choose **Use an app of your company**, and enter both. 
 
 **A vault is missing.** Look at the tenant at the bottom left. Click it to see your other tenants. If the vault is in this one, Azure may not list it for you, for example if you only have the role Key Vault Secrets User. Type its full name where it says **Find a vault**, then press Enter.
 
-**"You don't have access to this."** The window says what you need. A new role can take ten minutes to work. If you manage the vault, **Give yourself access** adds the roles Key Vault Secrets User and Key Vault Reader. If it uses access policies instead of roles, somebody has to add you in the Azure portal.
+**"You don't have access to this."** The window says what you need. A new role can take ten minutes to work. If you manage the vault, **Give yourself access** adds the roles Key Vault Secrets User and Key Vault Reader. If your company gives you a role for a time, with Microsoft Entra Privileged Identity Management, and Strongroom finds one that opens what the vault refuses, **Activate a role…** is there as well: choose the role, how long you need it and why. Strongroom only looks for one if Azure lists the vault for you. Each role says where it will be active, which can be much more than this vault, and Strongroom cannot end it before its time. A role can open a part of a vault only, such as its secrets. The dialog says so, and the rest stays refused. A role such as Key Vault Reader shows the secrets by name and does not read their values. The dialog says that as well. Once Azure says that the role is active, what the role opens shows up by itself, which can take some minutes. If somebody has to approve the role first, the window says so: try the vault again afterwards. A role that wants a ticket number can only be activated in the Azure portal. If Azure wants you to sign in again first, for example with a second factor, the window says so and offers the sign-in: activate the role once more afterwards. Where Azure only says no to the request for that reason, the window tells you to activate the role in the Azure portal. If the vault uses access policies instead of roles, somebody has to add you in the Azure portal.
 
 **"The vault's firewall keeps you out."** Connect through a network that it accepts, such as your company's VPN. If you manage the vault, **Let this address through** adds a rule for yours. Remember to remove it again in the Azure portal when you no longer need it.
 
@@ -81,6 +82,20 @@ If your company looks into encrypted traffic, its certificate has to be among th
 **Your clipboard manager keeps secrets.** Strongroom marks them as secret, and most managers respect that. If yours does not, look for a setting that ignores Strongroom.
 
 **"This desktop does not let Strongroom use the clipboard in the background."** GNOME on Wayland only lets the window in front use the clipboard, so a secret could not be cleared. Install `xwayland` with your package manager, on Fedora `xorg-x11-server-Xwayland`, then start Strongroom again.
+
+## The terminal
+
+**Open a terminal** opens your system's own terminal, with the vault's name in `KEY_VAULT_NAME`, its subscription in `AZURE_SUBSCRIPTION_ID` and your tenant in `AZURE_TENANT_ID`. The shortcut is ⌘T, on Windows and Linux Ctrl+T. A vault that Azure does not list for you has no subscription there, also if that name was set where you started Strongroom. `az` in that terminal is your own, with its own sign-in. Strongroom gives it none.
+
+**`az` is not found there.** Strongroom does not bring it. [Install the Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli), then open the terminal again.
+
+**`az` is signed in somewhere else, or not at all.** Run `az login --tenant "$AZURE_TENANT_ID"`. In PowerShell that is `az login --tenant $env:AZURE_TENANT_ID`.
+
+**One of the three names has another value.** The start-up files of your shell run after Strongroom has set the names. If they set one of them as well, theirs counts.
+
+**"Five terminals were opened within a minute."** Strongroom opens at most one terminal in a second and five in a minute, for all vaults together. It says how many seconds to wait.
+
+**"There is no terminal that Strongroom knows."** On Linux, Strongroom looks for `xdg-terminal-exec` and `x-terminal-emulator`, then for what the variable `TERMINAL` names, then for Ptyxis, GNOME Console, GNOME Terminal, Konsole, the terminal of Xfce, kitty, Alacritty, foot and xterm. It finds a program in the folders that `PATH` names by their full path, and in no other. If yours is another one, set `TERMINAL` to its name or its full path where your desktop reads it when you sign in, and start Strongroom again. Strongroom starts it with `-e` and a command, as xterm takes it.
 
 ## The log
 

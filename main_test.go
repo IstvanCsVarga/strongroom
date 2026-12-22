@@ -1,13 +1,23 @@
 package main
 
 import (
+	"cmp"
+	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 
+	"github.com/IstvanCsVarga/strongroom/internal/store"
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/IstvanCsVarga/strongroom/internal/azure"
@@ -18,6 +28,68 @@ func TestServerModeNeedsTheDemo(t *testing.T) {
 	out, err := exec.Command("go", "build", "-buildvcs=false", "-tags", "server", "-o", os.DevNull, ".").CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "the_server_tag_needs_the_demo_tag") {
 		t.Errorf("building with the server tag gave %v and\n%s", err, out)
+	}
+}
+
+// The vaults of the demo are made up. In a terminal for one, the user's own az
+// would ask whoever has that name in the real Azure. And with the server tag,
+// whoever can reach the port uses the page, from any computer: a terminal would
+// open on this one, in front of somebody else. So a demo has nothing that
+// starts a terminal, and a file that asks for it does not compile.
+func TestTheDemoCannotOpenATerminal(t *testing.T) {
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for name, tt := range map[string]struct{ at, says, missing string }{
+		// The window's way to a terminal.
+		"Open": {"internal/terminal/asks/asks.go", "package asks\n\nimport \"github.com/IstvanCsVarga/strongroom/internal/terminal\"\n\nvar _ = terminal.Open\n", "undefined: terminal.Open"},
+		// What runs the program.
+		"start": {"internal/terminal/asks.go", "package terminal\n\nvar _ = start\n", "undefined: start"},
+	} {
+		file, overlay := filepath.Join(dir, name+".go"), filepath.Join(dir, name+".json")
+		replace, err := json.Marshal(map[string]map[string]string{"Replace": {filepath.Join(root, filepath.FromSlash(tt.at)): file}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmp.Or(os.WriteFile(file, []byte(tt.says), 0o600), os.WriteFile(overlay, replace, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		build := func(tags string) (string, error) {
+			out, err := exec.Command("go", "build", "-buildvcs=false", "-tags", tags, "-overlay", overlay, "./"+path.Dir(tt.at)).CombinedOutput()
+			return string(out), err
+		}
+		// Nothing is wrong with the file itself: Strongroom for real vaults has both.
+		if out, err := build(""); err != nil {
+			t.Errorf("%s: without a tag it gave %v and\n%s", name, err, out)
+		}
+		for _, tags := range []string{"demo", "demo production", "server demo"} {
+			if out, err := build(tags); err == nil || !strings.Contains(out, tt.missing) {
+				t.Errorf("%s: with the tags %q it gave %v and\n%s", name, tags, err, out)
+			}
+		}
+	}
+}
+
+// The button for a terminal calls what main gives the service. Without it,
+// the button would end Strongroom.
+func TestTheServiceGetsWhatOpensATerminal(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	given := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		if set, ok := n.(*ast.AssignStmt); ok && len(set.Lhs) == 1 && len(set.Rhs) == 1 {
+			to, _ := set.Lhs[0].(*ast.SelectorExpr)
+			what, _ := set.Rhs[0].(*ast.Ident)
+			given = given || to != nil && what != nil && to.Sel.Name == "OpenTerminal" && what.Name == "openTerminal"
+		}
+		return true
+	})
+	if !given {
+		t.Error("main.go does not give the service openTerminal")
 	}
 }
 
@@ -80,6 +152,87 @@ func TestThePageSaysWhatANewKeyCanBeUsedFor(t *testing.T) {
 	if !strings.Contains(strings.ReplaceAll(string(page), "\r\n", "\n"), want) {
 		t.Errorf("the page does not say\n%s", want)
 	}
+}
+
+// The page keeps an edge within the limits that it has for each pane and
+// column, and Go refuses a width outside its own. With two sets of them an
+// edge would stop short of what Go takes, or go on to what Go refuses.
+func TestThePageHasTheLimitsOfGo(t *testing.T) {
+	find := func(pattern, in string) [][]string {
+		found := regexp.MustCompile(pattern).FindAllStringSubmatch(in, -1)
+		if found == nil {
+			t.Fatalf("the page has nothing like %s", pattern)
+		}
+		return found
+	}
+	number := func(digits string) int {
+		n, err := strconv.Atoi(digits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	panes := map[string][2]int{}
+	for _, pane := range find(`(\w+): \[(\d+), (\d+)\]`, find(`(?m)^export const sizes = .*$`, pageSource(t, "Edge.tsx"))[0][0]) {
+		panes[pane[1]] = [2]int{number(pane[2]), number(pane[3])}
+	}
+	if !maps.Equal(panes, store.PaneLimits) {
+		t.Errorf("the page keeps the panes within %v, and Go within %v", panes, store.PaneLimits)
+	}
+
+	widest := number(find(`(?m)^const widest = (\d+);`, pageSource(t, "Table.tsx"))[0][1])
+	columns := map[string][2]int{}
+	for _, column := range find(`(?m)^  (\w+): \{ label: .*\bleast: (\d+),`, pageSource(t, "items.ts")) {
+		columns[column[1]] = [2]int{number(column[2]), widest}
+	}
+	if !maps.Equal(columns, store.ColumnLimits) {
+		t.Errorf("the page keeps the columns within %v, and Go within %v", columns, store.ColumnLimits)
+	}
+}
+
+// High contrast takes the colours of the page away, and with them the line
+// that shows which edge the pointer or the keyboard has hold of. A colour of
+// the system is the only one that stays.
+func TestAnEdgeShowsInHighContrast(t *testing.T) {
+	_, forced, found := strings.Cut(pageSource(t, "style.css"), "\n@media (forced-colors: active) {\n")
+	forced, _, _ = strings.Cut(forced, "\n}\n")
+	rule := `
+  .edge:hover::after,
+  .edge:focus-visible::after,
+  .edge[data-dragged]::after {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+`
+	if !found || !strings.Contains(forced+"\n", rule) {
+		t.Errorf("in high contrast the page has no%s", rule)
+	}
+}
+
+// What the filter is set to is above the list of vaults, and takes its room
+// from that list. With many choices nothing would be left of the list, and the
+// tenant and the settings below it would be out of the window. So the labels
+// take three rows and a half at most, and scroll beyond that.
+func TestTheLabelsOfTheFilterLeaveRoomForTheList(t *testing.T) {
+	_, rule, found := strings.Cut(pageSource(t, "style.css"), "\n.chosen {\n")
+	rule, _, _ = strings.Cut(rule, "\n}\n")
+	for _, line := range []string{"  max-height: 85px;", "  overflow: auto;"} {
+		if !found || !strings.Contains(rule, line) {
+			t.Errorf("the labels of the filter have no %q", strings.TrimSpace(line))
+		}
+	}
+}
+
+// pageSource reads a file of the page with plain line ends. On Windows git
+// checks them out with others.
+func pageSource(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("frontend", "src", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.ReplaceAll(string(b), "\r\n", "\n")
 }
 
 // Only our installer brings the web view. Whoever has the app from the
