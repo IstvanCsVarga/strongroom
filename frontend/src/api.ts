@@ -4,7 +4,7 @@ import type { Problem } from "../bindings/github.com/IstvanCsVarga/strongroom/in
 import { Reason } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
 
 export * as service from "../bindings/github.com/IstvanCsVarga/strongroom/internal/app/service";
-export type { Compared, Comparison, Copied, Exported, Found, Imported, Look, Problem, Progress, Saved, Settings, State, Update } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/app/models";
+export type { Changed, Compared, Comparison, Copied, Exported, Found, Imported, Look, Problem, Progress, Saved, Settings, State, Update } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/app/models";
 export { Verdict } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/app/models";
 export { Method, type Tenant } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/auth/models";
 export { Expiry } from "../bindings/github.com/IstvanCsVarga/strongroom/internal/app/models";

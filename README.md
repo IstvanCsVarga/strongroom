@@ -20,6 +20,7 @@
 - **Copy secrets to another vault.** One secret, or all that the list shows, goes there with its current value, content type, tags and dates, and no value passes through a file. What the other vault has already stays as it is. Under another name, a copy can stay in its vault.
 - **Compare two vaults.** Strongroom puts their secrets side by side, and marks what only one of them has and where expiry, state, content type or tags differ. When you ask for it, it reads the values and tells you which are the same and which are not, without showing one. What is missing can be copied over.
 - **Delete secrets, and bring them back.** Strongroom only deletes what Azure still keeps for a while.
+- **Work on several secrets at once.** Select rows with a click while you hold ⌘ or Shift, on Windows and Linux Ctrl or Shift, then copy them to another vault, save them to a file, switch them on or off, or delete them. Strongroom asks once for all of them. One question before it switches or deletes is for at most 50 secrets, and names each of them. Afterwards it names every secret that it has changed, the one where it stopped, those that it has not tried, and those that it has left as they are because they have changed since the question or have two versions from the same second. Of those that were switched so already, belong to a certificate, could not be brought back or are not in the vault, it says how many there are, with the first twelve names.
 - **See everything that is deleted in a vault.** One list has its deleted secrets, keys and certificates, with the day on which Azure removes each for good. Bring one back, or purge it if it holds a name that you need: Strongroom cannot undo that, and a vault with purge protection does not allow it.
 - **Learn why a vault refuses you.** If you manage it, you can give yourself access, or let your address through its firewall, right there.
 
@@ -113,6 +114,8 @@ Use Ctrl instead of ⌘ on Windows and Linux.
 | ⇧⌘C | Copy the chosen secret |
 | ⌘N | New secret |
 | ⌘R | Refresh |
+| ⌘A | Select everything that the list shows, while the list has the keyboard |
+| ⌘ or ⇧ with a click, ⇧ with ↑ or ↓ | Select several rows |
 | ⌘W | Close the vault |
 | ⌘, | Settings |
 | ⇧F10 | The menu that a right click opens |

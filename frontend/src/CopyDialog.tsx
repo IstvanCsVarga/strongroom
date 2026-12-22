@@ -8,8 +8,8 @@ import { Field } from "./SecretDialog";
 import { typed } from "./Sidebar";
 import { Trouble } from "./Trouble";
 
-/** Copying is what the user wants to copy: what the list shows, or one secret, which can get another name. */
-export type Copying = { names: string[]; one?: boolean };
+/** Copying is what the user wants to copy: what the list shows, what is selected of it, or one secret, which can get another name. */
+export type Copying = { names: string[]; one?: boolean; picked?: boolean };
 
 type Props = Copying & {
   vault: string;
@@ -28,7 +28,7 @@ type Props = Copying & {
  * stays: whoever left would never hear what was created, and giving up on Go
  * would cut off a change that is on its way. People can ask Go to stop instead.
  */
-export function CopyDialog({ vault, names, one, vaults, changed, close, ...first }: Props) {
+export function CopyDialog({ vault, names, one, picked, vaults, changed, close, ...first }: Props) {
   const [to, setTo] = useState(first.to ?? "");
   const [name, setName] = useState(one ? names[0] : "");
   const [busy, setBusy] = useState(false);
@@ -92,7 +92,7 @@ export function CopyDialog({ vault, names, one, vaults, changed, close, ...first
   return (
     <Dialog title={one ? `Copy ${names[0]}` : `Copy ${names.length === 1 ? "1 secret" : `${names.length} secrets`} from ${vault}`} close={close} stay={busy}>
       <p>
-        {one ? "The current version" : `The current version of each secret that ${first.to ? `only ${vault} has` : "the list shows"}`} goes to the vault that you choose, with its content type, tags and dates. Secrets that are there
+        {one ? "The current version" : picked ? "The current version of each selected secret" : `The current version of each secret that ${first.to ? `only ${vault} has` : "the list shows"}`} goes to the vault that you choose, with its content type, tags and dates. Secrets that are there
         already stay as they are.
       </p>
       <form onSubmit={copy}>

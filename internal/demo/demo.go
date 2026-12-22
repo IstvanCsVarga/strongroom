@@ -85,7 +85,17 @@ func Azure() *fakeazure.Azure {
 		vault("web-prod", production, "rg-web-prod", web),
 		vault("identity-prod", production, "rg-identity-prod", web),
 		vault("data-platform-prod", production, "rg-data-prod", large),
-		vault("people-prod", production, "rg-people", func(v *fakeazure.Vault) { web(v); v.Refuse = fakeazure.NoRole }),
+		// The user has to activate a role before they can read this one. The
+		// narrow role wants a reason and is not for a whole day's work, and
+		// somebody has to approve the wide one.
+		vault("people-prod", production, "rg-people", func(v *fakeazure.Vault) {
+			web(v)
+			v.Refuse = fakeazure.NoRole
+			v.Eligible = []*fakeazure.Eligible{
+				{ID: "5c6f2a0e-7d1b-4b7e-9a57-2f0c3d1e8a41", Role: fakeazure.SecretsUser, Scope: "/subscriptions/" + production + "/resourceGroups/rg-people", Place: "rg-people", Reason: true, Longest: 4 * time.Hour},
+				{ID: "b1d5c7f3-2e4a-4c8d-8f3b-6a9e0d2c4b75", Role: fakeazure.Administrator, Scope: "/subscriptions/" + production, Place: names[production], Until: time.Now().AddDate(0, 3, 0), Status: "PendingApproval"},
+			}
+		}),
 		vault("finance-prod", production, "rg-finance", func(v *fakeazure.Vault) {
 			web(v)
 			v.Refuse, v.PublicAccess = fakeazure.Firewall, "Enabled"

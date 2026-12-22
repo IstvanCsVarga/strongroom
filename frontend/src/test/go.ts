@@ -85,6 +85,9 @@ const company: Service = {
   AllowVault: async () => true,
   GrantAccess: async () => true,
   AllowAddress: async () => true,
+  // Nothing to activate, and whoever asks all the same says no.
+  EligibleRoles: async () => ({ roles: [], problem: null }),
+  ActivateRole: async () => null,
   Items: async (name, kind) => ({ items: (contents[name] ?? []).filter((i) => i.kind === kind), next: "" }),
   FindItems: async (name, query) => (contents[name] ?? []).filter((i) => i.name.includes(query.toLowerCase())).map((i) => `${i.kind}/${i.name}`),
   // Azure lists three vaults. They answer at once, and none refuses.

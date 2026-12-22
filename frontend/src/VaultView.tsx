@@ -2,6 +2,7 @@ import type { CancellablePromise } from "@wailsio/runtime";
 import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { Target } from "./address";
 import { Kind, problem as explain, Reason, service, until, type Item, type Saved, type Vault } from "./api";
+import { ChangeDialog, complete, told, type Changing, type Report } from "./ChangeDialog";
 import { AppContext } from "./context";
 import { ColumnsDialog } from "./ColumnsDialog";
 import { CompareDialog } from "./CompareDialog";
@@ -16,12 +17,15 @@ import { id, kinds, plural, sorted, together, useItems, type Column, type Order 
 import type { At } from "./Menu";
 import { ProtectionDialog } from "./ProtectionDialog";
 import { SecretDialog, type Writing } from "./SecretDialog";
+import { Selection } from "./Selection";
 import { typed } from "./Sidebar";
 import { Table, type TableHandle } from "./Table";
 import { capital, help, roleFor, Trouble } from "./Trouble";
 
 /** listed names kinds at the start of a sentence. */
 const listed = (these: Kind[]) => capital(these.map((k) => plural[k].toLowerCase()).join(" and "));
+
+const none: ReadonlySet<string> = new Set();
 
 const pause = 10_000; // between two looks at whether a vault lets the user in by now
 const patience = 600_000; // which is what Azure says that new roles can take
@@ -65,8 +69,10 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const [choosing, choose] = useState(false); // the columns
   const [importing, setImporting] = useState(false);
   const [copying, copy] = useState<Copying | null>(null);
+  const [changing, setChanging] = useState<Changing | null>(null); // several secrets, which Go deletes or switches
   const [comparing, compare] = useState(false);
-  const [picked, pick] = useState("");
+  const [picked, pick] = useState(""); // the selected item, or of several the one that was selected last
+  const [more, setMore] = useState(none); // all the selected ones, if they are several
   const [sought, seek] = useState(goal); // until the user turns to something else
   const [writing, write] = useState<Writing | null>(null);
   const [saved, setSaved] = useState<Item>();
@@ -77,7 +83,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const [guarded, guard] = useState(false); // looking at how the vault is protected
   const [made, setMade] = useState(""); // the last version that the user has added
   const [kept, keep] = useState<string[]>([]); // what they have changed since the last search, which may not find it any more
-  const [menu, setMenu] = useState<{ of: string; at: At } | null>(null); // of an item, which its details draw
+  const [menu, setMenu] = useState<{ of: string | ReadonlySet<string>; at: At } | null>(null); // of an item, which its details draw, or of several, which their bar draws
+  const unsay = useRef<() => void>(null); // takes away what the window says of a change of several that Go has refused
   const search = useRef<HTMLInputElement>(null);
   const reload = useRef<HTMLButtonElement>(null);
   const table = useRef<TableHandle>(null);
@@ -91,23 +98,34 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   // The secret and the key of a certificate are not in the list, but it is.
   const same = (kind: Kind) => everything.find((i) => i.kind === kind && i.name.toLowerCase() === sought?.name.toLowerCase());
   const target = sought && (same(sought.kind) ?? same(Kind.Certificate));
-  const selected = sought ? (target ? id(target) : "") : picked;
-  const select = (id: string) => {
+  // Of several, only those count that the list shows: nobody acts on what they cannot see.
+  const picks = useMemo(() => (more.size ? shown.filter((i) => more.has(id(i))) : []), [more, shown]);
+  const several = picks.length > 1;
+  const chosen = useMemo(() => (picks.length < more.size ? new Set(picks.map(id)) : more), [picks]);
+  // What has left the list has left the selection, and does not come back with it. One that is left is selected as one is.
+  const one = more.size && !several ? (picks[0] ? id(picks[0]) : "") : picked;
+  useEffect(() => {
+    if (chosen === more) return;
+    setMore(several ? chosen : none);
+    pick(one);
+  }, [chosen]);
+  const selected = sought ? (target ? id(target) : "") : one;
+  const select = (id: string, all = none) => {
     seek(null);
     pick(id);
+    setMore(all);
     setRemoval((old) => (old?.problem ? null : old));
     setRestoring((old) => (old?.problem ? null : old));
     setNews(null);
   };
-  const item = shown.find((i) => id(i) === selected);
-  // What takes the details of an item away takes its menu along, and that does not come back with them.
-  const about = active && item ? selected : "";
-  useEffect(() => setMenu((old) => (old?.of === about ? old : null)), [about]);
+  // The details are about one item, and so are their buttons.
+  const item = several ? undefined : shown.find((i) => id(i) === selected);
   const lost = sought && !target && ![sought.kind, Kind.Certificate].some((k) => lists[k].busy || lists[k].problem);
   useEffect(() => {
     if (!goal) return;
     seek(goal);
     pick("");
+    setMore(none);
     setQuery("");
     setKind(Kind.$zero);
     keep([]);
@@ -139,6 +157,12 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const reasons = new Set(broken.map((k) => lists[k].problem!.reason));
   // Nothing to show, for one reason: say that instead of an empty table.
   const refused = broken.length === wanted.length && reasons.size === 1 && !wanted.some((k) => lists[k].items.length) && lists[broken[0]].problem;
+  const drawn = !shut && !refused; // the list, and with it the details of an item and the bar of several
+  // What takes the details of an item away takes its menu along, and that does not come back with them.
+  // Nor does the menu of several rows, once they are not the same rows any more. Neither comes back with a
+  // list that was away, as while the vault waits for Azure.
+  const about = !active || !drawn ? "" : several ? chosen : item ? selected : "";
+  useEffect(() => setMenu((old) => (old?.of === about ? old : null)), [about]);
 
   const [allowing, setAllowing] = useState(false);
   const allow = (label: string, reason: Reason, change: (vault: string) => CancellablePromise<boolean>) => ({
@@ -217,13 +241,40 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
         setRemoval(null);
         if (!yes) return;
         setNews({ text: `${secret} was deleted. For a while it can be brought back.`, bin: true });
-        removed(secret);
+        removed([secret]);
         seek((old) => (old?.name.toLowerCase() === secret.toLowerCase() ? null : old)); // it is not missing
       },
       (e) => {
         const problem = explain(e);
         setRemoval({ name: secret, problem });
         if (problem.reason === Reason.Unsure) refresh();
+      },
+    );
+  };
+  // Go asks the user once for all of them, and says at the end what has come of each. What it refuses before it
+  // asks, such as more of them than its question can name, leaves the selection as it is.
+  const change = (how: Changing["how"], names: string[]) => {
+    if (changing) return;
+    setChanging({ how, names });
+    setNews(null);
+    unsay.current?.(); // what Go has refused before is not about this one
+    const call: Promise<Report | null> = how === "delete" ? service.DeleteSecrets(name, names) : service.EnableSecrets(name, names, how === "on");
+    call.then(
+      (done) => {
+        if (!done) return setChanging(null); // the user has said no, or stop before Go could ask
+        // Azure can still list a deleted secret for a moment, as after one deletion.
+        if (how === "delete") removed(done.done ?? []);
+        else refresh();
+        if (!complete(done)) return setChanging({ how, names, done });
+        setChanging(null);
+        setNews({ text: told(how, done.done!) + (how === "delete" ? ` For a while ${done.done!.length === 1 ? "it" : "they"} can be brought back.` : ""), bin: how === "delete" });
+      },
+      (e) => {
+        setChanging(null);
+        unsay.current = app.fail(e);
+        // What Go refuses comes with its reason, and it has not begun then. Anything else is no answer of Go,
+        // so nobody knows how far it has come, and only the vault can tell.
+        if (!(e as { cause?: unknown } | undefined)?.cause) refresh();
       },
     );
   };
@@ -264,12 +315,11 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   }, [stale]);
   const asking = useRef<AbortController>(null);
   useEffect(() => () => asking.current?.abort(), []);
-  const toFile = () => {
-    if (!canExport) return;
+  const toFile = (names: string[]) => {
     setExporting(true);
     setNews(null);
     const stop = (asking.current = new AbortController());
-    until(stop.signal, service.ExportSecrets(name, own)).then(
+    until(stop.signal, service.ExportSecrets(name, names)).then(
       (done) => {
         setExporting(false);
         if (done) setNews({ text: report(done) });
@@ -288,7 +338,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
           "mod+f": () => enter(search.current),
           "mod+r": refresh,
           f5: refresh,
-          escape: () => (selected || sought ? select("") : setQuery("")),
+          escape: () => (selected || sought || several ? select("") : setQuery("")),
         }
       : {},
   );
@@ -319,7 +369,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
             </button>
           )}
           {!nothing && (
-            <button className="quiet" aria-label="Save secrets to a file" title="Save the secrets in the list to a file" aria-disabled={!canExport} onClick={toFile}>
+            <button className="quiet" aria-label="Save secrets to a file" title="Save the secrets in the list to a file" aria-disabled={!canExport} onClick={() => canExport && toFile(own)}>
               <Icon.Download />
             </button>
           )}
@@ -392,6 +442,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
             </p>
           )}
           {problem ? <p className="partly">{capital(problem.message)}</p> : found && settled && <p className="unseen">{shown.length || "Nothing"} found</p>}
+          {several && drawn && <p className="unseen">{picks.length.toLocaleString("en")} selected</p>}
           {lost && (
             <p className="partly">
               <Icon.Warning />
@@ -436,31 +487,46 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
             <Trouble problem={refused} vault={name} role={roleFor(kind)} fix={fix} retry={refresh} />
           </div>
         ) : (
-          <div className="contents">
-            <Table vault={name} items={shown} busy={busy} asked={asked} columns={columns} choose={() => choose(true)} order={order} sort={setOrder} selected={selected} select={select} menu={(of, at) => setMenu({ of, at })} handle={table}>
-              {busy ? (
-                <div className="skeleton">
-                  <span className="unseen">Loading {name}…</span>
-                  {[38, 52, 30, 44, 60, 36, 48].map((width, i) => (
-                    <i key={i} style={{ width: `${width}%` }} />
-                  ))}
-                </div>
-              ) : found ? (
-                <div className="empty">
-                  <h2>No match</h2>
-                  <p>{kind ? `None of the ${plural[kind].toLowerCase()} match what you typed.` : "Nothing in this vault matches what you typed."}</p>
-                  <button onClick={clear}>Clear search</button>
-                </div>
-              ) : (
-                !broken.length &&
-                !missing.length && (
-                  <div className="empty">
-                    <h2>{kind ? `No ${plural[kind].toLowerCase()} in this vault` : "This vault is empty"}</h2>
+          <div className="listed">
+            <div className="contents">
+              <Table vault={name} items={shown} busy={busy} asked={asked} columns={columns} choose={() => choose(true)} order={order} sort={setOrder} selected={selected} several={several ? chosen : none} select={select} menu={(of, at) => setMenu({ of: of || chosen, at })} handle={table}>
+                {busy ? (
+                  <div className="skeleton">
+                    <span className="unseen">Loading {name}…</span>
+                    {[38, 52, 30, 44, 60, 36, 48].map((width, i) => (
+                      <i key={i} style={{ width: `${width}%` }} />
+                    ))}
                   </div>
-                )
-              )}
-            </Table>
-            {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
+                ) : found ? (
+                  <div className="empty">
+                    <h2>No match</h2>
+                    <p>{kind ? `None of the ${plural[kind].toLowerCase()} match what you typed.` : "Nothing in this vault matches what you typed."}</p>
+                    <button onClick={clear}>Clear search</button>
+                  </div>
+                ) : (
+                  !broken.length &&
+                  !missing.length && (
+                    <div className="empty">
+                      <h2>{kind ? `No ${plural[kind].toLowerCase()} in this vault` : "This vault is empty"}</h2>
+                    </div>
+                  )
+                )}
+              </Table>
+              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
+            </div>
+            {/* Below the list and across it, so that the rows stay where they are. What is selected is certain, also in a list that is not
+                complete. It is in one element with the list, so the keyboard goes on in the list when the bar goes away with it. */}
+            {several && (
+              <Selection
+                items={picks}
+                saving={exporting}
+                copy={(names) => copy({ names, picked: true })}
+                save={toFile}
+                change={change}
+                clear={() => select("")}
+                menu={menu?.of === chosen ? { at: menu.at, close: () => setMenu(null) } : undefined}
+              />
+            )}
           </div>
         )}
         {/* Not a part of the details, which can go away while the user types. */}
@@ -472,6 +538,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
       {/* While Go creates secrets, only these two can stop it and say what it has done. They are not in what is hidden with the tab, so they stay whatever becomes of that. The workspace keeps a vault that opens late from taking over meanwhile. */}
       {importing && <ImportDialog vault={name} changed={refresh} close={() => setImporting(false)} />}
       {copying && <CopyDialog vault={name} {...copying} vaults={vaults} changed={copied} close={() => copy(null)} />}
+      {/* Nor is this one, while Go deletes several secrets or switches them, and while it says what has come of them. */}
+      {changing && <ChangeDialog vault={name} {...changing} close={() => setChanging(null)} />}
       {/* Nor is this one, which can have a copy on its way too, and values that somebody has agreed to have read. */}
       {comparing && <CompareDialog vault={name} vaults={vaults} changed={copied} close={() => compare(false)} />}
     </>
