@@ -191,6 +191,15 @@ test("a new certificate is asked for as it was chosen, and opened with what Go s
   expect([news.className, !!news.closest("[role=status]")]).toEqual(["partly done", true]);
 });
 
+// A space before or after it is easy to type and to paste, and nobody sees it. Go takes none there.
+test("whom a new certificate is for goes to Go without the spaces around it", async () => {
+  const user = await open("payments-prod");
+  await begin(user, "tls", "  Contoso web shop ");
+  await user.click(button("Create…"));
+  await closed();
+  expect(go.CreateCertificate.mock.calls[0][1].commonName).toBe("Contoso web shop");
+});
+
 test("a new certificate is valid for 12 months, with an RSA key of 2048 bits and for no host names, unless something else is chosen", async () => {
   const user = await open("payments-prod");
   await begin(user);
