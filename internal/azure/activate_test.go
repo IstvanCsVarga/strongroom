@@ -121,6 +121,41 @@ func TestEligible(t *testing.T) {
 	}
 }
 
+// Two management groups above a vault can be called the same. A role for one
+// of them would read like a role for the other, in the dialog and in the
+// question. So every role for such a group says the ID of its group as well,
+// which no other group has.
+func TestEligibleInManagementGroupsOfOneName(t *testing.T) {
+	const other, third = "/providers/Microsoft.Management/managementGroups/Contoso-EU", "/providers/Microsoft.Management/managementGroups/root"
+	one, two, apart, alone, plain := eligible(fakeazure.Reader, inManagement), eligible(fakeazure.Reader, other), eligible(fakeazure.SecretsUser, other), eligible(fakeazure.Administrator, third), eligible(fakeazure.Administrator, inSubscription)
+	one.Place, two.Place, apart.Place, alone.Place = "Platform", "Platform", "Platform", "Tenant Root Group"
+	// The same group in other letters is the same group.
+	again := eligible(fakeazure.Reader, strings.ToUpper(third))
+	again.Place = "Tenant Root Group"
+	client, _, known := listed(t, refused(one, two, apart, alone, again, plain))
+	found, why, err := client.Eligible(t.Context(), known)
+	if err != nil || why != nil {
+		t.Fatalf("got %v, %v", why, err)
+	}
+	want := []string{
+		"Key Vault Administrator, subscription, Production",
+		"Key Vault Administrator, management-group, Tenant Root Group", // the only group of its name
+		"Key Vault Reader, management-group, Platform (contoso)",
+		"Key Vault Reader, management-group, Platform (Contoso-EU)",
+		"Key Vault Reader, management-group, Tenant Root Group",
+		"Key Vault Secrets User, management-group, Platform (Contoso-EU)",
+	}
+	if got := roles(found); !slices.Equal(got, want) {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+	// A group without a name that can be shown has its ID for one. That is not said twice.
+	one.Place, two.Place = "contoso-eu\n", "contoso"
+	found, _, err = client.Eligible(t.Context(), known)
+	if got := roles(found); err != nil || len(got) != 6 || !slices.Equal(got[2:4], []string{"Key Vault Reader, management-group, contoso", "Key Vault Reader, management-group, contoso (Contoso-EU)"}) || got[5] != "Key Vault Secrets User, management-group, Platform" {
+		t.Errorf("got %q, %v", got, err)
+	}
+}
+
 // A role that is on reads the vault wherever it is on for: at the vault or at
 // anything above it. To switch it on once more for another place gets the user
 // nothing here, so it is not offered, whatever place the user may have it for.

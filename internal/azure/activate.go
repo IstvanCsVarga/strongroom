@@ -51,6 +51,7 @@ type Eligible struct {
 	Until *time.Time // when the user stops being eligible, if Azure says
 
 	scope      string // where it is for, as a path of the management API
+	group      string // the ID of the management group that it is for, if it is for one
 	definition string // what Azure calls the role
 	schedule   string // and this eligibility
 }
@@ -375,14 +376,28 @@ func (c *Client) eligible(ctx context.Context, v Vault) (roles []Eligible, why, 
 			why = cmp.Or[error](why, &finding{Other, fmt.Sprintf("Strongroom leaves out a role whose name it cannot show: the name is longer than %d characters, or not all of it can be seen. The Azure portal can activate it", maxName)})
 			continue
 		}
-		if place == InManagement && Shown(p.Expanded.Scope.Name, 128) {
-			name = p.Expanded.Scope.Name
-		}
 		found := Eligible{Role: d.Properties.Name, Place: place, Where: name, Reads: kinds, scope: scope, definition: p.Role, schedule: id}
+		if place == InManagement {
+			found.group = name
+			if Shown(p.Expanded.Scope.Name, 128) {
+				found.Where = p.Expanded.Scope.Name
+			}
+		}
 		if until, err := time.Parse(time.RFC3339, p.Until); err == nil {
 			found.Until = &until
 		}
 		roles = append(roles, found)
+	}
+	// Two management groups above a vault can be called the same. Every role for
+	// one of them says the ID of its group as well then, which no other has.
+	found := slices.Clone(roles)
+	for i, r := range found {
+		other := func(o Eligible) bool {
+			return o.group != "" && o.Where == r.Where && !strings.EqualFold(o.group, r.group)
+		}
+		if r.group != "" && r.group != r.Where && slices.ContainsFunc(found, other) {
+			roles[i].Where += " (" + r.group + ")"
+		}
 	}
 	order := []Place{InVault, InGroup, InSubscription, InManagement}
 	slices.SortStableFunc(roles, func(a, b Eligible) int {
