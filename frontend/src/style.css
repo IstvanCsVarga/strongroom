@@ -1609,6 +1609,21 @@ dialog:has(.comparison) {
 .settings dd small {
   display: block;
 }
+/* What the organization has set: a line of its own under the setting, as wide as the dialog. */
+.settings dd.hint {
+  grid-column: 1 / -1;
+  justify-self: stretch;
+  display: block;
+  margin-top: -8px;
+  text-align: right;
+  text-wrap: balance; /* two lines of one length, and not one word at the right edge */
+}
+/* An ID has no room beside its name and breaks nowhere, so it gets the line below. */
+.settings dd.whole {
+  grid-column: 1 / -1;
+  margin-top: -8px;
+  white-space: nowrap;
+}
 
 /* Before signing in */
 .welcome,
@@ -1656,6 +1671,10 @@ dialog:has(.comparison) {
 }
 .welcome section small {
   margin-top: 8px;
+}
+/* An ID that breaks in the middle is hard to compare. */
+.welcome .whole {
+  white-space: nowrap;
 }
 
 /* High contrast on Windows takes away all colours and shadows, also those that

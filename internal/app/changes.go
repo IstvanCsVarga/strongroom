@@ -580,6 +580,9 @@ func (s *Service) ExportCertificate(ctx context.Context, vault, name, version st
 	// A file without a password copies nothing, and takes no turn.
 	var this int64
 	if private {
+		if err := s.secretFile(); err != nil {
+			return nil, err
+		}
 		this = s.copies.Add(1)
 	}
 	c, err := s.with(ctx, vault)
@@ -628,6 +631,17 @@ func (s *Service) CopyPassword() (int, error) {
 	}
 	seconds, err := s.toClipboard(c, s.copies.Add(1), password, true)
 	return seconds, s.fail(c, err)
+}
+
+// secretFile refuses a file with a secret's value or a private key in it where
+// the organization's rules forbid such files. What writes one asks this first:
+// before it asks the user anything, and before it asks Azure for what would
+// go into the file.
+func (s *Service) secretFile() error {
+	if s.o.Store.Rules().NoFiles {
+		return s.fail(nil, errors.New("your organization does not allow files with secrets"))
+	}
+	return nil
 }
 
 // export writes a file to where the user wants it, readable only by them. The
