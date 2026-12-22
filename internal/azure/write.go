@@ -3,10 +3,12 @@ package azure
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -305,7 +307,7 @@ func (c *Client) set(ctx context.Context, vault, name, value string, p Propertie
 		SecretAttributes: &azsecrets.SecretAttributes{Enabled: &p.Enabled, Expires: p.Expires, NotBefore: p.NotBefore},
 	}, nil)
 	if err != nil {
-		return Item{}, unsaid(unsure(change, err), value, "secret", "the value of the secret")
+		return Item{}, unsaid(unsure(change, err), err, "secret", "the value of the secret", value)
 	}
 	return changed(vault, name, made.Secret)
 }
@@ -532,32 +534,86 @@ func unsure(ctx context.Context, err error) error {
 	return &finding{Unsure, message}
 }
 
-// unsaid is the error of a change, unless it says the secret that went to
-// Azure with it: the value of a secret, or the password of a file. What Azure
+// unsaid is told, which is what unsure has made of the error of a change,
+// unless the answer repeats something that went to Azure with the change: the
+// value of a secret, or the password of a file and the file. What Azure
 // answers can repeat what it was sent: its no to a secret names the property
 // that it does not like. Such an answer is not passed on, neither in Azure's
 // words nor as the error of the SDK, which holds all of the answer. What
 // Strongroom has sorted it as stays, with Strongroom's words in place of
 // Azure's: why Azure said no to the thing that was sent, or that the answer
-// leaves open whether the change was made. A secret can be as short as a
-// digit, which every answer has somewhere, and whoever sent it still has to
-// hear that they lack a role. what names the secret in words, as in "the
-// value of the secret".
-func unsaid(err error, secret, thing, what string) error {
-	if err == nil || secret == "" {
-		return err
-	}
-	p := Explain(err)
+// leaves open whether the change was made. what names in words what was sent,
+// as in "the value of the secret".
+//
+// raw is the error as the SDK gave it. Only an answer can repeat anything, so
+// where raw holds none, told goes back as it is: whoever is offline or has to
+// sign in hears that, whatever went with the change. With an answer it is
+// otherwise. Something sent can be as short as a digit, which every answer has
+// somewhere, and whoever sent it still has to hear that they lack a role.
+func unsaid(told, raw error, thing, what string, sent ...string) error {
+	var answer *azcore.ResponseError
 	// The error of the SDK has the answer as it came, and the message has what
 	// JSON makes of it.
-	if !strings.Contains(err.Error(), secret) && !strings.Contains(p.Message, secret) {
-		return err
+	if !errors.As(raw, &answer) || !repeats([]string{raw.Error(), explainResponse(answer).Message}, sent) {
+		return told
 	}
+	p := Explain(told)
 	p.Message = "Azure refused the " + thing + ". Its words are not shown here, because they repeat " + what
 	if p.Reason == Unsure {
 		p.Message = "the change was sent, and the answer to it is not shown here, because it repeats " + what
 	}
 	return &retold{*p}
+}
+
+// row is how many characters of something that was sent an answer may not
+// have in a row, counted in bytes.
+const row = 24
+
+// repeats tells whether one of the texts of an answer holds something that
+// was sent with a change: all of it in one of its writings, or 24 characters
+// in a row of it as it was sent.
+//
+// A file can have a megabyte, and an answer can be as large. So the pieces of
+// what was sent are in a set, and each text is read once, piece by piece:
+// that takes as long as the two are, and not one times the other.
+func repeats(answer, sent []string) bool {
+	pieces := map[string]struct{}{}
+	for _, s := range sent {
+		for _, written := range writings(s) {
+			if written != "" && slices.ContainsFunc(answer, func(text string) bool { return strings.Contains(text, written) }) {
+				return true
+			}
+		}
+		for i := 0; i+row <= len(s); i++ {
+			pieces[s[i:i+row]] = struct{}{}
+		}
+	}
+	for _, text := range answer {
+		for i := 0; i+row <= len(text); i++ {
+			if _, found := pieces[text[i:i+row]]; found {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// writings are the forms in which an answer can repeat something as a whole:
+// as it is, without the spaces at its ends, as JSON writes it inside a text,
+// and as a URL writes it. JSON has two forms here: Go writes <, > and & as
+// numbers, and most others write them as they are. A URL has two as well,
+// which differ in how they write a space and a few signs.
+func writings(s string) []string {
+	inJSON, _ := json.Marshal(s) // in quotes
+	var plainer strings.Builder
+	as := json.NewEncoder(&plainer)
+	as.SetEscapeHTML(false)
+	_ = as.Encode(s) // in quotes, and a line end after them
+	return []string{
+		s, strings.TrimSpace(s),
+		string(inJSON[1 : len(inJSON)-1]), plainer.String()[1 : plainer.Len()-2],
+		url.QueryEscape(s), url.PathEscape(s),
+	}
 }
 
 // changed is Azure's yes to a change of a secret, without the value, which it

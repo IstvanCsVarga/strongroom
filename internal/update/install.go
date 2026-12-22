@@ -20,6 +20,10 @@ const (
 	prefix  = ".strongroom-update-"
 )
 
+// terminal is for what an update has to say on the terminal. The standard
+// logger writes nothing in Strongroom: see internal/egress.
+var terminal = log.New(os.Stderr, "", 0)
+
 // asset is the file of a release for this system, if it can be installed here.
 func asset(version string) string {
 	return "Strongroom-" + version + map[string]string{"darwin": ".dmg", "windows": "-setup.exe"}[runtime.GOOS]
@@ -142,7 +146,7 @@ func (u *Updater) Finish() string {
 	}
 	version := u.ready
 	if err := u.replace(u.again.Load()); err != nil {
-		log.Printf("could not change to %s: %v", version, err)
+		terminal.Printf("could not change to %s: %v", version, err)
 	}
 	return version
 }

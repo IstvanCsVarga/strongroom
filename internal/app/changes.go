@@ -150,6 +150,13 @@ func (s *Service) SaveSecret(ctx context.Context, vault, name, value string, fro
 	if err := cmp.Or(azure.CheckItem(name, ""), checkContentType(was, to)); err != nil {
 		return nil, s.fail(c, err)
 	}
+	// A second one that is asked about while this one is on its way would
+	// find the name free as well, or the secret as it was before this one.
+	done, err := s.only(vault, azure.Secret, name, "saved")
+	if err != nil {
+		return nil, s.fail(c, err)
+	}
+	defer done()
 	size := fmt.Sprintf("%d characters", utf8.RuneCountInString(value))
 	if size == "1 characters" {
 		size = "1 character"
@@ -346,14 +353,15 @@ func called(kind azure.Kind, name string) string {
 	return "the " + string(kind) + " " + name
 }
 
-// only lets one purge or bring-back of a thing run at a time. A second one
-// would ask about what the first is changing, and send it once more. The page
-// keeps to that as well, but it is not trusted, and it forgets what is on its
-// way when its vault is closed and opened again. Whoever signs in again or
-// changes the tenant leaves the first one behind, which goes on, so this
-// belongs to no session. doing is what happens to the thing, in the words of
-// the refusal: purged or brought back. Whoever gets no error calls done when
-// theirs has ended, whatever has come of it.
+// only lets one purge or bring-back of a thing run at a time, one save of a
+// secret, one making of a key, and one making or import of a certificate. A
+// second one would ask about what the first is changing, and send it once
+// more. The page keeps to that as well, but it is not trusted, and it forgets
+// what is on its way when its vault is closed and opened again. Whoever signs
+// in again or changes the tenant leaves the first one behind, which goes on,
+// so this belongs to no session. doing is what happens to the thing, in the
+// words of the refusal, such as purged or brought back. Whoever gets no error
+// calls done when theirs has ended, whatever has come of it.
 func (s *Service) only(vault string, kind azure.Kind, name, doing string) (done func(), err error) {
 	key := strings.ToLower(vault + "/" + string(kind) + "/" + name) // as Azure reads names
 	s.mu.Lock()

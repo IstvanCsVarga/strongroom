@@ -42,11 +42,27 @@ func (s *Service) CreateCertificate(ctx context.Context, vault string, spec azur
 	if err := azure.CheckCertificate(spec); err != nil {
 		return nil, s.fail(c, err)
 	}
+	// A second one that is asked about while this one is on its way would
+	// find the name free as well, and the certificate would get two versions.
+	done, err := s.only(vault, azure.Certificate, spec.Name, "created")
+	if err != nil {
+		return nil, s.fail(c, err)
+	}
+	defer done()
 	// The common name is the only text here that the window can make up, so
 	// it stands in quotes. Its characters are checked, and none of them ends
 	// the quotes.
 	q := Question{Title: "Create the certificate " + spec.Name + "?", Action: "Create"}
 	q.Text = fmt.Sprintf("In %s, for %q, with %s. It signs itself: no certificate authority stands behind it.", vault, spec.CommonName, sized(spec.Key()))
+	months := "1 month"
+	if spec.Months != 1 {
+		months = strconv.Itoa(spec.Months) + " months"
+	}
+	q.Text += "\nIt is valid for " + months + " and is switched on at once. Azure renews it by itself when 80% of that time is over, with a new key." +
+		"\nIts private key can be exported as a PKCS #12 file by whoever may read the secrets of " + vault + "."
+	// The host names come from the window as well, and there can be many
+	// long ones. They come last, so that they push nothing out of sight
+	// that Strongroom itself says.
 	switch len(spec.Names) {
 	case 0:
 		q.Text += "\nIt is for no host names."
@@ -55,12 +71,6 @@ func (s *Service) CreateCertificate(ctx context.Context, vault string, spec azur
 	default:
 		q.Text += "\nIt is for the host names " + strings.Join(spec.Names, ", ") + "."
 	}
-	months := "1 month"
-	if spec.Months != 1 {
-		months = strconv.Itoa(spec.Months) + " months"
-	}
-	q.Text += "\nIt is valid for " + months + " and is switched on at once. Azure renews it by itself when 80% of that time is over, with a new key." +
-		"\nIts private key can be exported as a PKCS #12 file by whoever may read the secrets of " + vault + "."
 	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {
 		return nil, s.fail(c, err)
 	}
@@ -93,8 +103,13 @@ func (s *Service) CreateCertificate(ctx context.Context, vault string, spec azur
 }
 
 // keepFile is how long a file that was chosen for an import is kept after it
-// was last used.
-const keepFile = 5 * time.Minute
+// was last used. The window can use it without the user: an import with a
+// wrong password asks nobody. So keepFileAtMost is how long it is kept after
+// it was chosen, however often it is used.
+const (
+	keepFile       = 5 * time.Minute
+	keepFileAtMost = 15 * time.Minute
+)
 
 // chosenFile is a file with a certificate that the user has chosen for an
 // import. It holds a private key, so a session keeps one of them, for the
@@ -106,6 +121,7 @@ type chosenFile struct {
 	name  string // what the file is called, or empty if that cannot be shown
 	raw   []byte // what is in the file, while it is kept. Only with the mu of its connection
 	drop  *time.Timer
+	until time.Time // when it is kept no longer, whatever uses it
 }
 
 // keep takes f in place of the file that c has kept until now, if any. With
@@ -118,6 +134,7 @@ func (c *connection) keep(f *chosenFile) {
 		c.file.raw = nil
 	}
 	if c.file = f; f != nil {
+		f.until = time.Now().Add(keepFileAtMost)
 		f.drop = time.AfterFunc(keepFile, func() { c.drop(f) })
 	}
 }
@@ -133,14 +150,15 @@ func (c *connection) drop(f *chosenFile) {
 }
 
 // kept is the file that was chosen for the vault and what is in it, if c
-// still has it. Using it gives it its time again.
+// still has it. Using it gives it its time again, up to the end that it has
+// had since it was chosen.
 func (c *connection) kept(vault string) (*chosenFile, []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.file == nil || c.file.vault != strings.ToLower(vault) {
 		return nil, nil
 	}
-	c.file.drop.Reset(keepFile)
+	c.file.drop.Reset(min(keepFile, time.Until(c.file.until)))
 	return c.file, c.file.raw
 }
 
@@ -159,9 +177,9 @@ type CertificateFile struct {
 // once more. The window never has the file: it hears what the file is called
 // and what it needs, and nothing that it could ask for another file with.
 //
-// One file is kept at a time, for this vault and this session, and for a few
-// minutes after it was last used. A new choice takes its place, also one that
-// Strongroom cannot use.
+// One file is kept at a time, for this vault and this session, for a few
+// minutes after it was last used, and for no longer than a quarter of an hour
+// in all. A new choice takes its place, also one that Strongroom cannot use.
 func (s *Service) ChooseCertificateFile(ctx context.Context, vault string) (*CertificateFile, error) {
 	c, err := s.with(ctx, vault)
 	if err != nil || s.o.OpenPath == nil {
@@ -248,6 +266,12 @@ func (s *Service) ImportCertificate(ctx context.Context, vault, name, password s
 	if err := azure.CheckItem(name, ""); err != nil {
 		return nil, s.fail(c, err)
 	}
+	// As for a new certificate: a second one would find the name free as well.
+	done, err := s.only(vault, azure.Certificate, name, "imported")
+	if err != nil {
+		return nil, s.fail(c, err)
+	}
+	defer done()
 	f, q, err := s.asksToImport(ctx, c, vault, name, password)
 	if err != nil {
 		return nil, err
