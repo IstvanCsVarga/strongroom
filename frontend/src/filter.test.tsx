@@ -400,3 +400,28 @@ test("a search that finds vaults, but none that fits the filter, says which of t
   await user.click(await nav().findByRole("button", { name: "Clear the filter" }));
   expect(listed()).toEqual([["Production", ["web-prod"]]]);
 });
+
+test("a screen reader hears how many vaults fit the filter, each time it changes", async () => {
+  const user = await begin();
+  expect(status().textContent).toBe("");
+  await user.click(button());
+  await user.click(line("Partner"));
+  expect(status().textContent).toBe("1 vault fits the filter.");
+  await user.click(line("Development"));
+  expect(status().textContent).toBe("3 vaults fit the filter.");
+  await user.click(line("Partner"));
+  await user.click(line("northeurope"));
+  expect(status().textContent).toBe("1 vault fits the filter.");
+  // Another filter with as many vaults is said as well. That takes a new line: one that stays as it is is not read again.
+  const said = status().firstChild;
+  await user.click(line("rg-sandbox"));
+  expect(status().textContent).toBe("1 vault fits the filter.");
+  expect(status().firstChild).not.toBe(said);
+  // With a search, it counts what the list shows.
+  await user.click(line("rg-sandbox"));
+  await user.click(line("northeurope"));
+  await user.keyboard("{Escape}");
+  expect(status().textContent).toBe("2 vaults fit the filter.");
+  await user.type(search(), "sand");
+  await waitFor(() => expect(status().textContent).toBe("1 vault fits the filter."));
+});

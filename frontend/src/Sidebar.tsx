@@ -121,9 +121,10 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare
         {filter.on.length > 0 && <Chosen on={filter.on} choose={choose} />}
       </header>
       <div className="vaults">
-        {/* Where screen readers listen. It comes before the vaults, and has something to say when there are none. */}
+        {/* Where screen readers listen: how many vaults the filter leaves, each time it changes, or that it leaves none.
+            It comes before the vaults. After hundreds of them, the line that nobody sees would lie far below the window. */}
         <div role="status">
-          {unfit && (
+          {unfit ? (
             <p className="hint">
               {wanted && found ? (
                 <>
@@ -133,6 +134,13 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare
                 "No vault fits the filter."
               )}
             </p>
+          ) : (
+            filter.on.length > 0 &&
+            matches.length > 0 && (
+              <p key={filter.on.map(key).join()} className="unseen">
+                {matches.length} {matches.length === 1 ? "vault fits" : "vaults fit"} the filter.
+              </p>
+            )
           )}
         </div>
         {unfit && (
