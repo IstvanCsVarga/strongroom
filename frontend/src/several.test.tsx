@@ -181,6 +181,7 @@ test("several secrets are deleted after one question of Go, and the window says 
   // The selection keeps what is still there, and one row is selected as one is.
   expect(selected()).toEqual(["signing"]);
   expect(bar()).toBeNull();
+  expect(document.activeElement).toBe(grid()); // the button that had the keyboard has gone with the bar
   expect(cancelled).not.toContain("DeleteSecrets");
   await user.click(within(notice).getByRole("button", { name: "Deleted items" }));
   expect(screen.getByRole("dialog", { name: "Deleted items in payments-prod" })).toBeTruthy();

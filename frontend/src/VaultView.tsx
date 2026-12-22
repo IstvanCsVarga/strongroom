@@ -481,48 +481,47 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
             <Trouble problem={refused} vault={name} role={roleFor(kind)} fix={fix} retry={refresh} />
           </div>
         ) : (
-          <div className="contents">
-            <Table vault={name} items={shown} busy={busy} asked={asked} columns={columns} choose={() => choose(true)} order={order} sort={setOrder} selected={selected} several={several ? chosen : none} select={select} menu={(of, at) => setMenu({ of: of || chosen, at })} handle={table}>
-              {busy ? (
-                <div className="skeleton">
-                  <span className="unseen">Loading {name}…</span>
-                  {[38, 52, 30, 44, 60, 36, 48].map((width, i) => (
-                    <i key={i} style={{ width: `${width}%` }} />
-                  ))}
-                </div>
-              ) : found ? (
-                <div className="empty">
-                  <h2>No match</h2>
-                  <p>{kind ? `None of the ${plural[kind].toLowerCase()} match what you typed.` : "Nothing in this vault matches what you typed."}</p>
-                  <button onClick={clear}>Clear search</button>
-                </div>
-              ) : (
-                !broken.length &&
-                !missing.length && (
-                  <div className="empty">
-                    <h2>{kind ? `No ${plural[kind].toLowerCase()} in this vault` : "This vault is empty"}</h2>
+          <div className="listed">
+            <div className="contents">
+              <Table vault={name} items={shown} busy={busy} asked={asked} columns={columns} choose={() => choose(true)} order={order} sort={setOrder} selected={selected} several={several ? chosen : none} select={select} menu={(of, at) => setMenu({ of: of || chosen, at })} handle={table}>
+                {busy ? (
+                  <div className="skeleton">
+                    <span className="unseen">Loading {name}…</span>
+                    {[38, 52, 30, 44, 60, 36, 48].map((width, i) => (
+                      <i key={i} style={{ width: `${width}%` }} />
+                    ))}
                   </div>
-                )
-              )}
-            </Table>
-            {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
+                ) : found ? (
+                  <div className="empty">
+                    <h2>No match</h2>
+                    <p>{kind ? `None of the ${plural[kind].toLowerCase()} match what you typed.` : "Nothing in this vault matches what you typed."}</p>
+                    <button onClick={clear}>Clear search</button>
+                  </div>
+                ) : (
+                  !broken.length &&
+                  !missing.length && (
+                    <div className="empty">
+                      <h2>{kind ? `No ${plural[kind].toLowerCase()} in this vault` : "This vault is empty"}</h2>
+                    </div>
+                  )
+                )}
+              </Table>
+              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
+            </div>
+            {/* Below the list and across it, so that the rows stay where they are. What is selected is certain, also in a list that is not
+                complete. It is in one element with the list, so the keyboard goes on in the list when the bar goes away with it. */}
+            {several && (
+              <Selection
+                items={picks}
+                saving={exporting}
+                copy={(names) => copy({ names, picked: true })}
+                save={toFile}
+                change={change}
+                clear={() => select("")}
+                menu={menu?.of === chosen ? { at: menu.at, close: () => setMenu(null) } : undefined}
+              />
+            )}
           </div>
-        )}
-        {/* Across the list and below it, so that the rows stay where they are. What is selected is certain, also in a list that
-            is not complete. Not without the list: nobody does something to rows that they cannot see. What Azure refuses has no rows. */}
-        {active && several && !shut && (
-          <Selection
-            items={picks}
-            saving={exporting}
-            copy={(names) => copy({ names, picked: true })}
-            save={toFile}
-            change={change}
-            clear={() => {
-              select("");
-              table.current?.focus(); // the button that had the keyboard is gone
-            }}
-            menu={menu?.of === chosen ? { at: menu.at, close: () => setMenu(null) } : undefined}
-          />
         )}
         {/* Not a part of the details, which can go away while the user types. */}
         {active && choosing && <ColumnsDialog close={() => choose(false)} />}
