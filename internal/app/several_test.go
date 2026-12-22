@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"reflect"
 	"slices"
@@ -648,6 +649,119 @@ func TestSeveralOnlyAzureSaysWhatIsMissing(t *testing.T) {
 			if tt.want.Problem = got.Problem; !reflect.DeepEqual(got, &tt.want) || len(f.changes()) != len(tt.want.Done) {
 				t.Errorf("%s, %s: got %+v, want %+v; sent %q", name, what, got, tt.want, f.changes())
 			}
+		}
+	}
+}
+
+// Whatever happens on the way, the window hears of each secret once: it is in
+// one of the lists, or it is the one in Failed. Here somebody else is at work
+// in the vault before the yes, after it and in between, Azure refuses or fails
+// now and then, and the user stops or signs out. The rounds are the same each
+// time.
+func TestSeveralTellOfEachSecretOnce(t *testing.T) {
+	r := rand.New(rand.NewPCG(65, 0))
+	for round := range 300 {
+		f := signedIn(t)
+		v := f.vaults[0]
+		meanwhile := func() { // the fake is locked, or nothing runs
+			for _, o := range v.Secrets {
+				last := o.Versions[len(o.Versions)-1]
+				switch r.IntN(9) {
+				case 0:
+					last.Disabled = !last.Disabled
+				case 1:
+					last.Managed = !last.Managed
+				case 2:
+					o.Versions = append(o.Versions, &fakeazure.Version{ID: fakeazure.VersionID(), Value: "theirs", Created: time.Unix(r.Int64N(5), 0)})
+				case 3:
+					last.Updated = time.Unix(r.Int64N(5), 0)
+				}
+			}
+			if len(v.Secrets) > 2 && r.IntN(3) == 0 {
+				gone := r.IntN(len(v.Secrets))
+				v.Secrets = slices.Delete(v.Secrets, gone, gone+1)
+			}
+			if r.IntN(20) == 0 {
+				v.Forgets = !v.Forgets
+			}
+		}
+		f.azure.Change(func() {
+			v.Secrets = v.Secrets[:8]
+			meanwhile()
+		})
+		var names []string
+		for range 1 + r.IntN(14) {
+			name := fmt.Sprintf("api-key-%02d", r.IntN(10)) // two of them are in no vault
+			if r.IntN(4) == 0 {
+				name = strings.ToUpper(name)
+			}
+			names = append(names, name)
+		}
+		f.answer = func(Question) bool {
+			if r.IntN(10) == 0 {
+				f.StopCreating()
+			}
+			f.azure.Change(meanwhile)
+			return true
+		}
+		f.azure.Intercept = func(w http.ResponseWriter, req *http.Request) bool {
+			if req.Header.Get("Authorization") == "" || !strings.HasPrefix(req.URL.Path, "/secrets/") {
+				return false
+			}
+			switch r.IntN(25) {
+			case 0:
+				f.StopCreating()
+			case 1:
+				f.SignOut(t.Context())
+			case 2:
+				w.WriteHeader([]int{http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests}[r.IntN(4)])
+				_, _ = w.Write([]byte(`{"error":{"code":"Nope","message":"no"}}`))
+				return true
+			case 3:
+				if changing(req) {
+					w.WriteHeader([]int{http.StatusInternalServerError, http.StatusBadGateway, http.StatusGatewayTimeout, http.StatusNotFound}[r.IntN(4)])
+					return true
+				}
+			case 4:
+				meanwhile()
+			}
+			return false
+		}
+		var got *Changed
+		var err error
+		switch r.IntN(3) {
+		case 0:
+			got, err = f.DeleteSecrets(t.Context(), "payments-prod", names)
+		case 1:
+			got, err = f.EnableSecrets(t.Context(), "payments-prod", names, true)
+		default:
+			got, err = f.EnableSecrets(t.Context(), "payments-prod", names, false)
+		}
+		if err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		if got == nil { // nobody was asked
+			t.Fatalf("round %d: nothing to tell of %q", round, names)
+		}
+		told, wanted := map[string]int{}, map[string]bool{}
+		for _, list := range [][]string{got.Done, got.Already, got.Managed, got.Unkept, got.Meanwhile, got.Tied, got.Missing, got.Rest, {got.Failed}} {
+			for _, name := range list {
+				told[strings.ToLower(name)]++
+			}
+		}
+		if got.Failed == "" {
+			delete(told, "")
+		}
+		for _, name := range names { // a name that comes twice is one secret
+			wanted[strings.ToLower(name)] = true
+		}
+		for name := range wanted {
+			if told[name] != 1 {
+				t.Errorf("round %d: it tells %d times of %s: %+v", round, told[name], name, got)
+			}
+		}
+		if len(told) != len(wanted) {
+			t.Errorf("round %d: it tells of %v, and was asked for %q: %+v", round, told, names, got)
 		}
 	}
 }
