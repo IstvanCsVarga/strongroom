@@ -739,7 +739,8 @@ func TestAnActivationThatWasNotSent(t *testing.T) {
 // and the SDK asks the session for such a token then. If the session has one,
 // what goes out again is the request that Azure has refused, by the same name,
 // so it cannot become a second one. If the session needs the user for it,
-// nothing more is sent, and no answer is made up.
+// nothing more is sent, and the user hears that Azure wants a new sign-in:
+// Azure has refused the request, so the role is not on.
 func TestAnActivationThatAzureWantsAnotherTokenFor(t *testing.T) {
 	for name, has := range map[string]bool{"which the session has": true, "which needs the user": false} {
 		t.Run(name, func(t *testing.T) {
@@ -751,6 +752,7 @@ func TestAnActivationThatAzureWantsAnotherTokenFor(t *testing.T) {
 				t.Fatal(err)
 			}
 			role := find(t, client, vaults[0], InGroup)
+			need := &auth.SignInRequiredError{Err: errors.New("Azure asks for more proof that it is you")}
 			var names []string
 			az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
 				if r.Method != http.MethodPut {
@@ -761,10 +763,10 @@ func TestAnActivationThatAzureWantsAnotherTokenFor(t *testing.T) {
 				}
 				if !has {
 					cred.mu.Lock()
-					cred.err = &auth.SignInRequiredError{Err: errors.New("Azure asks for more proof that it is you")}
+					cred.err = need
 					cred.mu.Unlock()
 				}
-				w.Header().Set("WWW-Authenticate", `Bearer realm="", authorization_uri="https://login.microsoftonline.com/common/oauth2/authorize", error="insufficient_claims", claims="eyJhY2Nlc3NfdG9rZW4iOnsiYWNycyI6eyJlc3NlbnRpYWwiOnRydWUsInZhbHVlIjoiYzEifX19"`)
+				w.Header().Set("WWW-Authenticate", moreProof)
 				w.WriteHeader(http.StatusUnauthorized)
 				_, _ = w.Write([]byte(`{"error":{"code":"InvalidAuthenticationToken","message":"The token does not say enough."}}`))
 				return true
@@ -779,7 +781,7 @@ func TestAnActivationThatAzureWantsAnotherTokenFor(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || got != (Activation{}) || len(names) != 1 || e.For != 0 {
+			if !errors.Is(err, need) || Explain(err).Reason == Unsure || got != (Activation{}) || len(names) != 1 || e.For != 0 {
 				t.Errorf("got %+v, %v after sending %v, and the role is on for %v", got, err, names, e.For)
 			}
 		})

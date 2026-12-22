@@ -1146,9 +1146,15 @@ func TestAChangeThatAzureWantsANewSignInFor(t *testing.T) {
 			_, err := f.GrantAccess(t.Context(), "payments-prod")
 			return err
 		},
+		"a role": func(t *testing.T, f *fixture) error {
+			_, err := f.ActivateRole(t.Context(), "payments-prod", f.offered(t, "payments-prod")[0].Handle, 60, "on call")
+			return err
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := signedIn(t)
+			e := role(fakeazure.SecretsUser, inGroup)
+			f.eligible(e)
 			f.azure.Change(func() {
 				f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
 					if r.Method != http.MethodPut {
@@ -1167,7 +1173,7 @@ func TestAChangeThatAzureWantsANewSignInFor(t *testing.T) {
 			if p.Reason != azure.SignIn || p.SignIn == "" || p.Message != "Azure wants to check that it is still you" {
 				t.Fatalf("got %+v", p)
 			}
-			if sent := f.changes(); len(sent) != 1 || len(f.questions) != 1 || len(f.vaults[0].Roles) != 0 {
+			if sent := f.changes(); len(sent) != 1 || len(f.questions) != 1 || len(f.vaults[0].Roles) != 0 || e.For != 0 {
 				t.Errorf("sent %v after asking %+v", sent, f.questions)
 			}
 			// That sign-in asks for what Azure wanted, and the change can be made after it.
@@ -1178,7 +1184,7 @@ func TestAChangeThatAzureWantsANewSignInFor(t *testing.T) {
 			if got := f.login.asked[0]; !strings.Contains(got.Claims, `"acrs"`) || got.TenantID != string(home) || len(got.Scopes) != 1 || got.Scopes[0] != "https://management.core.windows.net//.default" {
 				t.Errorf("asked for %+v", got)
 			}
-			if err := change(t, f); err != nil || len(f.questions) != 2 || len(f.vaults[0].Roles) == 0 {
+			if err := change(t, f); err != nil || len(f.questions) != 2 || len(f.vaults[0].Roles) == 0 && e.For == 0 {
 				t.Errorf("after signing in: %v, after asking %+v", err, f.questions)
 			}
 		})

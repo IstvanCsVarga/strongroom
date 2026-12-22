@@ -1148,6 +1148,7 @@ func TestAChangeThatAzureWantsANewSignInFor(t *testing.T) {
 			return err
 		}, false},
 		"GrantReading": {func(c *Client, v Vault) error { return c.GrantReading(t.Context(), v, user) }, true},
+		"Activate":     {func(c *Client, v Vault) error { return activate(t.Context(), c, v) }, false},
 	} {
 		for how, tt := range map[string]struct {
 			tries []func(http.ResponseWriter) // what each try gets, and every later one what the last one got
@@ -1169,6 +1170,7 @@ func TestAChangeThatAzureWantsANewSignInFor(t *testing.T) {
 				v := vault("myvault")
 				v.RBAC = new(true)
 				v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: version, Value: "x"})}
+				v.Eligible = []*fakeazure.Eligible{eligible(fakeazure.SecretsUser, inGroup)}
 				az := fakeazure.New(v)
 				client, cred := connect(az)
 				client.options.Retry.RetryDelay = time.Millisecond
