@@ -833,3 +833,86 @@ func TestSeveralDeletionsWaitOnce(t *testing.T) {
 		}
 	})
 }
+
+// That wait is for a run that has ended well, and for somebody who still
+// wants it. After trouble the window is to hear of it at once. A stop ends the
+// wait as it ends the run, and nobody waits for a vault that they have left,
+// nor for a window that has given up. What was done is told in each case.
+func TestSeveralDeletionsWaitOnlyWhileItIsWanted(t *testing.T) {
+	names := []string{"api-key-00", "api-key-01", "api-key-02"}
+	const refusal = `{"error":{"code":"Forbidden","message":"not this one","innererror":{"code":"ForbiddenByRbac"}}}`
+	for what, tt := range map[string]struct {
+		// on runs for each change that is sent, and may answer it. later runs
+		// three seconds into the wait.
+		on    func(*fixture, http.ResponseWriter, *http.Request) bool
+		later func(*fixture)
+		want  Changed
+		sent  int
+		took  time.Duration // at most
+	}{
+		// All of them were tried by then, also the one that was left as it is.
+		"wanted": {func(f *fixture, _ http.ResponseWriter, r *http.Request) bool {
+			if strings.HasPrefix(r.URL.Path, "/secrets/api-key-00") {
+				f.vaults[0].Secrets[1].Versions[1].Managed = true // the fake is locked while it asks
+			}
+			return false
+		}, nil, Changed{Done: []string{"api-key-00", "api-key-02"}, Managed: names[1:2]}, 2, 2 * time.Minute},
+		"stopped on the way": {func(f *fixture, _ http.ResponseWriter, r *http.Request) bool {
+			if strings.HasPrefix(r.URL.Path, "/secrets/api-key-01") {
+				f.StopCreating()
+			}
+			return false
+		}, nil, Changed{Done: names[:2], Rest: names[2:]}, 2, 0},
+		"trouble": {func(_ *fixture, w http.ResponseWriter, r *http.Request) bool {
+			if !strings.HasPrefix(r.URL.Path, "/secrets/api-key-01") {
+				return false
+			}
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(refusal))
+			return true
+		}, nil, Changed{Done: names[:1], Failed: "api-key-01", Rest: names[2:]}, 2, 0},
+		"stopped":           {nil, func(f *fixture) { f.StopCreating() }, Changed{Done: names}, 3, 4 * time.Second},
+		"signed out":        {nil, func(f *fixture) { f.SignOut(t.Context()) }, Changed{Done: names}, 3, 4 * time.Second},
+		"in another tenant": {nil, func(f *fixture) { _, _ = f.SwitchTenant(t.Context(), string(other)) }, Changed{Done: names}, 3, 4 * time.Second},
+		"given up":          {nil, func(f *fixture) { f.giveUp() }, Changed{Done: names}, 3, 4 * time.Second},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := signedIn(t)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				f.giveUp = cancel
+				f.azure.Change(func() { f.azure.Settling = time.Hour })
+				var during []Progress
+				f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+					if strings.HasPrefix(r.URL.Path, "/deletedsecrets/") {
+						during = append(during, f.Creating())
+					}
+					return tt.on != nil && changing(r) && tt.on(f, w, r)
+				}
+				if tt.later != nil {
+					go func() {
+						time.Sleep(3 * time.Second)
+						tt.later(f)
+					}()
+				}
+				from := time.Now()
+				got, err := f.DeleteSecrets(ctx, "payments-prod", names)
+				took := time.Since(from)
+				if err != nil || got == nil || (got.Problem == nil) != (tt.want.Failed == "") {
+					t.Fatalf("got %+v, %v", got, err)
+				}
+				if tt.want.Problem = got.Problem; !reflect.DeepEqual(got, &tt.want) || len(f.changes()) != tt.sent {
+					t.Errorf("got %+v, want %+v; sent %q", got, tt.want, f.changes())
+				}
+				// Somebody who waits to the end waits as long as for one deletion.
+				if took > tt.took || (tt.took == 0) != (len(during) == 0) || tt.took > time.Minute && took < 30*time.Second {
+					t.Errorf("it took %v and looked %d times at what is deleted", took, len(during))
+				}
+				if slices.ContainsFunc(during, func(far Progress) bool { return far != Progress{3, 3} }) {
+					t.Errorf("meanwhile it said %+v", during)
+				}
+			})
+		})
+	}
+}

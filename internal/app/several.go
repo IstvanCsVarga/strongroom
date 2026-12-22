@@ -37,8 +37,9 @@ type several struct {
 	asks  func(can []azure.Item, left *Changed) Question
 	// sends changes one secret, if it is still as the question had it.
 	sends func(ctx context.Context, a *azure.Client, asked azure.Item) error
-	// waits is for what Azure has still to finish, and may be nil.
-	waits func(ctx context.Context, a *azure.Client, done []string)
+	// waits is for what Azure has still to finish, and may be nil. It asks
+	// wanted before each look whether to go on.
+	waits func(ctx context.Context, a *azure.Client, done []string, wanted func() bool)
 }
 
 // DeleteSecrets deletes secrets with all their versions, if the user says yes.
@@ -85,7 +86,9 @@ func (s *Service) DeleteSecrets(ctx context.Context, vault string, names []strin
 		sends: func(ctx context.Context, a *azure.Client, asked azure.Item) error {
 			return a.DeleteListed(ctx, vault, asked)
 		},
-		waits: func(ctx context.Context, a *azure.Client, done []string) { a.Settled(ctx, vault, done) },
+		waits: func(ctx context.Context, a *azure.Client, done []string, wanted func() bool) {
+			a.Settled(ctx, vault, done, wanted)
+		},
 	})
 }
 
@@ -217,10 +220,13 @@ func (s *Service) several(ctx context.Context, vault string, names []string, how
 			break
 		}
 	}
-	// Nobody waits for a vault that they have left.
-	if now, _ := s.current(); how.waits != nil && len(done.Done) > 0 && now == c {
-		c.ends(len(todo)-len(done.Rest), len(todo))
-		how.waits(ctx, c.azure, done.Done)
+	// After trouble the window is to hear of it at once. Nobody waits for a
+	// vault that they have left, and a stop ends the wait as it ends the run.
+	if how.waits != nil && len(done.Done) > 0 && done.Problem == nil {
+		how.waits(ctx, c.azure, done.Done, func() bool {
+			now, _ := s.current()
+			return now == c && !c.ends(len(todo), len(todo))
+		})
 	}
 	return done, nil
 }

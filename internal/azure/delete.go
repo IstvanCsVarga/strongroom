@@ -107,7 +107,7 @@ func (c *Client) DeleteSecret(ctx context.Context, vault, name string, seen Dele
 	if err := c.remove(ctx, vault, name); err != nil {
 		return err
 	}
-	c.Settled(ctx, vault, []string{name})
+	c.Settled(ctx, vault, []string{name}, func() bool { return true })
 	return nil
 }
 
@@ -150,8 +150,9 @@ func (c *Client) remove(ctx context.Context, vault, name string) error {
 // Settled waits until Azure has finished deleting these secrets, but not
 // forever, and for all of them no longer than for one. Until then its lists
 // show what was before, as if nothing had worked. An Azure that is busy is
-// asked again, as one that has not finished is.
-func (c *Client) Settled(ctx context.Context, vault string, names []string) {
+// asked again, as one that has not finished is. Before each look it asks
+// wanted whether to go on: a long run can be stopped, or left behind.
+func (c *Client) Settled(ctx context.Context, vault string, names []string, wanted func() bool) {
 	v, err := c.open(vault)
 	if err != nil || slices.ContainsFunc(names, func(name string) bool { return CheckItem(name, "") != nil }) {
 		return
@@ -160,6 +161,9 @@ func (c *Client) Settled(ctx context.Context, vault string, names []string) {
 	defer cancel()
 	settle(ctx, func() bool {
 		for len(names) > 0 {
+			if !wanted() {
+				return true
+			}
 			_, err := v.secrets.GetDeletedSecret(ctx, names[0], nil)
 			switch p := Explain(err); {
 			case p == nil:

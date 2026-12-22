@@ -197,6 +197,9 @@ func TestDeleteLeavesOthersAlone(t *testing.T) {
 	}
 }
 
+// always is for a wait that nobody ends.
+func always() bool { return true }
+
 // inList is a secret as a list of its vault has it, if it is one that these
 // tests make without dates and switched on.
 func inList(name string) Item { return Item{Kind: Secret, Name: name, Enabled: true} }
@@ -335,7 +338,7 @@ func TestSeveralDeletionsAreWaitedForOnce(t *testing.T) {
 			t.Errorf("asked for %q", got)
 		}
 		// It waits for the last of them, and not only for the first.
-		client.Settled(t.Context(), "myvault", []string{"a", "b", "c"})
+		client.Settled(t.Context(), "myvault", []string{"a", "b", "c"}, always)
 		if took := time.Since(from); took < 10*time.Second || took > 12*time.Second {
 			t.Errorf("waited for %v", took)
 		}
@@ -351,7 +354,7 @@ func TestSeveralDeletionsAreWaitedForOnce(t *testing.T) {
 			}
 		}
 		from = time.Now()
-		client.Settled(t.Context(), "myvault", []string{"d", "e", "f"})
+		client.Settled(t.Context(), "myvault", []string{"d", "e", "f"}, always)
 		if took := time.Since(from); took < 30*time.Second || took > 2*time.Minute {
 			t.Errorf("waited for %v", took)
 		}
@@ -366,7 +369,7 @@ func TestSeveralDeletionsAreWaitedForOnce(t *testing.T) {
 			return true
 		}
 		from = time.Now()
-		client.Settled(t.Context(), "myvault", []string{"d", "e", "f"})
+		client.Settled(t.Context(), "myvault", []string{"d", "e", "f"}, always)
 		if time.Since(from) > 10*time.Second || asked != 1 {
 			t.Errorf("waited for %v and asked %d times", time.Since(from), asked)
 		}
@@ -375,14 +378,23 @@ func TestSeveralDeletionsAreWaitedForOnce(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		from = time.Now()
-		client.Settled(ctx, "myvault", []string{"d", "e", "f"})
+		client.Settled(ctx, "myvault", []string{"d", "e", "f"}, always)
 		if time.Since(from) > 6*time.Second {
 			t.Errorf("went on for %v after the window was gone", time.Since(from))
 		}
+		// Nor when nobody wants it any more, which it asks before each look.
+		asked, from = 0, time.Now()
+		client.Settled(t.Context(), "myvault", []string{"d", "e", "f"}, func() bool {
+			asked++
+			return asked < 3
+		})
+		if took := time.Since(from); took != 4*time.Second || asked != 3 {
+			t.Errorf("it went on for %v and asked %d times whether it is wanted", took, asked)
+		}
 		// Names that cannot be are asked about nowhere.
 		before := len(az.Requests())
-		client.Settled(t.Context(), "myvault", []string{"d", "../keys/signing"})
-		client.Settled(t.Context(), "evil.example/", []string{"d"})
+		client.Settled(t.Context(), "myvault", []string{"d", "../keys/signing"}, always)
+		client.Settled(t.Context(), "evil.example/", []string{"d"}, always)
 		if len(az.Requests()) != before {
 			t.Errorf("asked for %q", az.Requests()[before:])
 		}
@@ -414,7 +426,7 @@ func TestTheWaitForDeletionsGoesOnWhileAzureIsBusy(t *testing.T) {
 					w.WriteHeader(status)
 					return true
 				}
-				client.Settled(t.Context(), "myvault", []string{"a", "b"})
+				client.Settled(t.Context(), "myvault", []string{"a", "b"}, always)
 				if took := time.Since(from); took < 20*time.Second || took > 25*time.Second {
 					t.Errorf("waited for %v", took)
 				}
@@ -427,7 +439,7 @@ func TestTheWaitForDeletionsGoesOnWhileAzureIsBusy(t *testing.T) {
 					t.Fatal(err)
 				}
 				az.Change(func() { from, until = time.Now(), 24*time.Hour })
-				client.Settled(t.Context(), "myvault", []string{"c"})
+				client.Settled(t.Context(), "myvault", []string{"c"}, always)
 				if took := time.Since(from); took < 30*time.Second || took > 2*time.Minute {
 					t.Errorf("for good: waited for %v", took)
 				}
@@ -453,7 +465,7 @@ func TestTheWaitForDeletionsEnds(t *testing.T) {
 		defer giveUp()
 		start, ended := time.Now(), make(chan struct{})
 		go func() {
-			client.Settled(ctx, "myvault", []string{"a"})
+			client.Settled(ctx, "myvault", []string{"a"}, always)
 			close(ended)
 		}()
 		select {
