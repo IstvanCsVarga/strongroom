@@ -340,7 +340,7 @@ func TestChooseCertificateFile(t *testing.T) {
 	}
 	// No more of a file is read than a file for an import can have.
 	f.picks(t, "huge.pfx", make([]byte, 3*azure.CertificateFileSize))
-	if raw, err := readChosen(f.pick); err != nil || len(raw) != azure.CertificateFileSize+1 {
+	if raw, err := readChosen(f.pick, azure.CertificateFileSize, "a certificate"); err != nil || len(raw) != azure.CertificateFileSize+1 {
 		t.Errorf("read %d bytes, %v", len(raw), err)
 	}
 	// Whoever closes the dialog has chosen nothing, and what was chosen before
