@@ -84,10 +84,10 @@ var keyChanges = map[string]struct {
 	right string
 }{
 	"DeleteKey": {func(ctx context.Context, c *Client) error {
-		return c.DeleteKey(ctx, "myvault", "k", Removable{Deletable{1, 90}, only})
+		return c.DeleteKey(ctx, "myvault", "k", Removable{Deletable{1, 90}, true, only})
 	}, "keys/delete"},
 	"DeleteCertificate": {func(ctx context.Context, c *Client) error {
-		return c.DeleteCertificate(ctx, "myvault", "cert", Removable{Deletable{1, 90}, only})
+		return c.DeleteCertificate(ctx, "myvault", "cert", Removable{Deletable{1, 90}, true, only})
 	}, "certificates/delete"},
 	"CreateKey": {func(ctx context.Context, c *Client) error {
 		_, err := c.CreateKey(ctx, "myvault", KeySpec{Name: "new", Kind: "RSA", Size: 2048})
@@ -157,9 +157,15 @@ func TestDeleteKeysAndCertificates(t *testing.T) {
 		az := fakeazure.New(v)
 		client, _ := connect(az)
 		seen, err := tt.look(client, t.Context(), "myvault", "a")
-		if err != nil || seen.Deletable != (Deletable{Versions: 2, Days: 90}) {
+		// The vault has no purge protection, so somebody could purge it sooner.
+		if err != nil || seen.Deletable != (Deletable{Versions: 2, Days: 90}) || !seen.Purgeable {
 			t.Errorf("%s: got %+v, %v", tt.kind, seen, err)
 		}
+		az.Change(func() { v.Protected = true })
+		if safe, err := tt.look(client, t.Context(), "myvault", "a"); err != nil || safe.Deletable != seen.Deletable || safe.Purgeable {
+			t.Errorf("%s, with purge protection: got %+v, %v", tt.kind, safe, err)
+		}
+		az.Change(func() { v.Protected = false })
 		if len(changes(az)) != 0 {
 			t.Errorf("%s: looking sent %v", tt.kind, changes(az))
 		}
@@ -260,7 +266,7 @@ func TestDeleteTheKeyOrCertificateTheUserSaw(t *testing.T) {
 			t.Fatalf("%s: got %+v, %v", tt.kind, now, err)
 		}
 		for _, seen := range []Deletable{{1, 7}, {3, 7}, {2, 90}} {
-			if err := tt.delete(client, t.Context(), "myvault", "a", Removable{seen, now.newest}); err == nil || !strings.Contains(err.Error(), "changed") {
+			if err := tt.delete(client, t.Context(), "myvault", "a", Removable{seen, now.Purgeable, now.newest}); err == nil || !strings.Contains(err.Error(), "changed") {
 				t.Errorf("%s, %+v: got %v", tt.kind, seen, err)
 			}
 		}

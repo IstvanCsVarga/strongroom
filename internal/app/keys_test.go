@@ -19,7 +19,10 @@ import (
 // "That key is from the old pipeline, and so is its certificate." A key and a
 // certificate are deleted as a secret is: after a look at what would go, after
 // a yes, and only where they can be brought back. Each question says what
-// stops, and a certificate takes its key and its secret along.
+// stops, and a certificate takes its key and its secret along. The one for a
+// key also says what its end means: what uses the key may not start again by
+// itself, what was encrypted with it is lost after the days, and those days
+// can be cut short where the vault has no purge protection.
 func TestDeleteKeyAndCertificate(t *testing.T) {
 	const vault = "payments-prod"
 	f := certified(t)
@@ -35,7 +38,7 @@ func TestDeleteKeyAndCertificate(t *testing.T) {
 		t.Fatalf("got %v, %v", ok, err)
 	}
 	if want := []Question{
-		{"Delete the key signing?", "In payments-prod, with all 2 versions. While it is deleted, whatever was encrypted with this key cannot be read, and nothing can be signed with it.\nFor 90 days it can be brought back.", "Delete"},
+		{"Delete the key signing?", "In payments-prod, with all 2 versions. While it is deleted, whatever was encrypted with this key cannot be read, and nothing can be signed with it. Everything that uses this key stops working, such as storage, disks and databases that are encrypted with it, and may not start again by itself when the key is back.\nFor 90 days it can be brought back. After that it is gone for good, with whatever was encrypted with it. The vault has no purge protection, so somebody who may purge can end that time sooner.", "Delete"},
 		{"Delete the certificate web?", "In payments-prod, with its only version, and with its key and its secret. Everything that uses this certificate stops working.\nFor 90 days it can be brought back.", "Delete"},
 	}; !reflect.DeepEqual(f.questions, want) {
 		t.Errorf("asked %+v", f.questions)
@@ -146,7 +149,8 @@ func TestDeleteKeyAndCertificate(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if len(f.questions) != 2 || !strings.HasSuffix(f.questions[0].Text, "nothing can be signed with it.\nFor some time it can be brought back.") ||
+	// This vault has purge protection, so nobody can cut that time short.
+	if len(f.questions) != 2 || !strings.HasSuffix(f.questions[0].Text, "when the key is back.\nFor some time it can be brought back. After that it is gone for good, with whatever was encrypted with it.") ||
 		!strings.HasSuffix(f.questions[1].Text, "stops working.\nFor some time it can be brought back.") {
 		t.Errorf("asked %+v", f.questions)
 	}

@@ -299,7 +299,7 @@ var (
 		}, []string{"payments-prod", "Delete api-key-00", "all 2 versions", "90 days"}, 1},
 		"a deletion of a key": {func(f *fixture, ctx context.Context) (bool, error) {
 			return f.DeleteKey(ctx, "payments-prod", "signing")
-		}, []string{"payments-prod", "Delete the key signing", "its only version", "cannot be read", "nothing can be signed", "90 days"}, 1},
+		}, []string{"payments-prod", "Delete the key signing", "its only version", "cannot be read", "nothing can be signed", "may not start again", "90 days", "gone for good", "can end that time sooner"}, 1},
 		"a deletion of a certificate": {func(f *fixture, ctx context.Context) (bool, error) {
 			return f.DeleteCertificate(ctx, "payments-prod", "web")
 		}, []string{"payments-prod", "Delete the certificate web", "its only version", "its key and its secret", "stops working", "90 days"}, 1},

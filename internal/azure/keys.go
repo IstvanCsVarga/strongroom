@@ -223,7 +223,10 @@ func (c *Client) makeKey(ctx context.Context, vault, name string, p azkeys.Creat
 // deleted and purged, has other versions.
 type Removable struct {
 	Deletable
-	newest string
+	// Purgeable says that the vault has no purge protection: somebody with the
+	// right can remove the thing for good before its days are over.
+	Purgeable bool
+	newest    string
 }
 
 // DeletableKey has an error if the key is not there, or if Strongroom does not
@@ -234,7 +237,7 @@ func (c *Client) DeletableKey(ctx context.Context, vault, name string) (Removabl
 	if err != nil {
 		return Removable{}, err
 	}
-	return Removable{Deletable{len(versions), versions[0].recovery.Days}, versions[0].Version}, nil
+	return Removable{Deletable{len(versions), versions[0].recovery.Days}, versions[0].purgeable, versions[0].Version}, nil
 }
 
 // DeletableCertificate has an error if the certificate is not there, or if it
@@ -263,7 +266,7 @@ func (c *Client) DeletableCertificate(ctx context.Context, vault, name string) (
 	if !kept.Possible {
 		return Removable{}, lost(vault, name)
 	}
-	return Removable{Deletable{len(versions), kept.Days}, versions[0].Version}, nil
+	return Removable{Deletable{len(versions), kept.Days}, !protected(a.RecoveryLevel), versions[0].Version}, nil
 }
 
 // DeleteKey deletes a key with all its versions, if it can come back and is

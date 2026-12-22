@@ -41,12 +41,18 @@ func (s *Service) remove(ctx context.Context, vault string, kind azure.Kind, nam
 	if kind == azure.Certificate {
 		q.Text += ", and with its key and its secret. Everything that uses this certificate stops working."
 	} else {
-		q.Text += ". While it is deleted, whatever was encrypted with this key cannot be read, and nothing can be signed with it."
+		q.Text += ". While it is deleted, whatever was encrypted with this key cannot be read, and nothing can be signed with it. Everything that uses this key stops working, such as storage, disks and databases that are encrypted with it, and may not start again by itself when the key is back."
 	}
 	if what.Days > 0 {
 		q.Text += fmt.Sprintf("\nFor %d days it can be brought back.", what.Days)
 	} else {
 		q.Text += "\nFor some time it can be brought back."
+	}
+	if kind == azure.Key {
+		q.Text += " After that it is gone for good, with whatever was encrypted with it."
+		if what.Purgeable {
+			q.Text += " The vault has no purge protection, so somebody who may purge can end that time sooner."
+		}
 	}
 	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {
 		return false, s.fail(c, err)
