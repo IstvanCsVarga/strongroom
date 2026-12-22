@@ -6,6 +6,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -156,6 +158,89 @@ func TestOneTerminalASecond(t *testing.T) {
 		f.noTerminal = nil
 		if err := ask(); err == nil || len(f.terminals) != 3 {
 			t.Errorf("right after one that did not start: got %v, and %d terminals", err, len(f.terminals))
+		}
+	})
+}
+
+// Nor can a page that takes its time. Five open within a minute, for all
+// vaults together, and whoever asks for more is told how long to wait.
+func TestFiveTerminalsAMinute(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := signedIn(t)
+		vaults := []string{"payments-prod", "payments-dev"}
+		ask := func(vault string) error {
+			_, err := f.OpenTerminal(t.Context(), vault)
+			return err
+		}
+		for i := range 5 {
+			if err := ask(vaults[i%2]); err != nil {
+				t.Fatalf("number %d: %v", i+1, err)
+			}
+			time.Sleep(time.Second)
+		}
+		// The first one opened five seconds ago.
+		for _, tt := range []struct {
+			after time.Duration
+			says  string
+		}{
+			{0, "wait 55 seconds and"},
+			{53*time.Second + 500*time.Millisecond, "wait 2 seconds and"},
+			{time.Second, "wait 1 second and"},
+			{499 * time.Millisecond, "wait 1 second and"},
+		} {
+			time.Sleep(tt.after)
+			for _, vault := range vaults {
+				if err := ask(vault); reason(err) != azure.Other || !strings.Contains(err.Error(), tt.says) || len(f.terminals) != 5 {
+					t.Errorf("%s, %v later: got %v, and %d terminals, want something about %q", vault, tt.after, err, len(f.terminals), tt.says)
+				}
+			}
+		}
+		time.Sleep(time.Millisecond)
+		if err := ask("payments-dev"); err != nil || len(f.terminals) != 6 {
+			t.Errorf("a minute after the first: got %v, and %d terminals", err, len(f.terminals))
+		}
+		// The second one opened a second after the first.
+		if err := ask("payments-prod"); err == nil || len(f.terminals) != 6 {
+			t.Errorf("right after: got %v, and %d terminals", err, len(f.terminals))
+		}
+		time.Sleep(time.Second)
+		if err := ask("payments-prod"); err != nil || len(f.terminals) != 7 {
+			t.Errorf("a minute after the second: got %v, and %d terminals", err, len(f.terminals))
+		}
+	})
+	// A page that asks ten times a second, for a minute.
+	synctest.Test(t, func(t *testing.T) {
+		f := signedIn(t)
+		for i := range 600 {
+			_, _ = f.OpenTerminal(t.Context(), []string{"payments-prod", "payments-dev"}[i%2])
+			time.Sleep(100 * time.Millisecond)
+		}
+		if len(f.terminals) != 5 {
+			t.Errorf("%d terminals in a minute of asking", len(f.terminals))
+		}
+	})
+}
+
+// The count is kept under a lock: of many that ask at the same moment, one
+// gets a terminal.
+func TestManyAtOnceAreOneTerminal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := signedIn(t)
+		if _, err := f.Vaults(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		var all sync.WaitGroup
+		var refused atomic.Int32
+		for i := range 50 {
+			all.Go(func() {
+				if _, err := f.OpenTerminal(t.Context(), []string{"payments-prod", "payments-dev"}[i%2]); reason(err) == azure.Other {
+					refused.Add(1)
+				}
+			})
+		}
+		all.Wait()
+		if len(f.terminals) != 1 || refused.Load() != 49 {
+			t.Errorf("%d terminals, and %d were refused", len(f.terminals), refused.Load())
 		}
 	})
 }
