@@ -866,11 +866,13 @@ func TestProblems(t *testing.T) {
 // Azure's errors have a code. An answer without one is not in their form, and
 // nobody knows who has sent it: a proxy, a gateway in trouble, a network that
 // wants a sign-in first. So its message does not say that it was Azure, and
-// has nothing of what came back, which a stranger can have made up. What the
-// window offers goes by the reason. That is never a role that the user lacks
-// or a firewall's no for such an answer, whatever its page says, so nobody is
-// offered a change to a vault for a proxy's no. If Azure itself sends an error
-// without words, the message says that it was Azure.
+// has nothing of what came back, which a stranger can have made up: no words,
+// no code from inside it and no address. What the window offers goes by the
+// reason, and the reason of such an answer goes by its status alone. That is
+// never a role that the user lacks or a firewall's no, whatever a page or JSON
+// without a code says, so nobody is offered a change to a vault for a proxy's
+// no. If Azure itself sends an error without words, the message says that it
+// was Azure.
 func TestAnAnswerThatIsNotInTheFormOfAzuresErrors(t *testing.T) {
 	const page = `<html><body><h1>Access denied by PROXY-7</h1><p>Client address: 203.0.113.7</p><a href="https://example.com/ForbiddenByRbac">Sign in</a></body></html>`
 	const onTheWay = "something on the way, such as a proxy, answered "
@@ -893,6 +895,18 @@ func TestAnAnswerThatIsNotInTheFormOfAzuresErrors(t *testing.T) {
 		"too much, as a proxy says it":       {429, "text/plain", page, Problem{Reason: Throttled, Message: onTheWay + "429 Too Many Requests"}},
 		"Azure's no without words":           {403, "application/json", `{"error":{"code":"Forbidden"}}`, Problem{Reason: Other, Message: "Azure answered 403 Forbidden"}},
 		"Azure's fault without words":        {503, "application/json", `{"error":{"code":"ServiceUnavailable"}}`, Problem{Reason: Other, Message: "Azure answered 503 Service Unavailable"}},
+		// JSON that looks like an error of Azure's and has no code is not one either.
+		"words without a code":                {403, "application/json", `{"error":{"message":"Blocked by PROXY-7, call 555-0100"}}`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"an address without a code":           {403, "application/json", `{"error":{"message":"PROXY-7 says no. Client address: 198.51.100.66"}}`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"details without a code":              {403, "application/json", `{"error":{"details":[{"message":"Details by PROXY-7"}]}}`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"a number for the code":               {403, "application/json", `{"error":{"code":403,"message":"Blocked by PROXY-7"}}`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"an empty code":                       {403, "application/json", `{"error":{"code":"","message":"Blocked by PROXY-7","innererror":{"code":"ForbiddenByRbac"}}}`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"a role's code inside and none":       {403, "application/json", `{"error":{"innererror":{"code":"ForbiddenByRbac"}}}`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"a policy's code inside and none":     {403, "application/json", `{"error":{"innererror":{"code":"AccessDenied"}}}`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"a firewall's code inside and none":   {403, "application/json", `{"error":{"innererror":{"code":"ForbiddenByFirewall"}}}`, Problem{Reason: Other, Message: onTheWay + "403 Forbidden"}},
+		"a deleted thing's code inside":       {409, "application/json", `{"error":{"innererror":{"code":"ObjectIsDeletedButRecoverable"}}}`, Problem{Reason: Other, Message: onTheWay + "409 Conflict"}},
+		"another tenant's words without code": {401, "application/json", `{"error":{"message":"AKV10032: Invalid issuer."}}`, Problem{Reason: Other, Message: onTheWay + "401 Unauthorized"}},
+		"Azure's no with its words":           {403, "application/json", `{"error":{"code":"Forbidden","message":"Caller is not authorized.\r\nClient address: 203.0.113.7","innererror":{"code":"ForbiddenByRbac"}}}`, Problem{Reason: NoRole, Message: "Caller is not authorized.\nClient address: 203.0.113.7", Address: "203.0.113.7", Public: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			az := fakeazure.New(vault("myvault"))

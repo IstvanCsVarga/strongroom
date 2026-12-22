@@ -153,7 +153,7 @@ func busy(err error) bool {
 }
 
 func explainResponse(refused *azcore.ResponseError) *Problem {
-	var body struct {
+	var body, none struct {
 		Error struct {
 			Code    string `json:"code"`
 			Message string `json:"message"`
@@ -170,6 +170,12 @@ func explainResponse(refused *azcore.ResponseError) *Problem {
 			_ = json.Unmarshal(raw, &body) // not JSON if a proxy answered
 		}
 	}
+	// Azure's errors have a code. Nobody knows who has sent an answer without
+	// one, so nothing of it is read: a stranger can have made up its words,
+	// the code inside it and the address that it names.
+	if body.Error.Code == "" {
+		body = none
+	}
 	var message strings.Builder
 	for _, d := range body.Error.Details {
 		message.WriteString(d.Message + "\n")
@@ -178,8 +184,6 @@ func explainResponse(refused *azcore.ResponseError) *Problem {
 	p := &Problem{Reason: Other, Message: strings.TrimSpace(strings.ReplaceAll(message.String(), "\r\n", "\n"))}
 	if p.Message == "" {
 		who := "Azure"
-		// Azure's errors have a code. Nobody knows who has sent an answer without
-		// one, and nothing of it is shown: a stranger can have made it up.
 		if body.Error.Code == "" {
 			who = "something on the way, such as a proxy,"
 		}

@@ -1510,6 +1510,38 @@ func TestAllowAddressAsksTheVault(t *testing.T) {
 	}
 }
 
+// The address that a rule is for is the one that the vault names in its no.
+// An answer without the code of an error is not the vault's, whatever it looks
+// like, so an address in it is anybody's: the window hears of none, nobody is
+// asked about one, and no rule for it is sent.
+func TestAnAddressThatTheVaultDidNotNameGetsNoRule(t *testing.T) {
+	f := signedIn(t)
+	f.azure.Change(func() {
+		f.vaults[0].Network = map[string]any{"defaultAction": "Deny", "ipRules": []any{}}
+		f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Host != "payments-prod.vault.azure.net" || r.Header.Get("Authorization") == "" {
+				return false
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"message":"PROXY-7 says no. Client address: 198.51.100.66"}}`))
+			return true
+		}
+	})
+	const says = "something on the way, such as a proxy, answered 403 Forbidden"
+	_, err := f.Items(t.Context(), "payments-prod", azure.Secret, "")
+	if got := (failure{}); !errors.As(err, &got) || got.Reason != azure.Other || got.Message != says || got.Address != "" || got.Public {
+		t.Errorf("the window gets %+v", got.Problem)
+	}
+	ok, err := f.AllowAddress(t.Context(), "payments-prod")
+	if got := (failure{}); ok || !errors.As(err, &got) || got.Reason != azure.Other || got.Message != says || got.Address != "" {
+		t.Errorf("got %v and %+v", ok, got.Problem)
+	}
+	if len(f.questions) != 0 || len(f.changes()) != 0 {
+		t.Errorf("asked %+v, sent %v", f.questions, f.changes())
+	}
+}
+
 // A firewall goes to Azure as a whole, made from the rules that it had a
 // moment before. Without a clear answer nobody knows what it has, and a second
 // try is made from what Azure says is there by then, which can be out of date.
