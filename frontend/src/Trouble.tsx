@@ -99,7 +99,10 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
                 make: `The ${what} may have been created. Strongroom reads the vault again to see whether it is there.`,
                 renew: "The key may have a new version by now. Look at its versions before you try again.",
               }[change]
-            : "Azure may have made the change, or a part of it. You can safely try again."),
+            : p.address
+              ? // Go names the address after a rule for it went to a firewall. That goes as a whole, made from the rules that it had a moment before.
+                `The firewall may have a rule for ${p.address} by now. The vault's networking in the Azure portal shows which rules it has: look at them before you try again.`
+              : "Azure may have made the change, or a part of it. You can safely try again."),
       };
     case Reason.Unreachable:
       return {

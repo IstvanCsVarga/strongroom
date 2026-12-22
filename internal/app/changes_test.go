@@ -1472,6 +1472,47 @@ func TestAllowAddressAsksTheVault(t *testing.T) {
 	}
 }
 
+// A firewall goes to Azure as a whole, made from the rules that it had a
+// moment before. Without a clear answer nobody knows what it has, and a second
+// try is made from what Azure says is there by then, which can be out of date.
+// The window's words for a change without a clear answer say that trying again
+// is safe, so it has to know that this one was a firewall: Go names the
+// address then, and only then.
+func TestARuleWithoutAClearAnswerNamesItsAddress(t *testing.T) {
+	for name, tt := range map[string]struct {
+		answer  func(http.ResponseWriter, *fakeazure.Vault)
+		want    azure.Reason
+		address string
+	}{
+		"no clear answer": {func(w http.ResponseWriter, _ *fakeazure.Vault) { w.WriteHeader(http.StatusBadGateway) }, azure.Unsure, fakeazure.Address},
+		"a yes that lacks the rule": {func(w http.ResponseWriter, v *fakeazure.Vault) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": v.ID(), "properties": map[string]any{"networkAcls": map[string]any{"defaultAction": "Deny", "ipRules": []any{}}}})
+		}, azure.Unsure, fakeazure.Address},
+		"a no": {func(w http.ResponseWriter, _ *fakeazure.Vault) {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":{"code":"Conflict","message":"not now"}}`))
+		}, azure.Other, ""},
+	} {
+		f := signedIn(t)
+		sent := 0
+		f.azure.Change(func() {
+			f.vaults[0].Refuse, f.vaults[0].Network = fakeazure.Firewall, map[string]any{"defaultAction": "Deny"}
+			f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method != http.MethodPatch {
+					return false
+				}
+				sent++
+				tt.answer(w, f.vaults[0])
+				return true
+			}
+		})
+		ok, err := f.AllowAddress(t.Context(), "payments-prod")
+		if got := (failure{}); ok || !errors.As(err, &got) || got.Reason != tt.want || got.Address != tt.address || got.Public != (tt.address != "") || sent != 1 {
+			t.Errorf("%s: got %v and %+v after %d changes", name, ok, got.Problem, sent)
+		}
+	}
+}
+
 // The window only offers a rule for an address that a firewall can take.
 func TestTheWindowKnowsWhichAddressesWork(t *testing.T) {
 	f := signedIn(t)

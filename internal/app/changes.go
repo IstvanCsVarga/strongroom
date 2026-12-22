@@ -556,7 +556,15 @@ func (s *Service) AllowAddress(ctx context.Context, vault string) (bool, error) 
 		return false, s.fail(c, err)
 	}
 	if err := c.azure.AllowAddress(ctx, v, p.Address); err != nil {
-		return false, s.fail(c, err)
+		told := s.explain(c, err, "")
+		// A firewall goes to Azure as a whole, made from what it had a moment
+		// before. So after no clear answer the window does not say that it is
+		// safe to try again, as it does of a role: the address tells it that this
+		// was a rule of a firewall.
+		if told.Reason == azure.Unsure {
+			told.Address, told.Public = p.Address, p.Public
+		}
+		return false, failure{told}
 	}
 	return true, nil
 }

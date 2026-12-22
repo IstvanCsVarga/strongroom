@@ -120,7 +120,7 @@ type State struct {
 type Problem struct {
 	Reason  azure.Reason `json:"reason"`
 	Message string       `json:"message"` // in Azure's words
-	Address string       `json:"address"` // for Firewall: the user's address as the vault sees it
+	Address string       `json:"address"` // for Firewall: the user's address as the vault sees it. For Unsure: that address, if a rule for it was sent
 	Public  bool         `json:"public"`  // for Firewall: whether it can have a rule for Address
 	Tenant  string       `json:"tenant"`  // for WrongTenant: the one the vault is in
 	SignIn  string       `json:"signIn"`  // to solve it by signing in, pass this to Service.SignIn

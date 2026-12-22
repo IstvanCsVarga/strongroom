@@ -1019,17 +1019,25 @@ test("a vault is not called empty while a part of it is missing", async () => {
   expect(screen.queryByText("This vault is empty")).toBeNull();
 });
 
+// A role can be given twice. A firewall goes to Azure as a whole, made from the rules that it had a moment before,
+// so nobody is told that it is safe to send one again: Go names the address that the rule was for.
 test.each([
-  ["Give yourself access", "GrantAccess", trouble(Reason.NoRole)],
-  ["Let this address through", "AllowAddress", trouble(Reason.Firewall, { address: "203.0.113.7", public: true })],
-] as const)("without an answer, nobody knows whether it worked: %s", async (label, call, problem) => {
+  ["Give yourself access", "GrantAccess", trouble(Reason.NoRole), trouble(Reason.Unsure), "Azure may have made the change, or a part of it. You can safely try again."],
+  [
+    "Let this address through",
+    "AllowAddress",
+    trouble(Reason.Firewall, { address: "203.0.113.7", public: true }),
+    trouble(Reason.Unsure, { address: "203.0.113.7", public: true }),
+    "The firewall may have a rule for 203.0.113.7 by now. The vault's networking in the Azure portal shows which rules it has: look at them before you try again.",
+  ],
+] as const)("without an answer, nobody knows whether it worked: %s", async (label, call, problem, unclear, says) => {
   go.Items.mockRejectedValue(problem);
-  go[call].mockRejectedValue(trouble(Reason.Unsure));
+  go[call].mockRejectedValue(unclear);
   const user = await open("payments-prod");
   const button = await screen.findByRole("button", { name: label });
   const before = go.Items.mock.calls.length;
   await user.click(button);
-  expect((await screen.findByText(/may have made the change/)).closest("[role=alert]")).toBeTruthy();
+  expect((await screen.findByText(says)).closest("[role=alert]")).toBeTruthy();
   expect(go.Items.mock.calls.length).toBeGreaterThan(before); // only the vault knows
   expect(screen.queryByText(/Waiting/)).toBeNull();
   expect(await screen.findByRole("button", { name: label })).toBeTruthy();
