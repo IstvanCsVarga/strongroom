@@ -40,6 +40,9 @@ const (
 	SignIn      Reason = "sign-in"    // Azure wants to hear from the user
 	NoCLI       Reason = "no-cli"     // the Azure CLI is not installed
 	OtherUser   Reason = "other-user" // the Azure CLI is signed in as someone else by now
+	// UnknownRole is Strongroom's own no to a role that it has not read for the
+	// vault, or not in this session. Reading the vault's roles again helps.
+	UnknownRole Reason = "unknown-role"
 	Other       Reason = "other"
 )
 

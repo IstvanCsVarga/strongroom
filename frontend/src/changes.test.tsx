@@ -858,6 +858,137 @@ test("a vault can open in parts", async () => {
   expect(screen.getByText("payments-prod is open now")).toBeTruthy();
 });
 
+test("a look that Azure does not answer does not end the wait for access", async () => {
+  go.Items.mockRejectedValue(trouble(Reason.NoRole));
+  const user = await open("payments-prod");
+  await user.click(await screen.findByRole("button", { name: "Give yourself access" }));
+  await screen.findByText(/You have the roles now/);
+  go.Items.mockRejectedValue(trouble(Reason.Unreachable)); // a moment without a network
+  await later(10_100);
+  expect(screen.getByText(/You have the roles now/)).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  go.Items.mockImplementation(async (name, kind) => ({ items: contents[name].filter((i) => i.kind === kind), next: "" }));
+  await later(10_100);
+  expect(rows()).toHaveLength(5);
+});
+
+// A look only asks whether Azure answers otherwise by now. Until it does, nothing that is shown changes.
+test("a look at a vault that waits leaves alone what is open", async () => {
+  contents["payments-prod"] = contents["payments-prod"].filter((i) => i.kind !== Kind.Key);
+  go.Items.mockRejectedValue(trouble(Reason.NoRole));
+  const user = await open("payments-prod");
+  await user.click(await screen.findByRole("button", { name: "Give yourself access" }));
+  await screen.findByText(/You have the roles now/);
+  // The keys open, and there are none. The certificate comes on a second page. The secrets take longer, and each
+  // answer takes a moment.
+  go.Items.mockImplementation(async (name, kind, next) => {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    if (kind === Kind.Secret) throw trouble(Reason.NoRole);
+    if (kind === Kind.Certificate && !next) return { items: [], next: "more" };
+    return { items: contents[name].filter((i) => i.kind === kind), next: "" };
+  });
+  await later(10_100);
+  for (let i = 0; i < 2; i++) await later(400);
+  const status = () => screen.getByRole("tabpanel", { name: "payments-prod" }).querySelector("[role=status]")!.textContent;
+  const said = "Secrets are still missing. They come by themselves, as soon as Azure lets you see them.";
+  const same = () => {
+    expect(status()).toBe(said);
+    expect(rows()).toEqual(["pay"]);
+    expect(screen.getByRole("button", { name: "Keys 0" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Certificates 1" })).toBeTruthy();
+  };
+  same();
+  const tries = go.Items.mock.calls.length;
+  await later(10_100); // in the middle of the next look
+  expect(go.Items.mock.calls.length).toBe(tries + 3);
+  same();
+  await later(400); // between the two pages of the certificates
+  expect(go.Items.mock.calls.length).toBe(tries + 4);
+  same();
+  await later(400);
+  same();
+  await user.click(screen.getByRole("button", { name: /^Keys/ }));
+  expect(screen.getByRole("heading", { name: "No keys in this vault" })).toBeTruthy();
+  await later(10_100); // in the middle of the one after that
+  expect(go.Items.mock.calls.length).toBe(tries + 7);
+  expect(screen.getByRole("heading", { name: "No keys in this vault" })).toBeTruthy();
+  expect(screen.queryByText(/Waiting for Azure to let you in/)).toBeNull();
+  expect(document.querySelector(".skeleton")).toBeNull();
+});
+
+test("a look that Azure does not answer leaves a list that is open as it is, and a refusal takes it away", async () => {
+  go.Items.mockRejectedValue(trouble(Reason.NoRole));
+  const user = await open("payments-prod");
+  await user.click(await screen.findByRole("button", { name: "Give yourself access" }));
+  await screen.findByText(/You have the roles now/);
+  const keeps = (reasons: Partial<Record<Kind, Reason>>) =>
+    go.Items.mockImplementation(async (name, kind) => {
+      const why = reasons[kind];
+      if (why) throw trouble(why, why === Reason.Firewall ? { address: "203.0.113.7", public: true } : {});
+      return { items: contents[name].filter((i) => i.kind === kind), next: "" };
+    });
+  keeps({ [Kind.Key]: Reason.NoRole });
+  await later(10_100);
+  expect(rows()).toHaveLength(4);
+  await user.click(screen.getByRole("row", { name: /^api-token\b/ }));
+  await user.keyboard("{Control>}");
+  await user.click(screen.getByRole("row", { name: /^db-password\b/ }));
+  await user.keyboard("{/Control}");
+  const status = () => screen.getByRole("tabpanel", { name: "payments-prod" }).querySelector("[role=status]")!.textContent;
+  expect(status()).toMatch(/2 selected/);
+  for (const reason of [Reason.Throttled, Reason.Unreachable, Reason.Intercepted]) {
+    keeps({ [Kind.Key]: Reason.NoRole, [Kind.Secret]: reason });
+    await later(10_100);
+    expect(rows()).toHaveLength(4);
+    expect(status()).toBe("2 selectedKeys are still missing. They come by themselves, as soon as Azure lets you see them.");
+  }
+  // Azure's no is an answer: nobody is shown what they may not see any more.
+  keeps({ [Kind.Key]: Reason.NoRole, [Kind.Secret]: Reason.Firewall });
+  await later(10_100);
+  expect(rows()).toEqual(["pay"]);
+  expect(status()).toMatch(/Secrets are missing\. The vault's firewall keeps you out/);
+});
+
+// What the details say is as old as the list. A look at the list is a look at the item that is open as well.
+test("the details of an item come right by themselves while the vault opens", async () => {
+  go.Items.mockRejectedValue(trouble(Reason.NoRole));
+  const user = await open("payments-prod");
+  await user.click(await screen.findByRole("button", { name: "Give yourself access" }));
+  await screen.findByText(/You have the roles now/);
+  go.Items.mockImplementation(async (name, kind) => {
+    if (kind === Kind.Key) throw trouble(Reason.NoRole);
+    return { items: contents[name].filter((i) => i.kind === kind), next: "" };
+  });
+  await later(10_100);
+  go.Versions.mockRejectedValueOnce(trouble(Reason.NoRole)); // another computer of Azure's, which has not heard of the role yet
+  await user.click(screen.getByRole("row", { name: /^db-password\b/ }));
+  await later(500);
+  const details = () => within(screen.getByRole("region", { name: "db-password" }));
+  const refusal = details().getByRole("alert");
+  const asked = go.Versions.mock.calls.length;
+  await later(10_100); // the next look, which the keys are waited for with
+  expect(refusal.isConnected).toBe(true); // until there is an answer, what was said stays
+  await later(500);
+  expect(go.Versions.mock.calls.length).toBe(asked + 1);
+  expect(details().queryByRole("alert")).toBeNull();
+  expect(details().getByRole("button", { name: "Edit" }).getAttribute("aria-disabled")).toBe("false");
+  // Somebody else saves a new version. The list hears of it with a look, and so do the details.
+  const fresh = new Date().toISOString();
+  contents["payments-prod"] = contents["payments-prod"].map((i) => (i.name === "db-password" ? { ...i, created: fresh, updated: fresh } : i));
+  await later(10_100);
+  await later(500);
+  expect(go.Versions.mock.calls.length).toBe(asked + 2);
+  expect(details().getByRole("button", { name: "Edit" }).getAttribute("aria-disabled")).toBe("false");
+  // A look that finds nothing new leaves alone what the user does there: a value that is shown stays.
+  await user.click(details().getByRole("button", { name: /^Show/ }));
+  await later(500);
+  const hide = details().getByRole("button", { name: /^Hide/ });
+  await later(10_100);
+  await later(500);
+  expect(go.Versions.mock.calls.length).toBe(asked + 3);
+  expect(hide.isConnected).toBe(true);
+});
+
 test("a vault is not called empty while a part of it is missing", async () => {
   contents["payments-prod"] = [item(Kind.Secret, "db-password")];
   go.Items.mockRejectedValue(trouble(Reason.NoRole));

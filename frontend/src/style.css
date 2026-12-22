@@ -1602,6 +1602,21 @@ form > .buttons p {
 .choices .icon {
   color: var(--accent);
 }
+/* Roles to choose from. Under the name of each is how far it reaches. */
+.roles label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0 8px;
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
+.roles input {
+  margin: 0;
+}
+.roles small {
+  grid-column: 2;
+}
 .outcome p {
   margin-top: 8px;
   overflow-wrap: anywhere;
