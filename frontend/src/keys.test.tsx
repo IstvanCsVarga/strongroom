@@ -893,6 +893,38 @@ test("what goes wrong with a new version or a deletion while something else is o
   }
 });
 
+// Return says no to the question of the system, so a key that is held would bring that question back again and
+// again. After a yes it would ask for the next version.
+test("Enter that is held on a button of the details asks once", async () => {
+  const user = await open("payments-prod");
+  // What a browser makes of Enter on a button: it presses it, unless the page has taken the key.
+  const enter = (repeat = false) => fireEvent.keyDown(document.activeElement!, { key: "Enter", repeat }) && fireEvent.click(document.activeElement!);
+  for (const [called, label, call, no] of [
+    ["signing", "New version", go.NewKeyVersion, true],
+    ["signing", "New version", go.NewKeyVersion, false],
+    ["signing", "Delete key", go.DeleteKey, true],
+    ["pay", "Delete certificate", go.DeleteCertificate, true],
+    ["db-password", "Delete secret", go.DeleteSecret, true],
+    ["db-password", "Make current", go.MakeCurrent, true],
+  ] as const) {
+    await user.click(await row(called));
+    await waitFor(() => expect(versions()).toHaveLength(2));
+    if (label === "Make current") await user.click(versions()[1]);
+    call.mockClear();
+    if (no) (call as typeof go.DeleteKey).mockResolvedValue((label.startsWith("Delete") ? false : null) as never);
+    details(called).getByRole("button", { name: label }).focus();
+    enter();
+    for (let i = 0; i < 5; i++) {
+      await later(50); // by now there is an answer
+      enter(true);
+    }
+    expect(call, label).toHaveBeenCalledOnce();
+    enter(); // let go, and pressed anew
+    await later(50);
+    expect(call, label).toHaveBeenCalledTimes(2);
+  }
+});
+
 // Go has one question at a time, and a key that is on its way out gets no version.
 test("one change of a key is on its way at a time, and one deletion in a vault", async () => {
   const user = await open("payments-prod", "signing");

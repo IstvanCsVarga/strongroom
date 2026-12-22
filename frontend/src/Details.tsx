@@ -138,7 +138,9 @@ export function Details({ vault, item, version: wanted = "", turned, again, made
 
   const trouble = versions.problem && <Trouble problem={versions.problem} vault={vault} role={roleFor(item.kind)} retry={versions.reload} />;
   const panel = (contents: ReactNode) => (
-    <section className="details" aria-label={item.name}>
+    // Go asks about what the buttons here change, and Return says no to its question. A key that is held down
+    // presses again and again, so it would bring the question back each time, or ask for the next thing after a yes.
+    <section className="details" aria-label={item.name} onKeyDown={(e) => e.key === "Enter" && e.repeat && e.preventDefault()}>
       <header>
         <Icon.KindIcon kind={item.kind} />
         <h2>{item.name}</h2>
