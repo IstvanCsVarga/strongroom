@@ -535,6 +535,60 @@ func TestAFileChosenDuringAnImport(t *testing.T) {
 	}
 }
 
+// A vault is the same one however its name is written, and so is the vault
+// that a file was chosen for.
+func TestAFileIsForItsVaultInAnyCapitals(t *testing.T) {
+	for chosen, imported := range map[string]string{"Payments-Prod": "payments-prod", "payments-prod": "PAYMENTS-PROD"} {
+		f := signedIn(t)
+		f.answer = func(Question) bool { return false }
+		key, cert := signedFile(t, nil)
+		f.picks(t, "site.pem", asPEM(t, key, cert))
+		if about, err := f.ChooseCertificateFile(t.Context(), chosen); about == nil || err != nil {
+			t.Fatalf("chosen for %s: got %+v, %v", chosen, about, err)
+		}
+		if got, err := f.ImportCertificate(t.Context(), imported, "imported", ""); got != nil || err != nil || len(f.questions) != 1 {
+			t.Errorf("chosen for %s and imported into %s: got %+v, %v after %+v", chosen, imported, got, err, f.questions)
+		}
+	}
+}
+
+// A file can take long to open: see azure.OpenCertificate. Whoever gives up
+// on the call does not wait for the file, neither where it is chosen nor
+// where it is imported.
+func TestGivingUpOnAFileThatOpensSlowly(t *testing.T) {
+	const vault = "payments-prod"
+	f := signedIn(t)
+	key, cert := signedFile(t, nil)
+	slow, err := pkcs12.Modern.WithIterations(1_000_000).Encode(key, cert, nil, "hunter2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.picks(t, "slow.pfx", slow)
+	ctx, giveUp := context.WithCancel(t.Context())
+	f.o.OpenPath = func(string, ...string) (string, error) {
+		time.AfterFunc(10*time.Millisecond, giveUp)
+		return f.pick, nil
+	}
+	if about, err := f.ChooseCertificateFile(ctx, vault); about != nil || f.kept() != nil {
+		t.Errorf("chosen: got %+v, %v, and kept %v", about, err, f.kept())
+	}
+	// One that waits for it keeps it. It needs its password.
+	f.o.OpenPath = func(string, ...string) (string, error) { return f.pick, nil }
+	if about, err := f.ChooseCertificateFile(t.Context(), vault); err != nil || about == nil || !about.NeedsPassword || f.kept() == nil {
+		t.Fatalf("got %+v, %v", about, err)
+	}
+	// With a password that does not open it, the file says so at its end.
+	got, err := f.ImportCertificate(ctx, vault, "imported", "another")
+	if got != nil || err == nil || reason(err) == azure.WrongPassword || len(f.questions) != 0 {
+		t.Errorf("imported: got %+v, %v (%s) after %+v", got, err, reason(err), f.questions)
+	}
+	// Once the file is done, the next one is opened.
+	f.picks(t, "site.pem", asPEM(t, key, cert))
+	if about, err := f.ChooseCertificateFile(t.Context(), vault); err != nil || about == nil {
+		t.Errorf("got %+v, %v", about, err)
+	}
+}
+
 // What a file says about its certificate is made up by whoever made the file,
 // and so is what the file is called. The question shows it in quotes, and
 // only what can be seen and has an end. What cannot, it leaves out and says
@@ -603,6 +657,7 @@ func TestTheQuestionAboutAFileShowsOnlyWhatCanBeShown(t *testing.T) {
 		"no subject, and names of that kind": {"site.pem", func(c *x509.Certificate) {
 			c.Subject, c.ExtraExtensions = pkix.Name{}, alternativeNames(t, "", 2)
 		}, 0, []string{"The file gives the certificate no subject, and says that it is for 2 names that cannot be shown here."}, []string{"no names"}},
+		"neither a subject nor names": {"site.pem", func(c *x509.Certificate) { c.Subject, c.DNSNames = pkix.Name{}, nil }, 0, []string{"\nThe file gives the certificate no subject and no names."}, []string{"cannot be shown", "is for"}},
 		// The names have 600 characters of the question, as they stand in it.
 		"names that just fit": {"site.pem", func(c *x509.Certificate) { c.DNSNames, c.EmailAddresses = nil, addresses(3, 198) }, 0, []string{"and for the names " + listed(addresses(3, 198)) + "."}, []string{"more"}},
 		"names of which the last does not fit": {"site.pem", func(c *x509.Certificate) {

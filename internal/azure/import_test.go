@@ -343,6 +343,8 @@ func TestOpenCertificateRefuses(t *testing.T) {
 		"PEM with a key that is locked":  {[]byte(block("ENCRYPTED PRIVATE KEY", pkcs8, nil) + asPEM(nil, cert)), "encrypted"},
 		"PEM with a key locked as once":  {[]byte(block("RSA PRIVATE KEY", pkcs8, map[string]string{"Proc-Type": "4,ENCRYPTED", "DEK-Info": "AES-256-CBC,00"}) + asPEM(nil, cert)), "encrypted"},
 		"PEM with a locked key and one":  {[]byte(asPEM(key, cert) + block("ENCRYPTED PRIVATE KEY", pkcs8, nil)), "encrypted"},
+		"PEM with an EC key locked so":   {[]byte(block("EC PRIVATE KEY", pkcs8, map[string]string{"Proc-Type": "4,ENCRYPTED", "DEK-Info": "AES-256-CBC,00"}) + asPEM(nil, cert)), "encrypted"},
+		"PEM with no key that is locked": {[]byte(block("DH PARAMETERS", []byte{1, 2, 3}, map[string]string{"Proc-Type": "4,ENCRYPTED", "DEK-Info": "AES-256-CBC,00"}) + asPEM(key, cert)), `called "DH PARAMETERS"`},
 		"PEM with half a key":            {[]byte(block("PRIVATE KEY", pkcs8[:len(pkcs8)/2], nil) + asPEM(nil, cert)), "private key in the file cannot be read"},
 		"PEM with a key of another form": {[]byte(block("RSA PRIVATE KEY", pkcs8, nil) + asPEM(nil, cert)), "private key in the file cannot be read"},
 		"PEM with half a certificate":    {[]byte(asPEM(key) + block("CERTIFICATE", cert.Raw[:len(cert.Raw)/2], nil)), "certificate in the file cannot be read"},
@@ -441,6 +443,35 @@ func TestOpeningACertificateHasAnEnd(t *testing.T) {
 	// A file that takes its time and no more opens.
 	if got, err := OpenCertificate(t.Context(), slow, "hunter2"); err != nil || got.Thumbprint != thumbprint(cert) {
 		t.Errorf("got %+v, %v", got, err)
+	}
+}
+
+// Whoever gives up while a file is being opened does not wait for it: the
+// call ends then, and not when the file is done or its time is over.
+func TestGivingUpWhileACertificateOpens(t *testing.T) {
+	key := ecKey(elliptic.P256())
+	file := must(pkcs12.Modern.Encode(key, signed(key, nil), nil, ""))
+	begun, done := make(chan struct{}), make(chan struct{})
+	openPFX = func(file []byte, password string) (any, *x509.Certificate, []*x509.Certificate, error) {
+		close(begun)
+		<-done
+		return pkcs12.DecodeChain(file, password)
+	}
+	ctx, giveUp := context.WithCancel(t.Context())
+	go func() {
+		<-begun
+		giveUp()
+	}()
+	start := time.Now()
+	_, err := OpenCertificate(ctx, file, "")
+	if err != context.Canceled || time.Since(start) > 5*time.Second {
+		t.Errorf("got %v after %v", err, time.Since(start))
+	}
+	close(done)
+	openPFX = pkcs12.DecodeChain
+	// The file that was given up on is done now, and the next one is opened.
+	if _, err := OpenCertificate(t.Context(), file, ""); err != nil {
+		t.Error(err)
 	}
 }
 
