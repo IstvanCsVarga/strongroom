@@ -1,6 +1,7 @@
 package demo_test
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/IstvanCsVarga/strongroom/internal/azure"
 	"github.com/IstvanCsVarga/strongroom/internal/demo"
 	"github.com/IstvanCsVarga/strongroom/internal/egress"
+	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
 	"github.com/IstvanCsVarga/strongroom/internal/search"
 	"github.com/IstvanCsVarga/strongroom/internal/store"
 )
@@ -584,6 +586,69 @@ func TestKeysAndCertificatesInTheDemo(t *testing.T) {
 		}
 	}
 	if len(asked) != 4 {
+		t.Errorf("asked %q", asked)
+	}
+}
+
+// "We need a certificate for the new shop, and the one from the old host has
+// to move over." Whoever tries the demo can have Azure make a certificate that
+// signs itself and import one from a file, where they may change things, and
+// finds both among the certificates of the vault afterwards.
+func TestNewCertificatesInTheDemo(t *testing.T) {
+	settings, err := store.Open(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := demo.Azure()
+	made.Delay = 0
+	var asked []string
+	// The demo in a browser chooses a file like this one by itself.
+	file := filepath.Join(t.TempDir(), "shop.pfx")
+	if err := os.WriteFile(file, fakeazure.NewCertificateFile("shop.contoso.example", time.Now().Add(-time.Hour), time.Now().AddDate(1, 0, 0), "demo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := app.New(app.Options{Auth: &demo.Auth{}, HTTP: egress.New(made), Store: settings, Demo: true, Confirm: func(q app.Question) bool {
+		asked = append(asked, q.Title)
+		return true
+	}, OpenPath: func(string, ...string) (string, error) { return file, nil }})
+	if state := s.Start(t.Context()); !state.SignedIn {
+		t.Fatalf("not signed in: %+v", state)
+	}
+	ctx := t.Context()
+	const vault = "payments-dev"
+
+	got, err := s.CreateCertificate(ctx, vault, azure.CertificateSpec{Name: "shop-contoso-example", CommonName: "shop.contoso.example", Names: []string{"shop.contoso.example"}, Months: 12, Kind: "RSA", Size: 2048})
+	if err != nil || got == nil || got.Outcome != azure.Made || got.Item == nil {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	about, err := s.ChooseCertificateFile(ctx, vault)
+	if err != nil || about == nil || about.File != "shop.pfx" || about.Kind != "pfx" || !about.NeedsPassword {
+		t.Fatalf("got %+v, %v", about, err)
+	}
+	if _, err := s.ImportCertificate(ctx, vault, "old-shop", "wrong"); err == nil || !strings.Contains(err.Error(), "password") {
+		t.Errorf("got %v", err)
+	}
+	if i, err := s.ImportCertificate(ctx, vault, "old-shop", "demo"); err != nil || i == nil || i.Name != "old-shop" {
+		t.Fatalf("got %+v, %v", i, err)
+	}
+	page, err := s.Items(ctx, vault, azure.Certificate, "")
+	for _, name := range []string{"shop-contoso-example", "old-shop"} {
+		if err != nil || !slices.ContainsFunc(page.Items, func(i azure.Item) bool { return i.Name == name }) {
+			t.Errorf("%s is not among the certificates of the vault: %v", name, err)
+		}
+		if info, err := s.CertificateDetails(ctx, vault, name, ""); err != nil || info.Subject != "CN=shop.contoso.example" || !info.Exportable {
+			t.Errorf("%s: got %+v, %v", name, info, err)
+		}
+	}
+	// A name that is taken stays as it is.
+	if _, err := s.CreateCertificate(ctx, vault, azure.CertificateSpec{Name: "bank-mutual-tls", CommonName: "bank", Months: 12, Kind: "EC", Curve: "P-256"}); err == nil || !strings.Contains(err.Error(), "no new version") {
+		t.Errorf("got %v", err)
+	}
+	// Staging is for looking.
+	if _, err := s.CreateCertificate(ctx, "payments-stg", azure.CertificateSpec{Name: "shop-contoso-example", CommonName: "shop.contoso.example", Months: 12, Kind: "RSA", Size: 2048}); err == nil || !strings.Contains(err.Error(), "not authorized") {
+		t.Errorf("without the right: got %v", err)
+	}
+	if want := []string{"Create the certificate shop-contoso-example?", "Import the certificate old-shop?", "Create the certificate bank-mutual-tls?", "Create the certificate shop-contoso-example?"}; !slices.Equal(asked, want) {
 		t.Errorf("asked %q", asked)
 	}
 }
