@@ -533,7 +533,12 @@ func describe(from, to azure.Properties) string {
 			say("It no longer %s.", d.remove)
 		}
 	}
-	if from.ContentType != to.ContentType && to.ContentType != "" {
+	// A content type that the window has chosen is as long as checkContentType
+	// lets it be. That of an older version is as long as Azure says, which
+	// nobody has checked, so the question has an end here.
+	if long := utf8.RuneCountInString(to.ContentType); from.ContentType != to.ContentType && long > 255 {
+		say("Its content type is too long to show here: it has %d characters.", long)
+	} else if from.ContentType != to.ContentType && to.ContentType != "" {
 		say("Its content type is %q.", to.ContentType)
 	} else if from.ContentType != to.ContentType {
 		say("It no longer has a content type.")

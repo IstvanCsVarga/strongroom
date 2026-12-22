@@ -18,6 +18,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
@@ -1799,6 +1800,33 @@ func TestQuestionsShowTheWholeContentType(t *testing.T) {
 	odd := azure.Properties{Enabled: true, ContentType: "x\n"}
 	if _, err := f.SaveProperties(t.Context(), "payments-prod", "api-key-00", versionA, odd, azure.Properties{ContentType: "x\n"}); err != nil {
 		t.Error(err)
+	}
+}
+
+// The copy of an older version gets the content type of that version, which
+// Azure says and nobody has checked. Azure takes up to 255 characters for
+// one, and the question shows such a one as a whole. A longer one would make
+// a question without an end, megabytes of it if something answers in Azure's
+// place. So the question says of it that it is too long to show, and how
+// long it is.
+func TestAQuestionAboutAnOlderVersionHasAnEnd(t *testing.T) {
+	for _, tt := range []struct{ contentType, says string }{
+		{strings.Repeat("ä", 255), `Its content type is "` + strings.Repeat("ä", 255) + `".`},
+		{strings.Repeat("ä", 256), "Its content type is too long to show here: it has 256 characters."},
+		{strings.Repeat("x", 2<<20), "Its content type is too long to show here: it has 2097152 characters."},
+	} {
+		f := signedIn(t)
+		f.answer = func(Question) bool { return false }
+		f.azure.Change(func() { f.vaults[0].Secrets[0].Versions[0].ContentType = tt.contentType })
+		if got, err := f.MakeCurrent(t.Context(), "payments-prod", "api-key-00", versionA); got != nil || err != nil {
+			t.Errorf("%d characters: got %+v, %v", utf8.RuneCountInString(tt.contentType), got, err)
+		}
+		if len(f.questions) != 1 {
+			t.Fatalf("%d characters: asked %d times", utf8.RuneCountInString(tt.contentType), len(f.questions))
+		}
+		if asked := f.questions[0].Text; !strings.Contains(asked+"\n", "\n"+tt.says+"\n") || len(asked) > 2000 {
+			t.Errorf("%d characters: the question has %d bytes, and begins %q", utf8.RuneCountInString(tt.contentType), len(asked), asked[:min(len(asked), 400)])
+		}
 	}
 }
 
