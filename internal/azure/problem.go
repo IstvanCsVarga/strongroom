@@ -74,8 +74,9 @@ type finding struct {
 
 func (f *finding) Error() string { return f.message }
 
-// retold is an answer of Azure as Strongroom has sorted it, with Strongroom's
-// words in place of Azure's. See unsaid.
+// retold is an answer of Azure as Strongroom has sorted it, without the
+// answer itself: with Strongroom's words in place of Azure's, see unsaid, or
+// for many who read one error, see Vaults.
 type retold struct{ as Problem }
 
 func (r *retold) Error() string { return r.as.Message }

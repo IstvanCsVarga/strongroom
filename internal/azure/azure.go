@@ -99,8 +99,9 @@ const vaultQuery = `resources
 // on and on from keeping Strongroom, and a change that waits for the list.
 const maxVaultPages = 1000
 
-// These are what Vaults says where Azure has sent no list of the vaults in
-// time. Unsent adds what that means for a change that has waited for it.
+// These are what Vaults says where Azure has answered, and what has come is
+// no list of the vaults, or none in time. Unsent adds what that means for a
+// change that has waited for it.
 var (
 	errNoAnswer = &finding{Unreachable, "Azure did not answer in time"}
 	errNoList   = &finding{Intercepted, "what came back for the list of your vaults is not a list as Azure sends it"}
@@ -129,6 +130,10 @@ var (
 //
 // A row whose name cannot be a vault's is left out, and an empty list is the
 // list of somebody who has no vault.
+//
+// The error is for all those calls as well, so Azure's no comes as Strongroom
+// has sorted it. Every other error is what it was: who has to sign in is told
+// by its type.
 func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 	graph, err := armresourcegraph.NewClient(c.cred, c.armOptions())
 	if err != nil {
@@ -146,6 +151,12 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 			}
 			return page, err
 		}()
+		// Every call that waits for this list asks what went wrong, and the
+		// SDK's error reads Azure's answer again each time it is asked. That is
+		// not for many at once, so the answer is sorted here, once.
+		if refused := (*azcore.ResponseError)(nil); errors.As(err, &refused) {
+			return nil, &retold{*explainResponse(refused)}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -188,18 +199,37 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 	return vaults, nil
 }
 
-// Unsent is for the error of Vaults, and a call that has waited for that list
-// with a context from ForChange: where Azure has sent no list in time, the
-// call hears as well that its change was not sent.
+// Unsent is for the reason why a list of the vaults has not come, and a call
+// that has waited for that list with a context from ForChange. Whatever the
+// reason is, the call hears as well that its change was not sent, and the
+// reason stays what it was. Only an error that tells who has to sign in goes
+// back as it is: the window goes by what it is, as after every other change.
 func Unsent(ctx context.Context, err error) error {
-	none, _ := err.(*finding)
-	if ctx.Value(forChangeKey{}) == nil || !slices.Contains([]*finding{errNoAnswer, errNoList, errPart, errNoEnd}, none) {
+	if err == nil || ctx.Value(forChangeKey{}) == nil {
 		return err
 	}
-	if none == errNoAnswer {
-		return errLate // which says the same, and Late knows it
+	if need, other := (*auth.SignInRequiredError)(nil), (*auth.OtherUserError)(nil); errors.As(err, &need) || errors.As(err, &other) || errors.Is(err, auth.ErrNoCLI) {
+		return err
 	}
-	return &finding{none.reason, none.message + ", so the change was not sent"}
+	switch none, _ := err.(*finding); {
+	case none == errNoAnswer:
+		return errLate // which says the same, and Late knows it
+	case none != nil: // Strongroom's own words
+		return &finding{none.reason, none.message + ", so the change was not sent"}
+	}
+	p := *Explain(err)
+	p.Message = "Azure's list of your vaults did not come, so the change was not sent: " + p.Message
+	return &retold{p}
+}
+
+// Wait is for a call that waits for the list of vaults that its session
+// reads. With a context from ForChange all of that waiting has two minutes,
+// whatever becomes of the read, and the error says so if they are over: no
+// list has come in time then, and nothing was sent. The two minutes are not
+// for each page, as they are for the read: the call does not read.
+func Wait(ctx context.Context, wait func(context.Context) error) error {
+	_, err := inTime(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, wait(ctx) })
+	return err
 }
 
 var (

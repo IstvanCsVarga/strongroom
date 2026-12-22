@@ -95,7 +95,7 @@ func (s *Service) LookInside(ctx context.Context, told int) (int, error) {
 	// If Azure does not even say which vaults there are, what the last look has
 	// found is worth more than nothing.
 	vaults, err := c.listVaults(ctx)
-	if err == errMeanwhile {
+	if err == errOver {
 		err = gone
 	}
 	if err != nil {
