@@ -2,6 +2,7 @@ package policy
 
 import (
 	"crypto/rand"
+	"errors"
 	"testing"
 
 	"golang.org/x/sys/windows/registry"
@@ -64,6 +65,24 @@ func TestRulesInTheRegistry(t *testing.T) {
 	set(k.SetQWordValue("FilesWithSecrets", 1<<63))
 	got := told(t, fromKey(registry.CURRENT_USER, path), "AppID", "AppTenant", "Updates", "ClipboardSeconds", "FilesWithSecrets")
 	if got != strictest {
+		t.Errorf("got %+v, want %+v", got, strictest)
+	}
+}
+
+// Only a key that is not there means that there are no rules. One that is not
+// opened for another reason may be there, so it counts as rules that cannot be
+// read.
+func TestAKeyThatCannotBeOpened(t *testing.T) {
+	// No key has a name with a NUL in it, and nothing asks Windows for one.
+	const path = "Software\\Strongroom-test\x00"
+	if _, err := registry.OpenKey(registry.CURRENT_USER, path, registry.QUERY_VALUE); err == nil || errors.Is(err, registry.ErrNotExist) {
+		t.Fatalf("opening it: %v, so this test would say nothing", err)
+	}
+	got := fromKey(registry.CURRENT_USER, path)
+	if got.Unclear == "" {
+		t.Error("says nothing about it")
+	}
+	if got.Unclear = ""; got != strictest {
 		t.Errorf("got %+v, want %+v", got, strictest)
 	}
 }

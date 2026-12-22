@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -16,5 +17,27 @@ func TestTheAppReadsTheRulesOfItsComputer(t *testing.T) {
 	}
 	if !strings.Contains(string(src), `store.OpenUnder(filepath.Join(dir, "Strongroom", "settings.json"), policy.Read())`) {
 		t.Error("the settings are not opened under the rules that policy.Read finds")
+	}
+}
+
+// Whom Strongroom believes about the rules is one line for each system: the
+// computer's part of the registry and not the user's, a file in /etc that is
+// root's, and the preferences of this app. No test can put rules there, so
+// this one reads those lines.
+func TestWhereTheRulesComeFrom(t *testing.T) {
+	for file, lines := range map[string][]string{
+		"policy_windows.go": {"func Read() Rules { return fromKey(registry.LOCAL_MACHINE, `SOFTWARE\\Policies\\Strongroom`) }"},
+		"policy_linux.go":   {`func Read() Rules { return fromFile("/etc/strongroom/policy.json", 0) }`},
+		"policy_darwin.go":  {`const bundle = "io.github.istvancsvarga.strongroom"`, `func Read() Rules { return fromPreferences(bundle) }`},
+	} {
+		src, err := os.ReadFile(filepath.Join("internal", "policy", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range lines {
+			if !strings.Contains(string(src), "\n"+line+"\n") {
+				t.Errorf("%s does not have the line %q", file, line)
+			}
+		}
 	}
 }
