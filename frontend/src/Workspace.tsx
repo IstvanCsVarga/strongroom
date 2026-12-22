@@ -30,6 +30,10 @@ export function Workspace({ notices }: { notices: ReactNode }) {
   const [copied, setCopied] = useState({ to: "", times: 0 }); // the vault that secrets were copied to last
   const [compared, compare] = useState(""); // the vault that is compared from the list of vaults
   const [menu, setMenu] = useState<{ tab: string; at: At } | null>(null); // of a tab
+  // Until when Azure can take to act on a role that reads values, which the user has got for a vault. The role is
+  // theirs whether the vault's tab is open or not, so this is kept here. It goes with all of the workspace when
+  // somebody signs out, or when the session changes to another account or tenant.
+  const [due, setDue] = useState<Record<string, number>>({});
   const search = useRef<HTMLInputElement>(null);
   const inView = useRef(active); // for what is called long after it was made
   inView.current = active;
@@ -141,6 +145,8 @@ export function Workspace({ notices }: { notices: ReactNode }) {
               active={tab === active}
               visits={visits}
               goal={goal?.vault === tab ? goal : null}
+              due={due[tab] ?? 0}
+              delay={(until) => setDue((old) => ({ ...old, [tab]: until }))}
             />
           ))}
           {/* The dialog that an open vault has a button for. It is a vault's dialog as that one is, so it is in main with it. */}

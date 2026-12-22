@@ -60,6 +60,9 @@ type Props = {
   active: boolean;
   visits: number; // changes when the user opens a vault
   goal: Goal | null; // the last item in this vault that they had the address of
+  due: number; // until when Azure can take to act on a role that reads the values of this vault
+  /** delay says that the user has got such a role, and until when Azure can take. */
+  delay: (until: number) => void;
 };
 
 /** Goal is an item whose address the user has given. Each visit is a new one, also to the same item. */
@@ -75,7 +78,7 @@ function report({ file, saved, left, formulas, refused }: Saved) {
 }
 
 /** VaultView is an open vault. While another tab is active it stays, but hidden. */
-export function VaultView({ name, vault, vaults, stale, copied, active, visits, goal }: Props) {
+export function VaultView({ name, vault, vaults, stale, copied, active, visits, goal, due, delay }: Props) {
   const app = useContext(AppContext);
   const { lists, again, refresh, check, looks, changed, removed } = useItems(name, app.session.connection);
   const [kind, setKind] = useState(Kind.$zero);
@@ -252,8 +255,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   // view: the dialog of a vault says what has become of a role where that vault is.
   const uncopied = active && app.uncopied?.vault === name ? app.uncopied.at : 0;
   // A role that reads values takes Azure a while too. A value that is refused until then is refused for that, as
-  // far as anybody knows, so nobody looks for another role. After ten minutes a refusal is one as any other.
-  const [due, setDue] = useState(0); // until when Azure can take to act on a role that reads values
+  // far as anybody knows, so nobody looks for another role. After ten minutes a refusal is one as any other. The
+  // workspace knows until when: the role is the user's, whatever becomes of this tab meanwhile.
   const [activating, activate] = useState<"" | "choosing" | "sent">("");
   // The dialog is for what the vault refuses in view, or for the values alone, where a refusal of one has offered it.
   const [reader, wantReader] = useState(false);
@@ -364,7 +367,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     }
     // What Azure has refused before a role that reads values was active says nothing about now.
     if (says && values) {
-      setDue(Date.now() + patience);
+      delay(Date.now() + patience);
       if (app.uncopied?.vault === name) app.forget();
       park((n) => n + 1);
     }

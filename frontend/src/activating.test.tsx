@@ -1876,6 +1876,67 @@ test("what a refusal says while a role is on its way stays true when the time of
   expect(details().getByRole("alert").textContent).not.toMatch(/active|you have/i);
 });
 
+/** readsSoon opens a secret whose value is refused for lack of a role, and activates the first of these roles for it. */
+async function readsSoon(roles?: EligibleRole[]) {
+  const user = await closed(roles);
+  await user.click(await offer());
+  go.ActivateRole.mockResolvedValueOnce(became(Outcome.Active, active));
+  go.EligibleRoles.mockResolvedValue({ roles: [wide], problem: null });
+  await user.click(send());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  return user;
+}
+
+/** again opens the secret anew and asks for its value. */
+async function again(user: Awaited<ReturnType<typeof open>>) {
+  await user.click(await screen.findByRole("button", { name: "payments-prod" }));
+  await user.click(await screen.findByRole("row", { name: /^db-password\b/ }));
+  await show(user);
+  return (await details().findByRole("alert")).textContent;
+}
+
+// The role is the user's, whatever becomes of the tab.
+test("a vault that is closed and opened again in the ten minutes still knows that a role for its values is on its way", async () => {
+  const user = await readsSoon();
+  await user.keyboard("{Control>}w{/Control}");
+  expect(screen.queryByRole("tab", { name: "payments-prod" })).toBeNull();
+  expect(await again(user)).toBe(notYet + azures);
+  await later(1000);
+  expect(go.EligibleRoles).toHaveBeenCalledOnce();
+  // After the ten minutes, a refusal is one as any other.
+  for (let i = 0; i < 60; i++) await later(10_100);
+  await show(user);
+  await offer();
+  expect(details().getByRole("alert").textContent).toBe(`${lacks}${forValues}Activate a role…${azures}`);
+});
+
+// Whoever signs in next has not got that role, and a vault of another tenant can have the same name.
+test.each<[string, (user: Awaited<ReturnType<typeof open>>) => Promise<void>]>([
+  [
+    "somebody signs out and in again",
+    async (user) => {
+      await user.click(screen.getByRole("button", { name: "Settings" }));
+      await user.click(await screen.findByRole("button", { name: "Sign out" }));
+      await user.click(await screen.findByRole("button", { name: "Use the Azure CLI" }));
+    },
+  ],
+  [
+    "the tenant changes",
+    async (user) => {
+      await user.click(screen.getByRole("button", { name: "Contoso (contoso.com)" }));
+      await user.click(await screen.findByRole("button", { name: "Fabrikam (fabrikam.com)" }));
+      await waitFor(() => expect(screen.queryByRole("tab")).toBeNull());
+    },
+  ],
+])("nobody waits for a role for the values any more when %s", async (_, change) => {
+  const user = await readsSoon();
+  await change(user);
+  await again(user);
+  await offer();
+  expect(details().getByRole("alert").textContent).toBe(`${lacks}${forValues}Activate a role…${azures}`);
+  expect(go.EligibleRoles).toHaveBeenCalledTimes(2);
+});
+
 test("once Azure lets the role work, the value comes when it is asked for again", async () => {
   const user = await closed();
   await user.click(await offer());
