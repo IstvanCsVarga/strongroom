@@ -278,7 +278,11 @@ func TestActivateRoleChecksWhatTheWindowSends(t *testing.T) {
 			t.Errorf("%d minutes: got %+v, %v", minutes, got, err)
 		}
 	}
-	for _, why := range []string{"a\nb", "a\r", "Click Activate.\n\nada gets nothing", "a\tb", "a\x00", "a\x1b[2J", "a\u202e", "a\u2028b", "a\u200b", "\xff", strings.Repeat("x", 501), strings.Repeat("ä", 501)} {
+	for _, why := range []string{
+		"a\nb", "a\r", "Click Activate.\n\nada gets nothing", "a\tb", "a\x00", "a\x1b[2J", "a\u202e", "a\u2028b", "a\u200b", "\xff", strings.Repeat("x", 501), strings.Repeat("ä", 501),
+		// What nobody sees, although Go calls it printable, and spaces alone.
+		"\u3164", "\u2800", "a\u034f", "a\ufe0f", "on call\U000e0158\U000e0165\U000e015e\U000e0164\U000e0155\U000e0162\U000e0122", " ", strings.Repeat(" ", 500),
+	} {
 		if got, err := f.ActivateRole(t.Context(), "payments-prod", handle, 60, why); got != nil || err == nil || !strings.Contains(err.Error(), "reason") {
 			t.Errorf("%q: got %+v, %v", why, got, err)
 		}

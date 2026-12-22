@@ -120,10 +120,20 @@ var (
 	managementGroup = regexp.MustCompile(`^[0-9A-Za-z_()-][0-9A-Za-z_().-]{0,89}$`)
 )
 
-// shown tells whether a name from Azure can be in a question as it is: all of
-// it fits and can be seen, so it cannot pass for anything else.
-func shown(name string) bool {
-	return name != "" && utf8.RuneCountInString(name) <= 128 && !strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsPrint(r) })
+// hidden tells whether a character shows nothing in a question, or more than
+// itself. That is what Go does not call printable, such as a line break or a
+// mark that turns the text around. Go calls some printable that nobody sees
+// either: the fillers that Unicode lists as ignorable, the marks that only
+// say how the character before them is drawn, and the blank of Braille.
+func hidden(r rune) bool {
+	return !unicode.IsPrint(r) || r == '\u2800' || unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+}
+
+// Shown tells whether a text that somebody else has written can be in a
+// question as it is: all of it fits and can be seen, and it is more than
+// spaces. So it cannot pass for anything else, nor for nothing.
+func Shown(text string, most int) bool {
+	return strings.Trim(text, " ") != "" && utf8.ValidString(text) && utf8.RuneCountInString(text) <= most && !strings.ContainsFunc(text, hidden)
 }
 
 // reach tells how far a role reaches that is for scope, what that place is
@@ -149,7 +159,7 @@ func (v Vault) reach(scope string) (place Place, name, path string, ok bool) {
 		place, name = InGroup, parts[3] // as Azure writes it: the list of vaults has it in small letters
 	case is(group[:2]...):
 		place, name = InSubscription, v.Subscription
-		if !shown(name) {
+		if !Shown(name, 128) {
 			name = v.SubscriptionID
 		}
 	case len(parts) == 4 && is("providers", "Microsoft.Management", "managementGroups", parts[3]) && managementGroup.MatchString(parts[3]):
@@ -323,10 +333,10 @@ func (c *Client) eligible(ctx context.Context, v Vault) (roles []Eligible, why, 
 			}
 			known[k.role] = d
 		}
-		if d == nil || !shown(d.Properties.Name) || !d.reads() {
+		if d == nil || !Shown(d.Properties.Name, 128) || !d.reads() {
 			continue
 		}
-		if place == InManagement && shown(p.Expanded.Scope.Name) {
+		if place == InManagement && Shown(p.Expanded.Scope.Name, 128) {
 			name = p.Expanded.Scope.Name
 		}
 		found := Eligible{Role: d.Properties.Name, Place: place, Where: name, scope: scope, definition: p.Role, schedule: id}

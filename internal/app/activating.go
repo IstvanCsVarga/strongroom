@@ -8,8 +8,6 @@ import (
 	"maps"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/IstvanCsVarga/strongroom/internal/azure"
 )
@@ -101,14 +99,13 @@ func (s *Service) ActivateRole(ctx context.Context, vault, handle string, minute
 	c.mu.Lock()
 	o, found := c.roles[handle]
 	c.mu.Unlock()
-	hidden := func(r rune) bool { return !unicode.IsPrint(r) }
 	switch {
 	case !found || o.vault != strings.ToLower(v.Name):
 		return nil, s.fail(c, fmt.Errorf("Strongroom has not found this role for %s. Look for the roles again", v.Name))
 	case minutes < shortest || minutes > longest:
 		return nil, s.fail(c, errors.New("a role can be active for 30 minutes to 8 hours"))
-	case utf8.RuneCountInString(why) > 500 || !utf8.ValidString(why) || strings.ContainsFunc(why, hidden):
-		return nil, s.fail(c, errors.New("a reason can have up to 500 characters on one line, and all of them have to be visible"))
+	case why != "" && !azure.Shown(why, 500):
+		return nil, s.fail(c, errors.New("a reason can have up to 500 characters on one line. All of them have to be visible, and spaces alone are no reason"))
 	}
 	// One at a time: who waits for Azure's answer about one role has not asked
 	// for another.

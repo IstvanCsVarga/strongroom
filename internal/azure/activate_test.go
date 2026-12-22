@@ -326,6 +326,10 @@ func TestEligibleReadsWithCare(t *testing.T) {
 		"a name with a line break":         {inGroup, inSubscription + role, schedule, "Reader\non this vault only", "", nil},
 		"a name that turns around":         {inGroup, inSubscription + role, schedule, "Reader\u202e", "", nil},
 		"a name that is too long":          {inGroup, inSubscription + role, schedule, strings.Repeat("x", 129), "", nil},
+		"a name that nobody sees":          {inGroup, inSubscription + role, schedule, "\u3164", "", nil},
+		"a name with more than is seen":    {inGroup, inSubscription + role, schedule, "Reader\U000e0121\U000e0122", "", nil},
+		"a name of spaces":                 {inGroup, inSubscription + role, schedule, "  ", "", nil},
+		"a place whose name nobody sees":   {inManagement, role, schedule, "Key Vault Secrets User", "\u2800", []string{"Key Vault Secrets User, management-group, contoso"}},
 		"a role from elsewhere":            {inGroup, "/subscriptions/00000000-0000-0000-0000-00000000000b" + role, schedule, "Key Vault Secrets User", "", nil},
 		"a role that is an address":        {inGroup, "https://evil.example" + role, schedule, "Key Vault Secrets User", "", nil},
 		"a role that is no role":           {inGroup, inSubscription + "/providers/Microsoft.Authorization/roleAssignments/" + fakeazure.SecretsUser, schedule, "Key Vault Secrets User", "", nil},
@@ -402,6 +406,50 @@ func TestEligibleReadsWhatARoleIsAtTheVault(t *testing.T) {
 	found, why, err := client.Eligible(t.Context(), known)
 	if p := Explain(why); err != nil || p == nil || p.Reason != NotAllowed || len(found) != 0 {
 		t.Errorf("got %q, %+v, %v", roles(found), p, err)
+	}
+}
+
+// A name from Azure and a reason from the window are shown in a question. Go
+// calls some characters printable that show nothing: fillers and blanks that
+// count as letters or symbols, and marks that only say how the character
+// before them is drawn. A text with one of them could look like another one,
+// or like nothing at all.
+func TestShown(t *testing.T) {
+	for _, text := range []string{
+		"Key Vault Secrets User", "Leser für Schlüssel (täglich)", "读者", "a b", `it said "yes" \ no`, strings.Repeat("x", 128),
+	} {
+		if !Shown(text, 128) {
+			t.Errorf("%+q cannot be shown", text)
+		}
+	}
+	for name, text := range map[string]string{
+		"nothing":                   "",
+		"a space":                   " ",
+		"spaces":                    "   ",
+		"too long":                  strings.Repeat("x", 129),
+		"too long in other letters": strings.Repeat("ä", 129),
+		"a line break":              "a\nb",
+		"a tab":                     "a\tb",
+		"a space of another kind":   "a\u00a0b",
+		"a mark that turns around":  "Reader\u202e",
+		"a space without width":     "a\u200bb",
+		"not a text":                "a\xffb",
+		"a Hangul filler":           "\u3164",
+		"a Hangul filler in a name": "Reader\u3164",
+		"another one":               "\u115f",
+		"and another":               "\u1160",
+		"a filler of half width":    "\uffa0",
+		"the blank of Braille":      "\u2800",
+		"a joiner of graphemes":     "a\u034f",
+		"a variation selector":      "a\ufe0f",
+		"a later one":               "\U000e0100",
+		"a word in such selectors":  "Reader\U000e0121\U000e0122",
+		"a Mongolian one":           "a\u180b",
+		"a tag":                     "a\U000e0041",
+	} {
+		if Shown(text, 128) {
+			t.Errorf("%s: %+q counts as a text that can be shown", name, text)
+		}
 	}
 }
 
