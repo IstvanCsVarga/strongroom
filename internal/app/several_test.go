@@ -544,11 +544,13 @@ func TestSwitchesGoOnWhenNobodyCanTellTheCurrentVersion(t *testing.T) {
 
 // It stops at the first trouble, and says which secret that is and which ones
 // were not tried. If Azure gave no clear answer, that one may have been
-// changed: nothing is sent for it again, and nothing for the next one. Whatever
-// the vault has answered, the window does not get to see a value.
+// changed: nothing is sent for it again, and nothing for the next one. A yes
+// that names another secret is no clear answer either. Whatever the vault has
+// answered, the window does not get to see a value.
 func TestSeveralThatStop(t *testing.T) {
 	names := []string{"api-key-00", "api-key-01", "api-key-02"}
 	const refusal = `{"error":{"code":"Forbidden","message":"not this one","innererror":{"code":"ForbiddenByRbac"}},"value":"hunter2"}`
+	elsewhere := `{"id":"https://payments-prod.vault.azure.net/secrets/api-key-02/` + current + `","value":"hunter2"}`
 	for name, change := range atOnce {
 		for what, tt := range map[string]struct {
 			looks  bool // whether it is the look at the secret that goes wrong
@@ -560,6 +562,8 @@ func TestSeveralThatStop(t *testing.T) {
 			"refused":       {false, http.StatusForbidden, azure.NoRole, 2},
 			"unclear":       {false, http.StatusGatewayTimeout, azure.Unsure, 2},
 			"a fault":       {false, http.StatusInternalServerError, azure.Unsure, 2},
+			// Azure's yes names the secret that it has changed, and this one names another.
+			"a yes about another secret": {false, http.StatusOK, azure.Unsure, 2},
 		} {
 			f := signedIn(t)
 			f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
@@ -567,6 +571,10 @@ func TestSeveralThatStop(t *testing.T) {
 					return false
 				}
 				w.WriteHeader(tt.status)
+				if tt.status == http.StatusOK {
+					_, _ = w.Write([]byte(elsewhere))
+					return true
+				}
 				_, _ = w.Write([]byte(refusal))
 				return true
 			}
@@ -652,6 +660,20 @@ func TestSeveralOnlyAzureSaysWhatIsMissing(t *testing.T) {
 			if tt.want.Problem = got.Problem; !reflect.DeepEqual(got, &tt.want) || len(f.changes()) != len(tt.want.Done) {
 				t.Errorf("%s, %s: got %+v, want %+v; sent %q", name, what, got, tt.want, f.changes())
 			}
+		}
+
+		// An answer about the vault that has no list is not Azure's word either
+		// that the vault has none of these secrets.
+		f := signedIn(t)
+		f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/secrets" || r.Header.Get("Authorization") == "" {
+				return false
+			}
+			_, _ = w.Write([]byte(`{}`))
+			return true
+		}
+		if got, err := change.do(f, t.Context(), names); got != nil || reason(err) != azure.Intercepted || len(f.questions) != 0 || len(f.changes()) != 0 {
+			t.Errorf("%s, without a list of the vault: got %+v, %v; asked %+v, sent %q", name, got, err, f.questions, f.changes())
 		}
 	}
 }

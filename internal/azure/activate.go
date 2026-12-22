@@ -44,22 +44,31 @@ const (
 // Eligible is a role that the user may switch on for a time, to read a vault.
 // Only Client.Eligible makes one that Activate takes.
 type Eligible struct {
-	Role  string     // as Azure calls it
-	Place Place      // how far it reaches
-	Where string     // what that place is called
-	Until *time.Time // when the user stops being eligible, if Azure says
+	Role  string // as Azure calls it
+	Place Place  // how far it reaches
+	Where string // what that place is called
+	Reads []Kind // what of a vault it opens, which is never nothing
+	// Values tells whether it reads the values of the secrets that it opens. A
+	// role that does not shows their names and no more.
+	Values bool
+	Until  *time.Time // when the user stops being eligible, if Azure says
 
 	scope      string // where it is for, as a path of the management API
+	group      string // the ID of the management group that it is for, if it is for one
 	definition string // what Azure calls the role
 	schedule   string // and this eligibility
 }
 
-// What Strongroom reads in a vault, as a role names it.
-var readActions = []string{
-	"Microsoft.KeyVault/vaults/secrets/readMetadata/action",
-	"Microsoft.KeyVault/vaults/secrets/getSecret/action",
-	"Microsoft.KeyVault/vaults/keys/read",
-	"Microsoft.KeyVault/vaults/certificates/read",
+// What it takes to list each kind in a vault, as a role names it. Strongroom
+// shows what it can list. To read the value of a secret is another thing: a
+// role that may only do that opens no list.
+var readActions = []struct {
+	kind    Kind
+	actions []string
+}{
+	{Secret, []string{"Microsoft.KeyVault/vaults/secrets/readMetadata/action"}},
+	{Key, []string{"Microsoft.KeyVault/vaults/keys/read"}},
+	{Certificate, []string{"Microsoft.KeyVault/vaults/certificates/read"}},
 }
 
 // permission is one part of what a role allows, in patterns such as
@@ -77,19 +86,31 @@ type definition struct {
 	} `json:"properties"`
 }
 
-// reads tells whether the role lets somebody read anything in a vault that
-// uses Azure roles. Owner and Contributor do not: they are for the vault
-// itself, and not for what is in it.
-func (d definition) reads() bool {
-	for _, p := range d.Properties.Permissions {
-		for _, action := range readActions {
-			has := func(pattern string) bool { return covered(pattern, action) }
-			if slices.ContainsFunc(p.Data, has) && !slices.ContainsFunc(p.Not, has) {
-				return true
-			}
+// reads tells which kinds the role lets somebody list in a vault that uses
+// Azure roles: secrets, keys, certificates. Owner and Contributor list none:
+// they are for the vault itself, and not for what is in it.
+func (d definition) reads() (kinds []Kind) {
+	for _, of := range readActions {
+		if slices.ContainsFunc(of.actions, d.allows) {
+			kinds = append(kinds, of.kind)
 		}
 	}
-	return false
+	return kinds
+}
+
+// values tells whether the role lets somebody read the values of the secrets
+// that it lists. Key Vault Reader does not: it shows what there is, by name.
+func (d definition) values() bool {
+	return slices.Contains(d.reads(), Secret) && d.allows("Microsoft.KeyVault/vaults/secrets/getSecret/action")
+}
+
+// allows tells whether a part of the role lets somebody do this with what is
+// in a vault. What a part takes away, it takes from what it gives itself.
+func (d definition) allows(action string) bool {
+	return slices.ContainsFunc(d.Properties.Permissions, func(p permission) bool {
+		has := func(pattern string) bool { return covered(pattern, action) }
+		return slices.ContainsFunc(p.Data, has) && !slices.ContainsFunc(p.Not, has)
+	})
 }
 
 // covered tells whether a pattern of a role has an action. Azure does not care
@@ -270,8 +291,9 @@ func nothing(err error) (roles []Eligible, why, failed error) {
 // Eligible finds the roles that the user may switch on for a time to read a
 // listed vault: those for the vault itself, its resource group, its
 // subscription or a management group, that let somebody read what is in a
-// vault, and that are not on already for any of these. The narrowest come
-// first.
+// vault, and that are not on already for any of these. Each says which kinds
+// it reads there, and whether it reads the values of secrets. The narrowest
+// come first, and of the roles for one place those that read values.
 //
 // If Azure refuses to say, there are none, and why tells the reason. It is
 // also why some are missing: Azure does not let the user read what a role
@@ -351,7 +373,11 @@ func (c *Client) eligible(ctx context.Context, v Vault) (roles []Eligible, why, 
 			}
 			known[k.role] = d
 		}
-		if d == nil || !d.reads() {
+		if d == nil {
+			continue
+		}
+		kinds := d.reads()
+		if len(kinds) == 0 {
 			continue
 		}
 		// The role would open the vault. With a condition it is for a part of what
@@ -365,18 +391,42 @@ func (c *Client) eligible(ctx context.Context, v Vault) (roles []Eligible, why, 
 			why = cmp.Or[error](why, &finding{Other, fmt.Sprintf("Strongroom leaves out a role whose name it cannot show: the name is longer than %d characters, or not all of it can be seen. The Azure portal can activate it", maxName)})
 			continue
 		}
-		if place == InManagement && Shown(p.Expanded.Scope.Name, 128) {
-			name = p.Expanded.Scope.Name
+		found := Eligible{Role: d.Properties.Name, Place: place, Where: name, Reads: kinds, Values: d.values(), scope: scope, definition: p.Role, schedule: id}
+		if place == InManagement {
+			found.group = name
+			if Shown(p.Expanded.Scope.Name, 128) {
+				found.Where = p.Expanded.Scope.Name
+			}
 		}
-		found := Eligible{Role: d.Properties.Name, Place: place, Where: name, scope: scope, definition: p.Role, schedule: id}
 		if until, err := time.Parse(time.RFC3339, p.Until); err == nil {
 			found.Until = &until
 		}
 		roles = append(roles, found)
 	}
+	// Two management groups above a vault can be called the same. Every role for
+	// one of them says the ID of its group as well then. That tells apart what is
+	// called the same, and no more. Whoever names a group can still have it read
+	// like another one: a group called "Platform (Contoso-EU)" reads like the
+	// group Contoso-EU that is called "Platform", and a space at the end of a
+	// name does not show.
+	found := slices.Clone(roles)
+	for i, r := range found {
+		other := func(o Eligible) bool {
+			return o.group != "" && o.Where == r.Where && !strings.EqualFold(o.group, r.group)
+		}
+		if r.group != "" && r.group != r.Where && slices.ContainsFunc(found, other) {
+			roles[i].Where += " (" + r.group + ")"
+		}
+	}
 	order := []Place{InVault, InGroup, InSubscription, InManagement}
+	names := func(r Eligible) int { // 1 for a role that reads no values
+		if r.Values {
+			return 0
+		}
+		return 1
+	}
 	slices.SortStableFunc(roles, func(a, b Eligible) int {
-		return cmp.Or(cmp.Compare(slices.Index(order, a.Place), slices.Index(order, b.Place)), strings.Compare(a.Role, b.Role))
+		return cmp.Or(cmp.Compare(slices.Index(order, a.Place), slices.Index(order, b.Place)), cmp.Compare(names(a), names(b)), strings.Compare(a.Role, b.Role))
 	})
 	return roles, why, nil
 }
