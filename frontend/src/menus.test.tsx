@@ -643,7 +643,7 @@ test("a right click on a vault offers what the buttons do, and does not open the
   await screen.findByRole("button", { name: "payments-prod" });
   await rightClick(user, vault("payments-prod"));
   expect(screen.getByRole("menu", { name: "payments-prod" })).toBeTruthy();
-  expect(entries()).toEqual(["Open", "Pin", "Copy name", "Copy address", "Compare with another vault…", "Open in the Azure portal", "Look inside all vaults"]);
+  expect(entries()).toEqual(["Open", "Pin", "Copy name", "Copy address", "Compare with another vault…", "Open in the Azure portal", "Open a terminal", "Look inside all vaults"]);
   expect(within(menu()!).getAllByRole("separator")).toHaveLength(3);
   expect(tabs()).toEqual([]);
   expect(go.Items).not.toHaveBeenCalled();
@@ -744,7 +744,7 @@ test("a vault that Azure does not list has no entry for the portal", async () =>
   const user = start();
   await screen.findByRole("button", { name: "payments-prod" });
   await rightClick(user, vault("build-agents"));
-  expect(entries()).toEqual(["Open", "Unpin", "Copy name", "Copy address", "Compare with another vault…", "Look inside all vaults"]);
+  expect(entries()).toEqual(["Open", "Unpin", "Copy name", "Copy address", "Compare with another vault…", "Open a terminal", "Look inside all vaults"]);
 });
 
 // A pin is kept for all tenants, and the page can pin any name. Go copies the name and
@@ -848,7 +848,7 @@ test("without a list of vaults there is nothing to look inside", async () => {
   go.Vaults.mockResolvedValue([]);
   const user = start();
   await rightClick(user, await screen.findByRole("button", { name: "build-agents" }));
-  expect(entries()).toEqual(["Open", "Unpin", "Copy name", "Copy address", "Compare with another vault…"]);
+  expect(entries()).toEqual(["Open", "Unpin", "Copy name", "Copy address", "Compare with another vault…", "Open a terminal"]);
 });
 
 test("the menu of a vault looks inside all vaults for what was typed, as the button does", async () => {

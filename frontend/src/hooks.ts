@@ -153,7 +153,10 @@ export const mac = navigator.userAgent.includes("Mac");
 export const character = (e: KeyboardEvent) =>
   e.key.length > 1 || e.key <= "~" ? e.key.toLowerCase() : e.code === "Comma" ? "," : e.code.replace("Key", "").toLowerCase();
 
-/** useKeys runs what belongs to a shortcut, such as "mod+k". Dialogs come first. */
+/**
+ * useKeys runs what belongs to a shortcut, such as "mod+k". Dialogs come first.
+ * The key left of the 1 is "`" whatever it types: on many keyboards that is no character at all.
+ */
 export function useKeys(keys: Record<string, () => void>) {
   const latest = useRef(keys);
   latest.current = keys;
@@ -164,7 +167,7 @@ export function useKeys(keys: Record<string, () => void>) {
         mac && e.ctrlKey && "ctrl",
         e.altKey && "alt",
         e.shiftKey && "shift",
-        character(e),
+        e.code === "Backquote" ? "`" : character(e),
       ]
         .filter(Boolean)
         .join("+");
@@ -186,7 +189,7 @@ export const enter = (field: HTMLInputElement | null) => {
 
 /** shortcut writes a shortcut the way the system does. */
 export const shortcut = (...keys: string[]) =>
-  mac ? keys.map((k) => ({ mod: "⌘", shift: "⇧" })[k] ?? k).join("") : keys.map((k) => ({ mod: "Ctrl", shift: "Shift" })[k] ?? k).join("+");
+  mac ? keys.map((k) => ({ mod: "⌘", ctrl: "⌃", shift: "⇧" })[k] ?? k).join("") : keys.map((k) => ({ mod: "Ctrl", ctrl: "Ctrl", shift: "Shift" })[k] ?? k).join("+");
 
 /** spoken writes the same shortcut the way aria-keyshortcuts takes it, which is how a screen reader gets to say it. */
-export const spoken = (...keys: string[]) => keys.map((k) => ({ mod: mac ? "Meta" : "Control", shift: "Shift" })[k] ?? k).join("+");
+export const spoken = (...keys: string[]) => keys.map((k) => ({ mod: mac ? "Meta" : "Control", ctrl: "Control", shift: "Shift" })[k] ?? k).join("+");
