@@ -358,6 +358,134 @@ test("while Go asks and sends, the dialog stays and nothing is asked twice", asy
   expect(ways()).toEqual(["Activate a role…", "Give yourself access", "Try again"]);
 });
 
+/** request has Go keep a request for a role until the test answers it. */
+const request = () => {
+  let answer!: (a: Activation | null) => void;
+  let fail!: (e: unknown) => void;
+  go.ActivateRole.mockImplementationOnce(() => new Promise((resolve, reject) => ([answer, fail] = [resolve, reject])));
+  return { answer: (a: Activation | null) => act(async () => answer(a)), fail: (e: unknown) => act(async () => fail(e)) };
+};
+
+/** partly opens a vault that shows its secrets and keeps the rest back for lack of a role, with a role to activate for that. */
+async function partly() {
+  keeps({ [Kind.Key]: Reason.NoRole, [Kind.Certificate]: Reason.NoRole });
+  go.EligibleRoles.mockResolvedValue({ roles: [wide], problem: null });
+  return open("payments-prod", "db-password");
+}
+
+// Each of these reads the vault again when it ends, and that can be while a dialog for a role is open.
+const meanwhile: [string, () => Promise<{ user: Awaited<ReturnType<typeof open>>; end: () => Promise<void> }>][] = [
+  [
+    "a deletion",
+    async () => {
+      const user = await partly();
+      let end!: (yes: boolean) => void;
+      go.DeleteSecret.mockImplementationOnce(() => new Promise((resolve) => (end = resolve)));
+      await user.click(await screen.findByRole("button", { name: "Delete secret" }));
+      await user.click(screen.getByRole("button", { name: /^Keys/ }));
+      return { user, end: () => act(async () => end(true)) };
+    },
+  ],
+  [
+    "an older value that becomes the current one",
+    async () => {
+      const user = await partly();
+      await user.click(await screen.findByTitle("1".repeat(32)));
+      let end!: () => void;
+      const real = go.MakeCurrent.getMockImplementation()!;
+      go.MakeCurrent.mockImplementationOnce((...args) => new Promise((resolve) => (end = () => resolve(real(...args)))) as never);
+      await user.click(await screen.findByRole("button", { name: "Make current" }));
+      await user.click(screen.getByRole("button", { name: /^Keys/ }));
+      return { user, end: () => act(async () => end()) };
+    },
+  ],
+  [
+    "access that the user gives themselves",
+    async () => {
+      go.Items.mockRejectedValue(trouble(Reason.NoRole));
+      go.EligibleRoles.mockResolvedValue({ roles: [wide], problem: null });
+      const user = await open("payments-prod");
+      let end!: (yes: boolean) => void;
+      go.GrantAccess.mockImplementationOnce(() => new Promise((resolve) => (end = resolve)));
+      await user.click(await screen.findByRole("button", { name: "Give yourself access" }));
+      return { user, end: () => act(async () => end(true)) };
+    },
+  ],
+];
+
+// Nobody else would say what Azure has made of the request.
+test.each(meanwhile)("once a request is sent, the dialog stays until the user closes it, also when %s ends meanwhile", async (_, begin) => {
+  const { user, end } = await begin();
+  await user.click(await offer());
+  const asked = request();
+  await user.type(reason(), "on call{Enter}");
+  const reads = go.Items.mock.calls.length;
+  keeps({}); // somebody else may have given the user a role by then
+  await end();
+  await later(500);
+  expect(go.Items.mock.calls.length).toBeGreaterThan(reads); // the vault was read again, and has opened
+  expect(screen.queryByRole("button", { name: "Activate a role…" })).toBeNull();
+  expect(box().getByRole("button", { name: "Activating…" })).toBeTruthy();
+  await asked.answer(became(Outcome.Waiting, waits));
+  await later(500);
+  expect(said()).toContain(waits);
+  expect(reason().value).toBe("on call");
+  expect(document.activeElement).toBe(box().getByRole("button", { name: "Done" }));
+  await user.click(box().getByRole("button", { name: "Done" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(go.ActivateRole).toHaveBeenCalledOnce();
+});
+
+test("an answer that is not clear is said as well after the vault was read again, and the vault is asked when the dialog closes", async () => {
+  const { user, end } = await meanwhile[2][1]();
+  await user.click(await offer());
+  const asked = request();
+  await user.click(send());
+  await end();
+  await asked.fail(trouble(Reason.Unsure, { message: "the change was sent, but the answer to it did not end in time" }));
+  expect((await box().findByRole("alert")).textContent).toMatch(/^It is not clear whether that workedThe role may be active\./);
+  await later(30_000);
+  expect(box().getByRole("alert")).toBeTruthy();
+  const reads = go.Items.mock.calls.length;
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(go.Items.mock.calls.length).toBeGreaterThan(reads);
+});
+
+test("while the user only chooses, a vault that is read again and refuses as before keeps the dialog, with the roles that Go finds then", async () => {
+  const { user, end } = await meanwhile[0][1]();
+  await user.click(await offer());
+  await user.type(reason(), "on call");
+  let answer!: (found: Eligibility) => void;
+  go.EligibleRoles.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+  await end();
+  await waitFor(() => expect(go.EligibleRoles).toHaveBeenCalledTimes(2));
+  // Go has forgotten what stood for the role before. Until it has answered, there is nothing to ask for.
+  expect(send().getAttribute("aria-disabled")).toBe("true");
+  await user.click(send());
+  expect(go.ActivateRole).not.toHaveBeenCalled();
+  // It has made up something new to stand for the role.
+  await act(async () => answer({ roles: [{ ...wide, handle: "Cc22Dd" }], problem: null }));
+  expect(send().getAttribute("aria-disabled")).toBe("false");
+  expect([chosen(), time().value, reason().value]).toEqual([["Key Vault Administrator"], "60", "on call"]);
+  await user.click(send());
+  expect(go.ActivateRole.mock.calls).toEqual([["payments-prod", "Cc22Dd", 60, "on call"]]);
+});
+
+test.each<[string, () => void]>([
+  ["has opened", () => keeps({})],
+  ["refuses for another reason", () => keeps({ [Kind.Key]: Reason.Firewall, [Kind.Certificate]: Reason.Firewall })],
+])("while the user only chooses, the dialog goes with its refusal when the vault is read again and %s", async (_, change) => {
+  const { user, end } = await meanwhile[0][1]();
+  await user.click(await offer());
+  await user.type(reason(), "on call");
+  change();
+  await end();
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(screen.queryByRole("button", { name: "Activate a role…" })).toBeNull();
+  expect(go.ActivateRole).not.toHaveBeenCalled();
+});
+
 // A vault that Azure does not list opens when Go says yes to it, and that can be while Go asks about a role in another tab.
 test("a request that is on its way stays in sight when another vault opens meanwhile", async () => {
   go.Settings.mockResolvedValue({ ...(await go.Settings()), pins: ["build-agents"] });
@@ -704,6 +832,8 @@ test("if Go cannot look for the roles then, the dialog says why and tries again"
 
 test("where Azure wants a new sign-in for the request, the dialog offers it, and nothing is sent by itself afterwards", async () => {
   const user = await asked();
+  await user.click(pick("Key Vault Administrator"));
+  await user.type(reason(), "on call");
   go.ActivateRole.mockRejectedValueOnce(trouble(Reason.SignIn, { message: "Azure asks for more proof that it is you", signIn: "what-go-made-up" }));
   await user.click(send());
   const alert = await box().findByRole("alert");
@@ -714,11 +844,18 @@ test("where Azure wants a new sign-in for the request, the dialog offers it, and
   expect(go.SignIn).toHaveBeenCalledExactlyOnceWith("what-go-made-up");
   expect(screen.getAllByRole("dialog")).toHaveLength(2);
   // Go has forgotten the roles of the session before. The vault is read again, and its roles for what it says then.
+  go.EligibleRoles.mockResolvedValue({ roles: [{ ...narrow, handle: "Aa11Bb" }, { ...wide, handle: "Cc22Dd" }], problem: null });
   await act(async () => enter());
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(await offer()).toBeTruthy();
-  expect(go.EligibleRoles).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(go.EligibleRoles).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(send().getAttribute("aria-disabled")).toBe("false"));
+  // The dialog is still there with what the user has entered, and without what the sign-in was for.
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  expect(box().queryByRole("alert")).toBeNull();
+  expect([chosen(), time().value, reason().value]).toEqual([["Key Vault Administrator"], "60", "on call"]);
+  await later(30_000);
   expect(go.ActivateRole).toHaveBeenCalledOnce();
+  await user.click(send());
+  expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Cc22Dd", 60, "on call"]);
 });
 
 // Azure's management answers a request, not the vault, so nothing is said that only a vault could say.

@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useContext, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Outcome, Place, problem, Reason, Refusal, service, type Activation, type Eligibility, type EligibleRole, type Problem } from "./api";
+import { AppContext } from "./context";
 import { Dialog } from "./Dialog";
 import { date } from "./format";
 import type { Loaded } from "./hooks";
@@ -10,11 +11,16 @@ import { capital, Trouble } from "./Trouble";
 
 type Props = {
   vault: string;
-  /** found is what Go has read for the refusal that the vault shows, and reads again when asked. Go activates nothing else for it. */
+  /**
+   * found is what Go has read last for the vault, and reads again when asked. Go activates nothing else for it. It
+   * is busy while the vault or its roles are read again, and has no roles where there is nothing to activate.
+   */
   found: Loaded<Eligibility>;
+  /** hold keeps the dialog whatever becomes of the vault: a request is with Go, and only the dialog says what comes of it. */
+  hold: () => void;
   /**
    * active gets what Go says once a role is active: the vault can take some minutes to open then. It gets nothing if
-   * the role only may be active. Either way the vault is read again, and the dialog goes with the refusal that it was for.
+   * the role only may be active. Either way the vault is read again, and the dialog goes.
    */
   active: (says?: string) => void;
   close: () => void;
@@ -44,9 +50,11 @@ const says = (p: Problem) =>
  * The page only says which of the roles that Go has found, for how long and
  * why. Go knows what the role is and where it is for, asks the user, and sends
  * the request. While it does, the dialog stays: whoever left would never hear
- * what Azure has made of the request.
+ * what Azure has made of the request. Nor does the vault take it away then, if
+ * something else reads it again meanwhile.
  */
-export function ActivateDialog({ vault, found, active, close }: Props) {
+export function ActivateDialog({ vault, found, hold, active, close }: Props) {
+  const { session } = useContext(AppContext);
   const roles = found.value?.roles ?? [];
   const [wanted, want] = useState<EligibleRole>(); // until the user chooses, it is the first one, which reaches the least
   // Roles that Go has read again are the same under other names.
@@ -62,6 +70,7 @@ export function ActivateDialog({ vault, found, active, close }: Props) {
   const time = useRef<HTMLSelectElement>(null);
   const reason = useRef<HTMLInputElement>(null);
   const label = useId();
+  useEffect(() => setTrouble(null), [session.connection]); // signing in may have solved it
   // Azure's no to something that the user can change here is said at that field, and the keyboard goes there.
   const tooLong = said?.refusal === Refusal.TooLong;
   const noReason = said?.refusal === Refusal.NeedsReason;
@@ -84,6 +93,7 @@ export function ActivateDialog({ vault, found, active, close }: Props) {
     if (!ready) return;
     submit.current!.focus(); // the fields are about to let go of the keyboard
     setBusy(true);
+    hold();
     forget();
     service.ActivateRole(vault, role.handle, minutes, why).then(
       (got) => {

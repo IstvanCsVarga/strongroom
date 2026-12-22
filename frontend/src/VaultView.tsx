@@ -2,7 +2,7 @@ import type { CancellablePromise } from "@wailsio/runtime";
 import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ActivateDialog } from "./ActivateDialog";
 import type { Target } from "./address";
-import { Kind, problem as explain, Reason, service, until, type Item, type Saved, type Vault } from "./api";
+import { Kind, problem as explain, Reason, service, until, type Eligibility, type Item, type Saved, type Vault } from "./api";
 import { ChangeDialog, complete, told, type Changing, type Report } from "./ChangeDialog";
 import { AppContext } from "./context";
 import { ColumnsDialog } from "./ColumnsDialog";
@@ -27,6 +27,8 @@ import { capital, help, roleFor, Trouble } from "./Trouble";
 const listed = (these: Kind[]) => capital(these.map((k) => plural[k].toLowerCase()).join(" and "));
 
 const none: ReadonlySet<string> = new Set();
+
+const noRoles: Eligibility = { roles: [], problem: null };
 
 const pause = 10_000; // between two looks at whether a vault lets the user in by now
 const patience = 600_000; // which is what Azure says that new roles can take
@@ -202,16 +204,30 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
       : refused && refused.reason === Reason.Firewall && refused.public
         ? allow("Let this address through", Reason.Firewall, service.AllowAddress)
         : undefined;
-  // Where a company gives its roles for a time, the user may have one to activate. Go is asked once for each refusal,
-  // and what it has found counts for that one only: the dialog goes when the vault is read again.
-  const eligible = useLoad(vault && refused && refused.reason === Reason.NoRole ? again : "", () => service.EligibleRoles(name));
-  const [activating, activate] = useState(""); // the refusal that the user wants to activate a role for
+  // Where a company gives its roles for a time, the user may have one to activate. Go is asked once each time that
+  // the vault is read and refuses what is in view for lack of a role. What it has found counts for that read only.
+  const lacking = !!refused && refused.reason === Reason.NoRole;
+  const eligible = useLoad(vault && lacking ? again : "", () => service.EligibleRoles(name));
+  // The dialog for it stays while the vault is read again, and afterwards if the vault refuses as before. It goes
+  // when the vault has opened or refuses for another reason: there is nothing to activate a role for then. Once the
+  // user has sent a request, it stays whatever becomes of the vault, until they close it: nobody else would say what
+  // Azure has made of the request.
+  const [activating, activate] = useState<"" | "choosing" | "sent">("");
+  useEffect(() => {
+    if (activating === "choosing" && !busy && !lacking) activate("");
+  }, [activating, busy, lacking]);
+  // What it offers is what Go has found for the vault as it was read last. While the vault is read again, nobody
+  // knows what that will be. A look at a vault that waits for Azure is no such read, and where the vault does not
+  // refuse for lack of a role, there is nothing to activate.
+  const rereading = busy && !waiting;
+  const roles = vault && lacking ? eligible : { busy: rereading, value: rereading ? undefined : noRoles, reload: eligible.reload };
   const first = eligible.value?.roles?.length
-    ? { label: "Activate a role…", text: "Your company gives you a role for this vault for a time, once you activate it.", run: () => activate(again) }
+    ? { label: "Activate a role…", text: "Your company gives you a role for this vault for a time, once you activate it.", run: () => activate("choosing") }
     : undefined;
   // A role that is active takes Azure a while as well, and Go has said so in its own words. Without them, only the
   // vault knows whether a role is active.
   const activated = (says?: string) => {
+    activate("");
     if (says) setAllowed({ reason: Reason.NoRole, until: Date.now() + patience, says });
     refresh();
   };
@@ -582,7 +598,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
       {/* Nor is this one, which can have a copy on its way too, and values that somebody has agreed to have read. */}
       {comparing && <CompareDialog vault={name} vaults={vaults} changed={copied} close={() => compare(false)} />}
       {/* Nor this one, which waits for what Azure makes of a request. */}
-      {activating === again && <ActivateDialog vault={name} found={eligible} active={activated} close={() => activate("")} />}
+      {activating && <ActivateDialog vault={name} found={roles} hold={() => activate("sent")} active={activated} close={() => activate("")} />}
     </>
   );
 }
