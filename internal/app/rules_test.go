@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/IstvanCsVarga/strongroom/internal/auth"
 	"github.com/IstvanCsVarga/strongroom/internal/policy"
@@ -234,5 +236,73 @@ func TestUpdatesAreOnlyToldUnderARule(t *testing.T) {
 	f.o.Updates = p
 	if u := f.Update(t.Context()); u != (Update{}) || p.asked != 0 {
 		t.Errorf("the user wants none: told %+v after asking GitHub %d times", u, p.asked)
+	}
+}
+
+// "Limit how long a secret stays on the clipboard." A copied secret is gone
+// after the user's time, or after the organization's if that is shorter.
+func TestTheClipboardUnderARule(t *testing.T) {
+	for _, tt := range []struct {
+		saved string
+		want  int
+	}{
+		{`{"clipboardSeconds":0}`, 20}, // never
+		{`{"clipboardSeconds":300}`, 20},
+		{`{}`, 20}, // half a minute, as it is at first
+		{`{"clipboardSeconds":10}`, 10},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			f := ruled(t, tt.saved, policy.Rules{ClipboardSeconds: 20})
+			if s := f.Start(t.Context()); !s.SignedIn {
+				t.Fatalf("not signed in: %+v", s)
+			}
+			seconds, err := f.Copy(t.Context(), "payments-prod", "api-key-03", "", "")
+			if err != nil || seconds != tt.want || f.board.text != "value 03" || f.Settings().ClipboardSeconds != tt.want {
+				t.Errorf("%s: got %d, %v; clipboard %q; the window shows %d", tt.saved, seconds, err, f.board.text, f.Settings().ClipboardSeconds)
+			}
+			time.Sleep(time.Duration(tt.want)*time.Second - time.Millisecond)
+			synctest.Wait()
+			if f.board.text == "" {
+				t.Errorf("%s: gone before %d seconds", tt.saved, tt.want)
+			}
+			time.Sleep(time.Second)
+			synctest.Wait()
+			if f.board.text != "" {
+				t.Errorf("%s: still there after %d seconds", tt.saved, tt.want)
+			}
+		})
+	}
+}
+
+// The user can choose every time that the rule allows, and no other. "Never"
+// is longer than every time.
+func TestSetClipboardSecondsUnderARule(t *testing.T) {
+	f := ruled(t, `{"clipboardSeconds":300}`, policy.Rules{ClipboardSeconds: 60})
+	for _, seconds := range []int{0, 61, 300, 3600} {
+		if err := f.SetClipboardSeconds(seconds); err == nil || !strings.Contains(problem(t, err).Message, "organization") || !strings.Contains(problem(t, err).Message, "60 seconds") {
+			t.Errorf("%d seconds: %v", seconds, err)
+		}
+	}
+	if got := start(t, f.saved(t)).Settings().ClipboardSeconds; got != 300 || f.Settings().ClipboardSeconds != 60 {
+		t.Errorf("without the rule: %d seconds, and with it %d", got, f.Settings().ClipboardSeconds)
+	}
+	for _, seconds := range []int{60, 1, 30} {
+		if err := f.SetClipboardSeconds(seconds); err != nil || f.Settings().ClipboardSeconds != seconds {
+			t.Errorf("%d seconds: %v, and the window shows %d", seconds, err, f.Settings().ClipboardSeconds)
+		}
+	}
+	if err := f.SetClipboardSeconds(-1); err == nil {
+		t.Error("took a time below nothing")
+	}
+
+	// A rule can allow more than the settings offer. They offer no more for it.
+	f = ruled(t, `{"clipboardSeconds":0}`, policy.Rules{ClipboardSeconds: 7200})
+	if err := f.SetClipboardSeconds(3600); err != nil || f.Settings().ClipboardSeconds != 3600 {
+		t.Errorf("an hour under a rule of two: %v", err)
+	}
+	for _, seconds := range []int{0, 3601, 7200} {
+		if err := f.SetClipboardSeconds(seconds); err == nil {
+			t.Errorf("took %d seconds under a rule of two hours", seconds)
+		}
 	}
 }

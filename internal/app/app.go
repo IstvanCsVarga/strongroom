@@ -478,10 +478,14 @@ func (s *Service) SetTheme(theme string) error {
 	return nil
 }
 
-// SetClipboardSeconds sets how long a copied secret stays. 0 means forever.
+// SetClipboardSeconds sets how long a copied secret stays. 0 means forever,
+// which is longer than every time that an organization's rule allows.
 func (s *Service) SetClipboardSeconds(seconds int) error {
 	if seconds < 0 || seconds > store.MaxClipboardSeconds {
 		return s.fail(nil, fmt.Errorf("choose between 0 and %d seconds", store.MaxClipboardSeconds))
+	}
+	if most := s.o.Store.Rules().ClipboardSeconds; most > 0 && (seconds == 0 || seconds > most) {
+		return s.fail(nil, fmt.Errorf("your organization lets a copied secret stay for %d seconds at most", most))
 	}
 	return s.fail(nil, s.o.Store.Update(func(v *store.Settings) { v.ClipboardSeconds = seconds }))
 }
