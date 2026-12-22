@@ -251,6 +251,26 @@ test("several secrets are deleted after one question of Go, and the window says 
   expect(screen.getByRole("dialog", { name: "Deleted items in payments-prod" })).toBeTruthy();
 });
 
+// It says that they can be brought back, which is not so of one that is back.
+test("once one of several deleted secrets is back, the vault does not go on saying that they were deleted and can be brought back", async () => {
+  const user = await some("db-password", "api-token");
+  await user.click(button("Delete…"));
+  const was = "2 secrets were deleted. For a while they can be brought back.";
+  const notice = (await screen.findByText(was)).closest("p")!;
+  go.DeletedSecrets.mockResolvedValue([{ name: "api-token", deleted: days(0), until: days(90), protected: false }]);
+  await user.click(within(notice).getByRole("button", { name: "Deleted items" }));
+  let answer!: () => void;
+  const real = go.RecoverSecret.getMockImplementation()!;
+  go.RecoverSecret.mockImplementationOnce((...args) => new Promise((resolve) => (answer = () => resolve(real(...args)))) as never);
+  await user.click(await box().findByRole("button", { name: "Bring api-token back" }));
+  await user.click(box().getByRole("button", { name: "Close" })); // before it is back
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(screen.getByText(was)).toBeTruthy();
+  await act(async () => answer());
+  expect(screen.getByText("api-token is back.").closest("[role=status]")).toBeTruthy();
+  expect(screen.queryByText(was)).toBeNull();
+});
+
 test("one secret among the selected rows is deleted by its name", async () => {
   const user = await some("pay", "db-password", "signing");
   await user.click(button("Delete…"));

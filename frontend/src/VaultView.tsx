@@ -127,8 +127,11 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
   const [renewing, setRenewing] = useState<Renewing | null>(null);
   const [unseen, setUnseen] = useState<string[]>([]); // keys that may have a new version since their versions were read: there was no clear answer
   // What has come of something that the user wanted. Go's words about a change that Azure takes a moment to act on
-  // are news until then at most.
-  const [news, setNews] = useState<{ text: string; bin?: boolean; wrong?: boolean; until?: number } | null>(null);
+  // are news until then at most. News of a deletion says that what was deleted can be brought back, and offers the
+  // deleted items for it: bin is what that is about.
+  const [news, setNews] = useState<{ text: string; bin?: string[]; wrong?: boolean; until?: number } | null>(null);
+  // That is over once one of them is back or purged, wherever the user is by then and whatever else says so.
+  const out = (kind: Kind, name: string) => setNews((old) => (old?.bin?.includes(thing({ kind, name })) ? null : old));
   // What the deleted items say while they are not on screen: what is on its way there, or what has come of it. That can
   // be minutes after it was asked for. It is not news: nothing else takes it away, and it takes nothing else away.
   const [word, say] = useState<{ text: string; wrong?: boolean } | null>(null);
@@ -604,7 +607,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
   // A key and a certificate say what they are: a secret can have their name.
   const deleted = ({ kind, name: thing }: Item) => {
     setRemoval(null);
-    setNews({ text: `${called({ kind, name: thing }, "The")} was deleted${kind === Kind.Certificate ? ", with its key and its secret" : ""}. For a while it can be brought back.`, bin: true });
+    setNews({ text: `${called({ kind, name: thing }, "The")} was deleted${kind === Kind.Certificate ? ", with its key and its secret" : ""}. For a while it can be brought back.`, bin: [id({ kind, name: thing }).toLowerCase()] });
     removed([thing], kind);
     setLines((old) => old.filter((t) => t.kind !== kind || t.name.toLowerCase() !== thing.toLowerCase())); // what was said of it is not true of a thing that is gone
     // It is not missing. The address of a certificate's key or secret has led to the certificate.
@@ -651,7 +654,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
         else refresh();
         if (!complete(done)) return setChanging({ how, names, done });
         setChanging(null);
-        setNews({ text: told(how, done.done!) + (how === "delete" ? ` For a while ${done.done!.length === 1 ? "it" : "they"} can be brought back.` : ""), bin: how === "delete" });
+        setNews({ text: told(how, done.done!) + (how === "delete" ? ` For a while ${done.done!.length === 1 ? "it" : "they"} can be brought back.` : ""), bin: how === "delete" ? done.done!.map((secret) => thing({ kind: Kind.Secret, name: secret })) : undefined });
       },
       (e) => {
         setChanging(null);
@@ -709,8 +712,10 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
   };
   const back = (of?: Kind, thing?: string) => {
     refresh();
+    if (!of || !thing) return;
+    out(of, thing);
     // Whoever has closed the deleted items is at something else by now, and stays there. Those tell in their own line that it is back.
-    if (!of || !thing || !looking) return;
+    if (!looking) return;
     if (active) present(thing, of);
     setNews({ text: of === Kind.Certificate ? `${thing} is back, with its key and its secret.` : `${thing} is back.` });
   };
@@ -1001,7 +1006,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
         )}
         {/* Not a part of the details, which can go away while the user types. */}
         {active && choosing && <ColumnsDialog close={() => choose(false)} />}
-        <DeletedDialog vault={name} shown={active && looking} back={back} tell={(text, wrong) => say(text ? { text, wrong } : null)} close={() => look(false)} />
+        <DeletedDialog vault={name} shown={active && looking} back={back} gone={out} tell={(text, wrong) => say(text ? { text, wrong } : null)} close={() => look(false)} />
         {active && guarded && <ProtectionDialog vault={name} close={() => guard(false)} />}
         {active && writing && <SecretDialog vault={name} {...writing} saved={save} many={many} close={() => write(null)} />}
         {active && forging === "key" && <KeyDialog vault={name} doubts={doubts} unread={unlisted(Kind.Key)} came={came} doubt={doubt} has={holds} made={forged} refresh={refresh} close={() => forge("")} />}

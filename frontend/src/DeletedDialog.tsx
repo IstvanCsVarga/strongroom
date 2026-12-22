@@ -12,6 +12,8 @@ type Props = {
   shown: boolean;
   /** back gets what is back, or nothing if something may be. */
   back: (kind?: Kind, name?: string) => void;
+  /** gone gets what was purged. */
+  gone: (kind: Kind, name: string) => void;
   /** tell has the vault say something for this while it is not on screen: what is on its way, and what has come of it. Each takes the place of the one before, and no text takes it away. wrong is for what the user has to look at here. */
   tell: (text: string, wrong?: boolean) => void;
   close: () => void;
@@ -37,7 +39,7 @@ const unsure = (e: unknown) => problem(e).reason === Reason.Unsure;
  * its vault is, on screen or not. It keeps the one change that it makes at a
  * time, and says what has come of it wherever the user is by then.
  */
-export function DeletedDialog({ vault, shown, back, tell, close }: Props) {
+export function DeletedDialog({ vault, shown, back, gone, tell, close }: Props) {
   const { session } = useContext(AppContext);
   const again = `${session.connection}`;
   const [times, setTimes] = useState(0); // how often it was closed. What it lists is read anew the next time.
@@ -54,8 +56,8 @@ export function DeletedDialog({ vault, shown, back, tell, close }: Props) {
   const [trouble, setTrouble] = useState<{ problem: Problem; change: "recover" | "purge"; kind: Listed; name: string } | null>(null);
   const tried = useRef(false); // whether a bring-back has failed here, which may have got through all the same
   // An answer can come long after its question, to a vault that shows something else by then.
-  const now = useRef({ shown, back, tell, close, times });
-  now.current = { shown, back, tell, close, times };
+  const now = useRef({ shown, back, gone, tell, close, times });
+  now.current = { shown, back, gone, tell, close, times };
   const busy = !!coming || !!going;
   // While this is not on screen, the vault says for it that something is on its way. Once it is, it says everything itself.
   useEffect(() => {
@@ -126,6 +128,7 @@ export function DeletedDialog({ vault, shown, back, tell, close }: Props) {
         setGoing(null);
         if (!yes) return outside(""); // it is not on its way any more, and there is nothing to tell
         setPurged((old) => [...old, row]);
+        now.current.gone(row.kind, row.name);
         setReturned(""); // this is what has come last
         outside(`${called(row, "The")} was purged. Its name is free again.`);
       },
