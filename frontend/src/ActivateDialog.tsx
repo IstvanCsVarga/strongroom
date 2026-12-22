@@ -74,6 +74,15 @@ const says = (p: Problem, values: boolean) =>
   })[p.reason as string];
 
 /**
+ * pending is what a request that Azure has, for a role that is not active yet, means where it is for the values.
+ * Go's words for it say to try the vault again. The vault is open there, and the value is what to try.
+ */
+const pending: Partial<Record<Outcome, string>> = {
+  [Outcome.Waiting]: "Azure has the request, but somebody has to approve it before the role is active. Ask whoever approves this role, then try the value again.",
+  [Outcome.Started]: "Azure has the request, but has not said yet that the role is active. Try the value again in a few minutes.",
+};
+
+/**
  * ActivateDialog asks for a role that the user's company gives them for a time.
  * The page only says which of the roles that Go has found, for how long and
  * why. Go knows what the role is and where it is for, asks the user, and sends
@@ -281,7 +290,7 @@ export function ActivateDialog({ vault, found, secrets, values, unasked, hold, a
               </p>
             )
           )}
-          {said && !tooLong && !noReason && <p ref={reveal}>{said.message}</p>}
+          {said && !tooLong && !noReason && <p ref={reveal}>{(values && pending[said.outcome]) || said.message}</p>}
         </div>
         <div className="buttons">
           {!sent && (

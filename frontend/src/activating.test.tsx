@@ -2182,15 +2182,17 @@ test("a kind that is still being read when the request for the values is sent is
   expect(panel().getByRole("status").textContent).toBe(`Keys are open now${active}${then}`);
 });
 
+// Go's words for such a request say to try the vault again. Where the request was for the values, the vault is
+// open, and the value is what to try.
 test.each([
-  ["somebody has to approve it", became(Outcome.Waiting, waits)],
-  ["Azure has not said more", became(Outcome.Started, started)],
-])("a request for the values that Azure has, while %s, leaves the refusal as it is", async (_, outcome) => {
+  ["somebody has to approve it", became(Outcome.Waiting, waits), "Azure has the request, but somebody has to approve it before the role is active. Ask whoever approves this role, then try the value again."],
+  ["Azure has not said more", became(Outcome.Started, started), "Azure has the request, but has not said yet that the role is active. Try the value again in a few minutes."],
+])("a request for the values that Azure has, while %s, says to try the value again and leaves the refusal as it is", async (_, outcome, words) => {
   const user = await closed();
   await user.click(await offer());
   go.ActivateRole.mockResolvedValueOnce(outcome);
   await user.click(send());
-  await waitFor(() => expect(said()).toBe(outcome.message));
+  await waitFor(() => expect(said()).toBe(words));
   await user.click(box().getByRole("button", { name: "Done" }));
   expect(screen.queryByRole("dialog")).toBeNull();
   await later(30_000);
