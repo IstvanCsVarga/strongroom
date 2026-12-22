@@ -20,6 +20,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
 
+	"github.com/IstvanCsVarga/strongroom/internal/egress"
 	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
 )
 
@@ -427,6 +428,113 @@ func TestDeletingKeysAndCertificatesWaitsUntilItIsDone(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The look at what is deleted can stall like any other answer: its headers
+// come, and something on the way holds the rest. Nobody gives up on a deletion
+// that the user has said yes to, so the wait after it has an end of its own.
+// The deletion was made, and that is what is told.
+func TestTheWaitAfterAKeyOrCertificateIsDeletedEnds(t *testing.T) {
+	for _, tt := range removals {
+		synctest.Test(t, func(t *testing.T) {
+			az, asked := &losing{Azure: fakeazure.New(tt.vault()), lost: func(*http.Request) bool { return false }}, 0
+			az.stuck = func(r *http.Request) bool {
+				if r.URL.Path != "/deleted"+string(tt.kind)+"s/a" {
+					return false
+				}
+				asked++
+				return true
+			}
+			client := New(&fakeCredential{}, egress.New(az))
+			seen, err := tt.look(client, t.Context(), "myvault", "a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, giveUp := context.WithCancel(t.Context())
+			defer giveUp()
+			start, ended := time.Now(), make(chan error, 1)
+			go func() { ended <- tt.delete(client, ctx, "myvault", "a", seen) }()
+			select {
+			case err := <-ended:
+				if took := time.Since(start).Truncate(time.Second); err != nil || took != 2*time.Minute || asked != 1 {
+					t.Errorf("%s: got %v after %v, and looked %d times", tt.kind, err, took, asked)
+				}
+			case <-time.After(24 * time.Hour):
+				t.Errorf("%s: it has not ended after a day", tt.kind)
+				giveUp()
+				<-ended
+			}
+			if len(az.wrote) != 1 {
+				t.Errorf("%s: sent %v", tt.kind, az.wrote)
+			}
+		})
+	}
+}
+
+// A busy Azure says nothing about a deletion, and neither does one that is in
+// trouble. If the wait ended there, the list would show the thing as if
+// nothing had worked. It goes on, but no longer than it would anyway.
+func TestTheWaitAfterAKeyOrCertificateIsDeletedGoesOnWhileAzureIsBusy(t *testing.T) {
+	for _, tt := range removals {
+		for _, status := range []int{http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusServiceUnavailable} {
+			for name, busy := range map[string]time.Duration{"for a while": 8 * time.Second, "for good": 24 * time.Hour} {
+				t.Run(string(tt.kind)+", "+http.StatusText(status)+" "+name, func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						az := fakeazure.New(tt.vault())
+						az.Settling = 20 * time.Second
+						client, _ := connect(az)
+						time.Sleep(time.Minute) // since they were made
+						seen, err := tt.look(client, t.Context(), "myvault", "a")
+						if err != nil {
+							t.Fatal(err)
+						}
+						from := time.Now()
+						az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+							if !strings.HasPrefix(r.URL.Path, "/deleted") || time.Since(from) > busy {
+								return false
+							}
+							w.WriteHeader(status)
+							return true
+						}
+						err = tt.delete(client, t.Context(), "myvault", "a", seen)
+						took := time.Since(from)
+						if err != nil || took < 20*time.Second || busy < time.Minute && took > 25*time.Second || took > 2*time.Minute {
+							t.Errorf("got %v after %v", err, took)
+						}
+						if c := changes(az); len(c) != 1 {
+							t.Errorf("sent %v", c)
+						}
+					})
+				})
+			}
+		}
+	}
+}
+
+// Azure lists at least one version of whatever is there. A list without any is
+// not about something that could be deleted, and nobody is asked about it as
+// if it had one.
+func TestDeleteNeedsAVersion(t *testing.T) {
+	for _, tt := range removals {
+		az := fakeazure.New(tt.vault())
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" || r.URL.Path != "/"+string(tt.kind)+"s/a/versions" {
+				return false
+			}
+			_, _ = w.Write([]byte(`{"value":[],"nextLink":null}`))
+			return true
+		}
+		client, _ := connect(az)
+		_, look := tt.look(client, t.Context(), "myvault", "a")
+		for _, err := range []error{look, tt.delete(client, t.Context(), "myvault", "a", Removable{})} {
+			if p := Explain(err); p == nil || p.Reason != NotFound {
+				t.Errorf("%s: got %+v", tt.kind, p)
+			}
+		}
+		if c := changes(az); len(c) != 0 {
+			t.Errorf("%s: sent %v", tt.kind, c)
+		}
 	}
 }
 

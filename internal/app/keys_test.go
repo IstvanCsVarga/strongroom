@@ -102,6 +102,21 @@ func TestDeleteKeyAndCertificate(t *testing.T) {
 		}
 	}
 	f.azure.Change(func() { f.vaults[0].Forgets = false })
+	// A list without a version is not about something that is there: nobody is
+	// asked about its only version.
+	f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Authorization") == "" || !strings.HasSuffix(r.URL.Path, "/versions") {
+			return false
+		}
+		_, _ = w.Write([]byte(`{"value":[],"nextLink":null}`))
+		return true
+	}
+	for _, err := range both("signing", "web") {
+		if reason(err) != azure.NotFound {
+			t.Errorf("got %v", err)
+		}
+	}
+	f.azure.Intercept = nil
 	if len(f.questions) != 0 || len(f.changes()) != sent {
 		t.Errorf("asked %+v and sent %v", f.questions, f.changes()[sent:])
 	}
