@@ -256,6 +256,26 @@ func TestCopyNeedsToKnowWhatIsThere(t *testing.T) {
 			t.Errorf("%s: asked %+v, read %q, sent %q", vault, f.questions, f.values(), f.changes())
 		}
 	}
+	// An answer without a list does not say what a vault has either. All names
+	// would look free in the vault that the secrets go to, and no secret would
+	// seem to be in the one that they come from.
+	for _, vault := range []string{"payments-prod", "payments-dev"} {
+		f = signedIn(t)
+		f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/secrets" || !strings.HasPrefix(r.URL.Hostname(), vault+".") || r.Header.Get("Authorization") == "" {
+				return false
+			}
+			_, _ = w.Write([]byte(`{}`))
+			return true
+		}
+		got, err := f.CopySecrets(t.Context(), "payments-prod", names, "payments-dev", "")
+		if err != nil || got == nil || got.Problem == nil || got.Problem.Reason != azure.Intercepted || !reflect.DeepEqual(got, &Copied{Vault: vault, Problem: got.Problem}) {
+			t.Errorf("%s without a list: got %+v, %v", vault, got, err)
+		}
+		if len(f.questions) != 0 || len(f.values()) != 0 || len(f.changes()) != 0 {
+			t.Errorf("%s without a list: asked %+v, read %q, sent %q", vault, f.questions, f.values(), f.changes())
+		}
+	}
 	// The same after the yes, when the vaults are looked at once more.
 	f = signedIn(t)
 	f.answer = func(Question) bool {
@@ -416,12 +436,14 @@ func TestCopyOnlyWhatTheUserWasAsked(t *testing.T) {
 
 // It stops at the first trouble, and says how far it has come and where it is:
 // in which of the two vaults, and by the name that the secret has there. If
-// Azure gave no clear answer, that one may have been created. Those that were
-// not tried are named too. Whatever a vault has answered, the window does not
-// get to see a value.
+// Azure gave no clear answer, that one may have been created. A yes that names
+// the secret in the vault that it came from is no clear answer either. Those
+// that were not tried are named too. Whatever a vault has answered, the window
+// does not get to see a value.
 func TestCopyThatStops(t *testing.T) {
 	names := []string{"api-key-00", "api-key-01", "api-key-02"}
 	const refusal = `{"error":{"code":"Forbidden","message":"not this one","innererror":{"code":"ForbiddenByRbac"}},"value":"hunter2"}`
+	elsewhere := `{"id":"https://payments-prod.vault.azure.net/secrets/api-key-01/` + versionA + `","value":"hunter2"}`
 	for name, tt := range map[string]struct {
 		method string
 		status int
@@ -433,6 +455,7 @@ func TestCopyThatStops(t *testing.T) {
 		"an answer that is no secret": {http.MethodGet, http.StatusCreated, azure.Intercepted, "payments-prod", 1},
 		"refused":                     {http.MethodPut, http.StatusForbidden, azure.NoRole, "payments-dev", 2},
 		"unclear":                     {http.MethodPut, http.StatusGatewayTimeout, azure.Unsure, "payments-dev", 2},
+		"a yes about the other vault": {http.MethodPut, http.StatusOK, azure.Unsure, "payments-dev", 2},
 	} {
 		f := signedIn(t)
 		f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
@@ -440,6 +463,10 @@ func TestCopyThatStops(t *testing.T) {
 				return false
 			}
 			w.WriteHeader(tt.status)
+			if tt.status == http.StatusOK {
+				_, _ = w.Write([]byte(elsewhere))
+				return true
+			}
 			_, _ = w.Write([]byte(refusal))
 			return true
 		}

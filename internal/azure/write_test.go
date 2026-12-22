@@ -161,6 +161,108 @@ func TestCreateSecretNeedsToKnow(t *testing.T) {
 	}
 }
 
+// Azure answers with a list, which is empty where the name has no secret, and
+// every entry of it says which secret it is about. An answer without a list,
+// or with an entry that nobody can read, does not say that the name is free:
+// it is not Azure's, or not all of it. A new secret would become a version of
+// the secret that has the name, and everything that reads that one would get
+// the new value. A copy looks at the vault that it goes to in the same way.
+func TestCreateSecretNeedsAListToKnowThatTheNameIsFree(t *testing.T) {
+	creates := map[string]func(*Client) error{
+		"a new secret": func(c *Client) error {
+			_, err := c.CreateSecret(t.Context(), "myvault", "a", "new", Properties{Enabled: true})
+			return err
+		},
+		"a copy": func(c *Client) error {
+			_, err := c.CopySecret(t.Context(), "myvault", "from", "myvault", "a")
+			return err
+		},
+	}
+	for how, create := range creates {
+		for _, body := range []string{``, `{}`, `null`, `[]`, `{"value":null}`, `{"value":{}}`, `{"value":[null]}`, `{"value":[{}]}`, `{"value":[{"attributes":{"enabled":true}}]}`, `{"value":[{"id":"a"}]}`, `{"nextLink":null}`} {
+			v := vault("myvault")
+			v.Secrets = []*fakeazure.Object{secret("a"), secret("from")}
+			az := fakeazure.New(v)
+			az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Header.Get("Authorization") == "" || r.URL.Path != "/secrets/a/versions" {
+					return false
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+				return true
+			}
+			client, _ := connect(az)
+			if p := Explain(create(client)); p == nil || p.Reason == Exists || p.Reason == Unsure {
+				t.Errorf("%s, %s: got %+v", how, body, p)
+			}
+			if c := changes(az); len(c) != 0 || len(v.Secrets[0].Versions) != 1 {
+				t.Errorf("%s, %s: sent %v", how, body, c)
+			}
+		}
+
+		// An empty list is Azure's word that the name is free.
+		v := vault("myvault")
+		v.Secrets = []*fakeazure.Object{secret("from")}
+		az := fakeazure.New(v)
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" || r.URL.Path != "/secrets/a/versions" {
+				return false
+			}
+			_, _ = w.Write([]byte(`{"value":[],"nextLink":null}`))
+			return true
+		}
+		client, _ := connect(az)
+		if err := create(client); err != nil || len(changes(az)) != 1 {
+			t.Errorf("%s, an empty list: got %v, sent %v", how, err, changes(az))
+		}
+	}
+}
+
+// The secrets of a vault are read before some of them change, and before
+// others are made next to them. Azure answers with a list, an empty one for a
+// vault without secrets, and every entry of it says which secret it is about.
+// An answer without a list, or with an entry that nobody can read, does not
+// say what the vault has: every name would look free there, and every secret
+// as if the vault did not have it. That goes for each page of the list.
+func TestAListForAChangeNeedsToBeAList(t *testing.T) {
+	full := func() *fakeazure.Vault {
+		v := vault("myvault")
+		for range 30 {
+			v.Secrets = append(v.Secrets, secret("s-"+fakeazure.VersionID()))
+		}
+		return v
+	}
+	for _, body := range []string{``, `{}`, `null`, `[]`, `{"value":null}`, `{"value":{}}`, `{"value":[null]}`, `{"value":[{}]}`, `{"value":[{"attributes":{"enabled":true}}]}`, `{"value":[{"id":"a"}]}`, `{"nextLink":null}`} {
+		for page, from := range map[string]string{"the first page": "", "a later page": "25"} {
+			az := fakeazure.New(full())
+			az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Header.Get("Authorization") == "" || r.URL.Path != "/secrets" || r.URL.Query().Get("$skiptoken") != from {
+					return false
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+				return true
+			}
+			client, _ := connect(az)
+			got, err := client.Secrets(t.Context(), "myvault")
+			if p := Explain(err); p == nil || p.Reason == NotFound || got != nil {
+				t.Errorf("%s, %s: got %d secrets, %+v", page, body, len(got), p)
+			}
+		}
+	}
+
+	// A list is Azure's word for what the vault has, also if it is empty.
+	for name, tt := range map[string]struct {
+		vault *fakeazure.Vault
+		want  int
+	}{"a vault with secrets": {full(), 30}, "a vault without": {vault("myvault"), 0}} {
+		client, _ := connect(fakeazure.New(tt.vault))
+		if got, err := client.Secrets(t.Context(), "myvault"); err != nil || len(got) != tt.want {
+			t.Errorf("%s: got %d secrets, %v", name, len(got), err)
+		}
+	}
+}
+
 func TestCreateSecretWithADeletedName(t *testing.T) {
 	v := vault("myvault")
 	v.Deleted = []*fakeazure.Deleted{{Object: secret("a")}}

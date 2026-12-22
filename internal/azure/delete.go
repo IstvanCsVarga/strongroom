@@ -144,7 +144,8 @@ func (c *Client) DeleteListed(ctx context.Context, vault string, listed Item) er
 	return c.remove(change, vault, listed.Name)
 }
 
-// remove sends a deletion, once.
+// remove sends a deletion, once. Azure's yes to it names the secret that it
+// has deleted, as about says.
 func (c *Client) remove(ctx context.Context, vault, name string) error {
 	v, err := c.open(vault)
 	if err != nil {
@@ -155,7 +156,7 @@ func (c *Client) remove(ctx context.Context, vault, name string) error {
 	if err != nil {
 		return unsure(change, err)
 	}
-	return named(string(value(deleted.ID)))
+	return about(vault, Secret, name, string(value(deleted.ID)))
 }
 
 // Settled waits until Azure has finished deleting these secrets, but not
@@ -311,7 +312,8 @@ func (c *Client) Deleted(ctx context.Context, vault string, kind Kind, name stri
 // Recover brings something that is deleted back with all its versions. A
 // certificate brings its key and its secret with it. Nobody can give up on
 // it, so it has two minutes, as a secret that is saved has, and the wait
-// until the thing is there has two as well.
+// until the thing is there has two as well. Azure's yes names the thing that
+// is back, as about says, and nobody waits for it after another answer.
 func (c *Client) Recover(ctx context.Context, vault string, kind Kind, name string) error {
 	v, err := c.open(vault)
 	if err != nil {
@@ -339,7 +341,7 @@ func (c *Client) Recover(ctx context.Context, vault string, kind Kind, name stri
 	if err != nil {
 		return unsure(change, err)
 	}
-	if err := named(id); err != nil {
+	if err := about(vault, kind, name, id); err != nil {
 		return err
 	}
 	waiting, cancel := context.WithTimeout(ctx, patience)

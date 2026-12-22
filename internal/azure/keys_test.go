@@ -149,35 +149,96 @@ func TestKeyChangesSayWhyNot(t *testing.T) {
 	}
 }
 
-// Azure says with every yes which key or certificate it is about. A yes that
-// names another one, or one in another vault, is not a yes to what was asked.
-// Something on the way may have answered, and nobody knows what Azure has done.
-// A deletion is not waited for then either, and does not count as done because
-// the thing never shows up among the deleted ones.
+// Azure says with every yes which secret, key or certificate it is about. A
+// yes that names another one, or one in another vault, is not a yes to what
+// was asked. Something on the way may have answered, and nobody knows what
+// Azure has done. A deletion is not waited for then either, and does not count
+// as done because the thing never shows up among the deleted ones, and nobody
+// waits for something to be back that Azure has not said it brings back. The
+// yes to a change of one version names that version as well.
 func TestAYesAboutSomethingElse(t *testing.T) {
-	const id = "/11111111111111111111111111111111"
-	asked := map[string]string{"DeleteKey": "keys/k", "DeleteCertificate": "certificates/cert", "CreateKey": "keys/new", "NewKeyVersion": "keys/k"}
-	for name, change := range keyChanges {
-		kind, called, _ := strings.Cut(asked[name], "/")
+	const version = "11111111111111111111111111111111"
+	const id = "/" + version
+	item := func(_ Item, err error) error { return err }
+	on := Properties{Enabled: true}
+	// asked is the kind and the name that the yes to a change has to name, and
+	// version says that the change is for the version of that ID.
+	type yesTo struct {
+		do      func(context.Context, *Client) error
+		asked   string
+		version bool
+	}
+	all := map[string]yesTo{
+		"CreateSecret": {func(ctx context.Context, c *Client) error {
+			return item(c.CreateSecret(ctx, "myvault", "b", "hunter2", on))
+		}, "secrets/b", false},
+		"AddVersion": {func(ctx context.Context, c *Client) error {
+			return item(c.AddVersion(ctx, "myvault", "a", "hunter2", on, on))
+		}, "secrets/a", false},
+		"MakeCurrent": {func(ctx context.Context, c *Client) error {
+			seen, err := c.Older(ctx, "myvault", "two", version)
+			if err != nil {
+				return err
+			}
+			return item(c.MakeCurrent(ctx, "myvault", "two", seen))
+		}, "secrets/two", false},
+		"CopySecret": {func(ctx context.Context, c *Client) error {
+			return item(c.CopySecret(ctx, "myvault", "a", "myvault", "b"))
+		}, "secrets/b", false},
+		"UpdateSecret": {func(ctx context.Context, c *Client) error {
+			return item(c.UpdateSecret(ctx, "myvault", "a", version, on, Properties{}))
+		}, "secrets/a", true},
+		"Enable": {func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", inList("a"), false) }, "secrets/a", true},
+		"DeleteSecret": {func(ctx context.Context, c *Client) error {
+			return c.DeleteSecret(ctx, "myvault", "a", Deletable{1, 90})
+		}, "secrets/a", false},
+		"DeleteListed": {func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", inList("a")) }, "secrets/a", false},
+		"RecoverSecret": {func(ctx context.Context, c *Client) error {
+			return c.Recover(ctx, "myvault", Secret, "old")
+		}, "secrets/old", false},
+		"RecoverKey": {func(ctx context.Context, c *Client) error {
+			return c.Recover(ctx, "myvault", Key, "old-key")
+		}, "keys/old-key", false},
+		"RecoverCertificate": {func(ctx context.Context, c *Client) error {
+			return c.Recover(ctx, "myvault", Certificate, "old-cert")
+		}, "certificates/old-cert", false},
+	}
+	for name, asked := range map[string]string{"DeleteKey": "keys/k", "DeleteCertificate": "certificates/cert", "CreateKey": "keys/new", "NewKeyVersion": "keys/k"} {
+		all[name] = yesTo{keyChanges[name].do, asked, false}
+	}
+	for name, change := range all {
+		kind, called, _ := strings.Cut(change.asked, "/")
+		another := "secrets"
+		if kind == another {
+			another = "keys"
+		}
 		for how, tt := range map[string]struct {
 			id  string
 			yes bool
 		}{
 			"another name":            {"https://myvault.vault.azure.net/" + kind + "/other" + id, false},
 			"a name that begins so":   {"https://myvault.vault.azure.net/" + kind + "/" + called + "2" + id, false},
-			"another vault":           {"https://other.vault.azure.net/" + asked[name] + id, false},
-			"a vault that begins so":  {"https://myvault.vault.azure.net.example/" + asked[name] + id, false},
-			"another host in front":   {"https://myvault.vault.azure.net@other.example/" + asked[name] + id, false},
-			"another kind":            {"https://myvault.vault.azure.net/secrets/" + called + id, false},
-			"a deleted one":           {"https://myvault.vault.azure.net/deleted" + asked[name], false},
+			"another vault":           {"https://other.vault.azure.net/" + change.asked + id, false},
+			"a vault that begins so":  {"https://myvault.vault.azure.net.example/" + change.asked + id, false},
+			"another host in front":   {"https://myvault.vault.azure.net@other.example/" + change.asked + id, false},
+			"another kind":            {"https://myvault.vault.azure.net/" + another + "/" + called + id, false},
+			"a deleted one":           {"https://myvault.vault.azure.net/deleted" + change.asked, false},
 			"no address":              {"x", false},
-			"an address nobody reads": {"https://myvault.vault.azure.net/" + asked[name] + "\n" + id, false},
+			"an address nobody reads": {"https://myvault.vault.azure.net/" + change.asked + "\n" + id, false},
 			"other capitals":          {"https://MyVault.vault.azure.net/" + kind + "/" + strings.ToUpper(called) + id, true},
-			"with the port of HTTPS":  {"https://myvault.vault.azure.net:443/" + asked[name] + id, true},
+			"with the port of HTTPS":  {"https://myvault.vault.azure.net:443/" + change.asked + id, true},
+			"another version":         {"https://myvault.vault.azure.net/" + change.asked + "/22222222222222222222222222222222", !change.version},
+			"no version":              {"https://myvault.vault.azure.net/" + change.asked, !change.version},
 		} {
 			t.Run(name+", "+how, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					az := fakeazure.New(stocked())
+					v := stocked()
+					v.Secrets = append(v.Secrets, secret("a", &fakeazure.Version{ID: version, Value: "x"}), twice("two", version))
+					v.Deleted = []*fakeazure.Deleted{{Object: secret("old"), At: t0}}
+					v.DeletedKeys = []*fakeazure.Deleted{{Object: key("old-key"), At: t0}}
+					v.AddCertificate("old-cert", "old.example", t0, t0.Add(time.Hour))
+					v.DeleteCertificate("old-cert", t0)
+					az := fakeazure.New(v)
 					sent := 0
 					az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
 						if !writes(r) {
@@ -190,7 +251,7 @@ func TestAYesAboutSomethingElse(t *testing.T) {
 					client, _ := connect(az)
 					start := time.Now()
 					err := change.do(t.Context(), client)
-					if p := Explain(err); tt.yes != (p == nil) || p != nil && (p.Reason != Unsure || strings.Contains(err.Error(), "other") || time.Since(start) > time.Second) {
+					if p := Explain(err); tt.yes != (p == nil) || p != nil && (p.Reason != Unsure || strings.Contains(err.Error(), "other") || strings.Contains(err.Error(), "2222") || time.Since(start) > time.Second) {
 						t.Errorf("got %+v after %v", p, time.Since(start))
 					}
 					if sent != 1 {

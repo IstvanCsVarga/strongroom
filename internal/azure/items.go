@@ -94,19 +94,32 @@ func (c *Client) List(vault string, kind Kind) (*List, error) {
 // them. Nobody can give up on that, so each page has two minutes, as
 // everything has that is read before a change: an answer that has begun can
 // stall, and nothing else would end that.
+//
+// What changes goes by what the vault has and what it does not have. A page
+// without a list, or with an entry that says nothing, does not tell that, so
+// it is an error, as it is before a new key.
 func (c *Client) Secrets(ctx context.Context, vault string) ([]Item, error) {
-	list, err := c.List(vault, Secret)
+	v, err := c.open(vault)
 	if err != nil {
 		return nil, err
 	}
+	unread := false
+	pages := list("/secrets", v.secrets.NewListSecretPropertiesPager(nil), func(p azsecrets.ListSecretPropertiesResponse) []Item {
+		items := convert(p.Value, secretItem)
+		unread = p.Value == nil || len(items) != len(p.Value)
+		return items
+	})
 	var all []Item
-	for list.More() {
+	for pages.More() {
 		page, cancel := context.WithTimeout(ctx, patience)
-		items, err := list.Next(page)
+		items, err := pages.Next(page)
 		err = late(page, err)
 		cancel()
 		if err != nil {
 			return nil, err
+		}
+		if unread {
+			return nil, &finding{Intercepted, "what came back for the secrets of " + vault + " is not a list as Azure sends it, so nothing was changed"}
 		}
 		all = append(all, items...)
 	}

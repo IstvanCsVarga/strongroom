@@ -137,6 +137,26 @@ func TestImportLeavesOthersAlone(t *testing.T) {
 	}
 }
 
+// If nobody knows what the vault has, nothing is created there. An answer
+// without a list does not say it: every name in the file would look free.
+func TestImportNeedsToKnowWhatIsThere(t *testing.T) {
+	f := signedIn(t)
+	f.opens(t, "name,value\nAPI-key-29,new\nfresh,new\n")
+	f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/secrets" || r.Header.Get("Authorization") == "" {
+			return false
+		}
+		_, _ = w.Write([]byte(`{}`))
+		return true
+	}
+	if got, err := f.ImportSecrets(t.Context(), "payments-prod"); got != nil || reason(err) != azure.Intercepted {
+		t.Errorf("got %+v, %v", got, err)
+	}
+	if len(f.questions) != 0 || len(f.changes()) != 0 {
+		t.Errorf("asked %+v, sent %v", f.questions, f.changes())
+	}
+}
+
 // Azure keeps the names of deleted secrets, and does not say so before somebody
 // wants one. That must not end every import at the same place.
 func TestImportWithNamesOfDeletedSecrets(t *testing.T) {
@@ -209,13 +229,14 @@ func TestImportSaysWhatItDoes(t *testing.T) {
 
 // It stops at the first trouble, and says how far it has come and which ones
 // were not tried. If Azure gave no clear answer, the one where it has stopped
-// may have been created.
+// may have been created. A yes that names another secret is no clear answer
+// either.
 func TestImportThatStops(t *testing.T) {
 	const file = "name,value\na,hunter2\nb,hunter2\nc,hunter2\n"
 	for name, tt := range map[string]struct {
 		status int
 		want   azure.Reason
-	}{"refused": {http.StatusBadRequest, azure.Other}, "unclear": {http.StatusGatewayTimeout, azure.Unsure}} {
+	}{"refused": {http.StatusBadRequest, azure.Other}, "unclear": {http.StatusGatewayTimeout, azure.Unsure}, "a yes about another secret": {http.StatusOK, azure.Unsure}} {
 		f := signedIn(t)
 		f.opens(t, file)
 		f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
@@ -223,6 +244,10 @@ func TestImportThatStops(t *testing.T) {
 				return false
 			}
 			w.WriteHeader(tt.status)
+			if tt.status == http.StatusOK {
+				_, _ = w.Write([]byte(`{"id":"https://payments-prod.vault.azure.net/secrets/c/` + versionA + `","value":"hunter2"}`))
+				return true
+			}
 			_, _ = w.Write([]byte(`{"error":{"code":"BadParameter","message":"not this one"},"value":"hunter2"}`))
 			return true
 		}

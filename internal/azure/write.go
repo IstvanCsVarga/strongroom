@@ -29,12 +29,24 @@ type Properties struct {
 }
 
 // CreateSecret makes a new secret. If the name is taken, it changes nothing:
-// Key Vault itself would add a version to the secret that is there.
+// Key Vault itself would add a version to the secret that is there. As for a
+// new key, an answer about the versions of the name that has no list, or an
+// entry that says nothing, does not tell that the name is free, so nothing is
+// sent then.
 func (c *Client) CreateSecret(ctx context.Context, vault, name, value string, p Properties) (Item, error) {
-	versions, err := c.versions(vault, Secret, name)
+	v, err := c.open(vault)
 	if err != nil {
 		return Item{}, err
 	}
+	if err := CheckItem(name, ""); err != nil {
+		return Item{}, err
+	}
+	unread := false
+	versions := list("/secrets/"+name+"/versions", v.secrets.NewListSecretPropertiesVersionsPager(name, nil), func(p azsecrets.ListSecretPropertiesVersionsResponse) []Item {
+		items := convert(p.Value, secretItem)
+		unread = p.Value == nil || len(items) != len(p.Value)
+		return items
+	})
 	reading, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
 	for versions.More() {
@@ -44,6 +56,9 @@ func (c *Client) CreateSecret(ctx context.Context, vault, name, value string, p 
 		}
 		if err != nil {
 			return Item{}, late(reading, err)
+		}
+		if unread {
+			return Item{}, &finding{Intercepted, "what came back for the versions of " + name + " is not a list as Azure sends it, so the secret was not made"}
 		}
 		if len(page) > 0 {
 			return Item{}, &finding{Exists, fmt.Sprintf("%s already has a secret named %s", vault, name)}
@@ -291,7 +306,7 @@ func (c *Client) set(ctx context.Context, vault, name, value string, p Propertie
 	if err != nil {
 		return Item{}, unsure(change, err)
 	}
-	return changed(made.Secret)
+	return changed(vault, name, made.Secret)
 }
 
 // UpdateSecret changes one version. Only what differs between from and to is
@@ -334,9 +349,14 @@ func (c *Client) UpdateSecret(ctx context.Context, vault, name, version string, 
 	if err != nil {
 		return Item{}, unsure(change, err)
 	}
-	i, err := changed(got.Secret)
+	i, err := changed(vault, name, got.Secret)
 	if err != nil {
 		return Item{}, err
+	}
+	// The change was for one version, and Azure's yes names the one that it
+	// has changed.
+	if i.Version != version {
+		return Item{}, &finding{Unsure, "the answer was a yes that is not about this version of " + name}
 	}
 	if azcore.IsNullValue(a.Expires) && i.Expires != nil || azcore.IsNullValue(a.NotBefore) && i.NotBefore != nil {
 		return Item{}, errors.New("Azure saved the change but kept a date that should go. A new version of the secret can do without it")
@@ -511,10 +531,12 @@ func unsure(ctx context.Context, err error) error {
 	return &finding{Unsure, message}
 }
 
-// changed leaves out the value, which Azure sends back with a new version.
-func changed(s azsecrets.Secret) (Item, error) {
+// changed is Azure's yes to a change of a secret, without the value, which it
+// sends back with a new version. Its error is that of about: the yes has to
+// name the secret that the change was for.
+func changed(vault, name string, s azsecrets.Secret) (Item, error) {
 	i := secretItem(&azsecrets.SecretProperties{ID: s.ID, ContentType: s.ContentType, Attributes: s.Attributes, Tags: s.Tags, Managed: s.Managed})
-	return i, named(i.Name)
+	return i, about(vault, Secret, name, string(value(s.ID)))
 }
 
 // named is for what Azure's yes to a change says that the change was about.
