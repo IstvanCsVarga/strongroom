@@ -994,6 +994,24 @@ test("what went wrong with a key's new version is not said of the secret that ha
 });
 
 // Azure makes the versions of a certificate's key, and Go refuses before it asks.
+// A secret can have the name of a key. Until the vault has been read again, the window shows the key as Azure has
+// just saved it, in the list of the keys.
+test("a key that got a new version takes its own place in the list, and not that of the secret that has its name", async () => {
+  contents["payments-prod"].push(item(Kind.Secret, "signing"));
+  const user = await open("payments-prod");
+  await only(user, "Keys");
+  await user.click(await row("signing"));
+  const button = await details("signing").findByRole("button", { name: "New version" });
+  lists(); // none of them comes again
+  await user.click(button);
+  await screen.findByText("The key signing has a new version.");
+  expect(named("signing")).toBe(1);
+  await only(user, "Secrets");
+  expect(named("signing")).toBe(1);
+  await only(user, "All");
+  expect(named("signing")).toBe(2);
+});
+
 test("the key of a certificate, a certificate and a secret are offered no new version of this kind", async () => {
   contents["payments-prod"] = [item(Kind.Key, "left-behind", { managed: true }), item(Kind.Certificate, "pay"), item(Kind.Secret, "db-password")];
   const user = await open("payments-prod");
