@@ -1680,6 +1680,12 @@ dialog:has(.comparison) {
   .table:focus-visible:has([data-active]) {
     outline: 2px solid Highlight;
   }
+  /* Of several selected rows, their colour does not tell which one the keyboard is on, and the shadow that
+     does so elsewhere is gone. A line in the colour of the row's text stands out from what is behind it. */
+  .table:focus-visible [data-active] {
+    outline: 2px solid currentColor;
+    outline-offset: -2px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
