@@ -164,11 +164,7 @@ func (s *Service) ChooseCertificateFile(ctx context.Context, vault string) (*Cer
 	if err != nil || s.o.OpenPath == nil {
 		return nil, err
 	}
-	var path string
-	err = s.alone(func() error {
-		path, err = s.o.OpenPath("Import a certificate into "+vault, ".pfx", ".p12", ".pem")
-		return err
-	})
+	path, err := s.openPath("Import a certificate into "+vault, ".pfx", ".p12", ".pem")
 	if err != nil || path == "" || ctx.Err() != nil {
 		return nil, s.fail(c, err)
 	}

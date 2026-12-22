@@ -169,6 +169,13 @@ type fixture struct {
 	giveUp    func() // as the window does when it closes what it is showing
 }
 
+// The tests choose one file after the other, faster than anybody does. So
+// they run without the time that Strongroom leaves between two dialogs for a
+// file. The test of that time puts it back as it is shipped.
+var shipped = between
+
+func init() { between = 0 }
+
 // start makes an app that has saved these settings before.
 func start(t *testing.T, saved string) *fixture {
 	t.Helper()

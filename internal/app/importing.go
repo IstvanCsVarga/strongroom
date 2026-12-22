@@ -55,8 +55,7 @@ func (s *Service) ImportSecrets(ctx context.Context, vault string) (*Imported, e
 		return nil, s.fail(c, err)
 	}
 	defer c.end()
-	var path string
-	err = s.alone(func() error { path, err = s.o.OpenPath("Import secrets into "+vault, ".csv"); return err })
+	path, err := s.openPath("Import secrets into "+vault, ".csv")
 	if now, _ := s.current(); err != nil || path == "" || ctx.Err() != nil || now != c {
 		return nil, s.fail(c, err)
 	}

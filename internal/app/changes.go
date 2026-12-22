@@ -36,6 +36,26 @@ func (s *Service) alone(show func() error) error {
 	return show()
 }
 
+// between is how long after a dialog for a file has closed the next one can
+// open. The tests choose files faster than anybody does.
+var between = time.Second
+
+// openPath lets the user choose a file to read, as Options.OpenPath does. The
+// window can ask for that as often as it likes, and a dialog that comes back
+// the moment it is closed keeps the user from everything else. So the next
+// one opens a second after the last one has closed, and not before.
+func (s *Service) openPath(title string, ext ...string) (path string, err error) {
+	err = s.alone(func() error {
+		if time.Since(s.chosen) < between {
+			return errors.New("Strongroom has asked for a file a moment ago. Try again in a second")
+		}
+		defer func() { s.chosen = time.Now() }()
+		path, err = s.o.OpenPath(title, ext...)
+		return err
+	})
+	return path, err
+}
+
 // confirmed asks the user. A yes only counts if the page still waits for it and
 // nobody has signed out meanwhile.
 func (s *Service) confirmed(ctx context.Context, c *connection, q Question) (yes bool, err error) {

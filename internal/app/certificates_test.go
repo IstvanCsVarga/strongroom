@@ -535,6 +535,53 @@ func TestAFileChosenDuringAnImport(t *testing.T) {
 	}
 }
 
+// The window can ask for a file as often as it likes. A dialog that comes back
+// the moment the user has closed it would keep them from everything else, so
+// a second passes after one has closed before the next one opens, whatever
+// the two are for.
+func TestDialogsForAFileDoNotComeBackAtOnce(t *testing.T) {
+	const vault = "payments-prod"
+	between = shipped
+	defer func() { between = 0 }()
+	synctest.Test(t, func(t *testing.T) {
+		f := signedIn(t)
+		dialogs := 0
+		f.o.OpenPath = func(string, ...string) (string, error) {
+			dialogs++
+			time.Sleep(time.Minute) // the user looks at it for a while
+			return "", nil
+		}
+		ask := []func() error{
+			func() error { _, err := f.ChooseCertificateFile(t.Context(), vault); return err },
+			func() error { _, err := f.ImportSecrets(t.Context(), vault); return err },
+		}
+		for i, first := range ask {
+			if err := first(); err != nil {
+				t.Fatalf("%d: %v", i, err)
+			}
+			for range 100 {
+				for j, next := range ask {
+					if err := next(); reason(err) != azure.Other || !strings.Contains(err.Error(), "a moment ago") {
+						t.Errorf("%d, and then %d at once: got %v", i, j, err)
+					}
+				}
+			}
+			time.Sleep(time.Second - time.Millisecond)
+			if err := ask[1-i](); err == nil {
+				t.Errorf("%d, and then the other within a second: no error", i)
+			}
+			if dialogs != i+1 {
+				t.Errorf("%d dialogs", dialogs)
+			}
+			// A dialog that was refused does not put off the next one.
+			time.Sleep(time.Millisecond)
+		}
+		if err := ask[0](); err != nil || dialogs != 3 {
+			t.Errorf("a second later: got %v after %d dialogs", err, dialogs)
+		}
+	})
+}
+
 // A vault is the same one however its name is written, and so is the vault
 // that a file was chosen for.
 func TestAFileIsForItsVaultInAnyCapitals(t *testing.T) {
