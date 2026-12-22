@@ -331,6 +331,37 @@ test("what leaves the list leaves the selection, and does not come back with it"
   expect(said()).toBe("");
 });
 
+// Somebody who takes a row out again is about to click the next one.
+test("the list stays where it is when one row is left of several", async () => {
+  contents["payments-prod"] = Array.from({ length: 100 }, (_, i) => item(Kind.Secret, `secret-${String(i).padStart(3, "0")}`));
+  const user = await open("payments-prod", "secret-000");
+  const far = 50 * 32; // rows, each as high as the style sheet has them
+  grid().scrollTop = far;
+  fireEvent.scroll(grid());
+  await holding(user, "Control", async () => {
+    await user.click(await row("secret-055"));
+    await user.click(await row("secret-055"));
+  });
+  expect(details("secret-000")).toBeTruthy();
+  expect(grid().scrollTop).toBe(far);
+  // Nor does it move when the list is read again, and the other row is not in it any more.
+  await holding(user, "Control", async () => user.click(await row("secret-055")));
+  await user.unhover(await row("secret-055")); // or the list would hold on to the row under the pointer
+  contents["payments-prod"] = contents["payments-prod"].filter((i) => i.name !== "secret-055");
+  fireEvent.keyDown(window, { key: "F5" });
+  await waitFor(() => expect(screen.queryByRole("row", { name: /^secret-055/ })).toBeNull());
+  expect(details("secret-000")).toBeTruthy();
+  expect(grid().scrollTop).toBe(far);
+  // A row that was not selected is still turned to, as the one of an address is.
+  await holding(user, "Control", async () => user.click(await row("secret-056")));
+  await user.click(screen.getByRole("searchbox", { name: "Find a vault" }));
+  await user.paste("https://payments-prod.vault.azure.net/secrets/secret-090");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(details("secret-090")).toBeTruthy());
+  expect(at()).toBe("secret-090");
+  expect(grid().scrollTop).toBeGreaterThan(far);
+});
+
 // What was selected is not what the user is looking for now, as with one row.
 test("typing into the search starts over with nothing selected", async () => {
   const user = await open("payments-prod", "api-token");

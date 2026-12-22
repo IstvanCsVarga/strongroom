@@ -123,12 +123,14 @@ export function Table({ vault, items, busy, asked, columns, choose, order, sort,
   // The list changes when the user wants to see something else, and when more
   // of it arrives. That must not push away what they are looking at: somebody
   // about to click would click, and copy, something else.
-  const before = useRef({ items, asked, selected, tall: view.height });
+  const before = useRef({ items, asked, selected, several, tall: view.height });
   useLayoutEffect(() => {
     const old = before.current;
     const coming = selected && at < 0;
-    before.current = { items, asked, selected: coming ? old.selected : selected, tall: view.height };
-    if (at >= 0 && old.selected !== selected) return reveal(at); // also if it was not selected here
+    before.current = { items, asked, selected: coming ? old.selected : selected, several, tall: view.height };
+    // Also if it was not selected here. The one that is left of several was selected already: turning to it would
+    // move the list away under whoever has just taken the other row out, and is about to click the next one.
+    if (at >= 0 && old.selected !== selected && !old.several.has(selected)) return reveal(at);
     if (old.asked !== asked) {
       pointed.current = "";
       if (at >= 0) return reveal(at);
