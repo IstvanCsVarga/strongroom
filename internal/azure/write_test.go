@@ -2007,8 +2007,14 @@ func TestAChangeWhoseAnswerNeverEnds(t *testing.T) {
 		"CopySecret": {func(ctx context.Context, c *Client) error {
 			return item(c.CopySecret(ctx, "myvault", "a", "myvault", "b"))
 		}, 3},
-		"DeleteListed":      {func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", inList("a")) }, 1},
-		"Enable":            {func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", inList("a"), false) }, 2},
+		"DeleteListed": {func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", inList("a")) }, 1},
+		"DeleteSecret": {func(ctx context.Context, c *Client) error {
+			return c.DeleteSecret(ctx, "myvault", "a", Deletable{1, 90})
+		}, 1},
+		"Enable": {func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", inList("a"), false) }, 2},
+		"UpdateSecret": {func(ctx context.Context, c *Client) error {
+			return item(c.UpdateSecret(ctx, "myvault", "a", only, Properties{Enabled: true}, Properties{}))
+		}, 2},
 		"CreateKey":         {keyChanges["CreateKey"].do, 2},
 		"NewKeyVersion":     {keyChanges["NewKeyVersion"].do, 2},
 		"DeleteKey":         {keyChanges["DeleteKey"].do, 2},
@@ -2020,7 +2026,7 @@ func TestAChangeWhoseAnswerNeverEnds(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				v := stocked() // a certificate, which has a secret
-				v.Secrets = append(v.Secrets, secret("a"))
+				v.Secrets = append(v.Secrets, secret("a", &fakeazure.Version{ID: only, Value: "value of a"}))
 				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }, stalls: true}
 				client := New(&fakeCredential{}, egress.New(az))
 				ctx, giveUp := context.WithCancel(t.Context())
@@ -2102,7 +2108,10 @@ func TestASlowLookLeavesTheChangeItsTime(t *testing.T) {
 // its next secret. So each of these reads has the same end. Nothing was changed
 // when it comes, so nobody has to wonder what Azure has done: it did not
 // answer. The look at a key or a certificate after the user's yes is such a
-// read as well: whoever has said yes does not wait for good either.
+// read as well: whoever has said yes does not wait for good either. Nor does
+// whoever is about to be asked: what is read of a secret, a key or a
+// certificate before the question has the same end, and so has what is read
+// of a secret after the yes.
 func TestAReadForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 	item := func(_ Item, err error) error { return err }
 	copied := func(ctx context.Context, c *Client) error {
@@ -2137,11 +2146,48 @@ func TestAReadForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 		"ImportCertificate, the name": {keyChanges["ImportCertificate"].do, func(r *http.Request) bool {
 			return r.URL.Path == "/certificates/new/versions"
 		}, true},
+		"Deletable, the versions": {func(ctx context.Context, c *Client) error {
+			_, err := c.Deletable(ctx, "myvault", "a")
+			return err
+		}, looks, true},
+		"DeleteSecret, the versions": {func(ctx context.Context, c *Client) error {
+			return c.DeleteSecret(ctx, "myvault", "a", Deletable{1, 90})
+		}, looks, true},
+		"Changeable, the versions": {func(ctx context.Context, c *Client) error { return c.Changeable(ctx, "myvault", "a") }, looks, true},
+		"AddVersion, the versions": {func(ctx context.Context, c *Client) error {
+			return item(c.AddVersion(ctx, "myvault", "a", "hunter2", Properties{}, Properties{Enabled: true}))
+		}, looks, true},
+		"Older, the versions": {func(ctx context.Context, c *Client) error {
+			_, err := c.Older(ctx, "myvault", "a", only)
+			return err
+		}, looks, true},
+		"MakeCurrent, the versions": {func(ctx context.Context, c *Client) error {
+			return item(c.MakeCurrent(ctx, "myvault", "a", Restorable{Old: Item{Version: only}}))
+		}, looks, true},
+		"UpdateSecret, the tags": {func(ctx context.Context, c *Client) error {
+			return item(c.UpdateSecret(ctx, "myvault", "a", only, Properties{Enabled: true}, Properties{Enabled: true, Tags: map[string]string{"owner": "ada"}}))
+		}, looks, true},
+		"Renewable, the key": {func(ctx context.Context, c *Client) error {
+			_, err := c.Renewable(ctx, "myvault", "k")
+			return err
+		}, func(r *http.Request) bool { return r.URL.Path == "/keys/k/" }, true},
+		"DeletableKey, the versions": {func(ctx context.Context, c *Client) error {
+			_, err := c.DeletableKey(ctx, "myvault", "k")
+			return err
+		}, func(r *http.Request) bool { return r.URL.Path == "/keys/k/versions" }, true},
+		"DeletableCertificate, the versions": {func(ctx context.Context, c *Client) error {
+			_, err := c.DeletableCertificate(ctx, "myvault", "cert")
+			return err
+		}, func(r *http.Request) bool { return r.URL.Path == "/certificates/cert/versions" }, true},
+		"DeletableCertificate, the certificate": {func(ctx context.Context, c *Client) error {
+			_, err := c.DeletableCertificate(ctx, "myvault", "cert")
+			return err
+		}, func(r *http.Request) bool { return r.URL.Path == "/certificates/cert/" }, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				v := vault("myvault")
-				v.Secrets = []*fakeazure.Object{secret("a")}
+				v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: only, Value: "value of a"})}
 				before := len(stock(v).Secrets)
 				asked := 0
 				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}

@@ -563,9 +563,11 @@ func (s *Service) AllowAddress(ctx context.Context, vault string) (bool, error) 
 		return false, err
 	}
 	// The vault itself says which address it sees. The page could name any.
+	// The window does not give up on this, so that answer has two minutes, as
+	// everything has that is read before a change.
 	secrets, err := c.azure.List(v.Name, azure.Secret)
 	if err == nil {
-		_, err = secrets.Next(ctx)
+		_, err = secrets.Next(azure.ForChange(ctx))
 	}
 	p := azure.Explain(err)
 	if p == nil {

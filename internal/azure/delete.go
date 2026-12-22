@@ -81,12 +81,17 @@ func (c *Client) Deletable(ctx context.Context, vault, name string) (Deletable, 
 }
 
 // deletable lists the versions of a secret or a key that Strongroom would
-// delete, the newest first. Its errors are those of Deletable.
+// delete, the newest first. Its errors are those of Deletable. It is the look
+// before a deletion, for the question and after the yes. The window gives up
+// on neither, so it has two minutes, as everything has that is read before a
+// change: after them nothing is sent.
 func (c *Client) deletable(ctx context.Context, vault string, kind Kind, name string) ([]Item, error) {
-	versions, err := c.allVersions(ctx, vault, kind, name)
+	looking, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	versions, err := c.allVersions(looking, vault, kind, name)
 	switch {
 	case err != nil:
-		return nil, err
+		return nil, late(looking, err)
 	case len(versions) == 0:
 		return nil, gone(vault, name)
 	case managed(versions):
@@ -115,7 +120,8 @@ func lost(vault, name string) error {
 }
 
 // DeleteSecret deletes a secret with all its versions, if it can come back and
-// is still as the user has seen it.
+// is still as the user has seen it. The look at it has two minutes and its
+// deletion has two, as with DeleteListed.
 func (c *Client) DeleteSecret(ctx context.Context, vault, name string, seen Deletable) error {
 	if now, err := c.Deletable(ctx, vault, name); err != nil {
 		return err
@@ -139,11 +145,9 @@ func (c *Client) DeleteSecret(ctx context.Context, vault, name string, seen Dele
 // It does not wait until Azure has finished: Settled does that for all of them
 // at once.
 func (c *Client) DeleteListed(ctx context.Context, vault string, listed Item) error {
-	looking, cancel := context.WithTimeout(ctx, patience)
-	defer cancel()
-	versions, err := c.deletable(looking, vault, Secret, listed.Name)
+	versions, err := c.deletable(ctx, vault, Secret, listed.Name)
 	if err != nil {
-		return late(looking, err)
+		return err
 	}
 	// As for older: Azure lists versions from the same second in an order of
 	// its own, so the list can have had any of the newest. A deletion takes
@@ -152,19 +156,20 @@ func (c *Client) DeleteListed(ctx context.Context, vault string, listed Item) er
 	if !slices.ContainsFunc(versions, asListed) {
 		return unlike(listed, versions[0])
 	}
-	change, cancel := context.WithTimeout(ctx, patience)
-	defer cancel()
-	return c.remove(change, vault, listed.Name)
+	return c.remove(ctx, vault, listed.Name)
 }
 
 // remove sends a deletion, once. Azure's yes to it names the secret that it
-// has deleted, as about says.
+// has deleted, as about says. It has two minutes, as a secret that is saved
+// has: its answer can begin and never end, and then nobody knows whether
+// Azure has made it.
 func (c *Client) remove(ctx context.Context, vault, name string) error {
 	v, err := c.open(vault)
 	if err != nil {
 		return err
 	}
-	change := once(ctx)
+	change, cancel := context.WithTimeout(once(ctx), patience)
+	defer cancel()
 	deleted, err := v.secrets.DeleteSecret(change, name, nil)
 	if err != nil {
 		return unsure(change, err)

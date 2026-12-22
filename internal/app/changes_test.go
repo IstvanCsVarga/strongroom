@@ -689,6 +689,121 @@ func TestEveryChangeHasAnEndForTheFirstListOfVaults(t *testing.T) {
 	}
 }
 
+// After the list of vaults a change asks Azure for more: it looks at the thing
+// before its question and once more after the yes, it sends the change, and
+// some look whether Azure has finished. Each of those answers can begin and
+// never end, and the window gives up on few of these calls. So each of them
+// has an end. After a look that did not end before the change, the window
+// hears that Azure did not answer and that nothing was sent, and nothing was.
+// After a change that got no answer it hears that nobody knows what has come
+// of it, and the change is not sent again. A look after the change ends as
+// well, and nobody hears then that the change was not made.
+//
+// Every answer to every change stalls here once, by its place among those of
+// its kind.
+func TestEveryAnswerToAChangeHasAnEnd(t *testing.T) {
+	const notSent = "Azure did not answer in time, so the change was not sent"
+	// These say in what they return which secrets were not tried, and why.
+	several := []string{"many new secrets", "copies of secrets", "a deletion of several", "several switched off"}
+	whens := []string{"a look before the question", "a look after the yes", "the change", "a look after the change"}
+	// stalled tells whether there was such an answer.
+	stalled := func(t *testing.T, name string, when, nth int) (was bool) {
+		synctest.Test(t, func(t *testing.T) {
+			// What the tests have deleted was deleted in 2026, and this clock
+			// starts in 2000.
+			time.Sleep(time.Until(deletedAt.Add(time.Hour)))
+			f := start(t, "")
+			asked, sent, seen, armed := false, false, 0, true
+			f.answer = func(Question) bool { asked = true; return true }
+			f.o.HTTP = egress.New(stalling{f.azure, func(r *http.Request) bool {
+				if strings.Contains(r.URL.Path, "ResourceGraph") || !armed {
+					return false
+				}
+				write := r.Method != http.MethodGet
+				is := []bool{!write && !asked, !write && asked && !sent, write, !write && sent}[when]
+				sent = sent || write
+				if is {
+					seen++
+				}
+				return is && seen == nth
+			}})
+			if s := f.Start(t.Context()); !s.SignedIn {
+				t.Fatalf("not signed in: %+v", s)
+			}
+			do := changes[name].do
+			if name == "a role for a time" {
+				// The window reads which roles there are before anybody asks for
+				// one, with a call of its own that it can give up on.
+				armed = false
+				do = func(f *fixture, ctx context.Context) (bool, error) {
+					f.eligible(role(fakeazure.SecretsUser, inGroup))
+					found, err := f.EligibleRoles(ctx, "payments-prod")
+					if err != nil || len(found.Roles) != 1 {
+						return false, cmp.Or(err, errors.New("the test has found no role"))
+					}
+					armed = true
+					got, err := f.ActivateRole(ctx, "payments-prod", found.Roles[0].Handle, 60, "on call")
+					return got != nil, err
+				}
+			}
+			ctx, giveUp := context.WithCancel(t.Context())
+			defer giveUp()
+			var done bool
+			var err error
+			from, ended := time.Now(), make(chan struct{})
+			go func() {
+				done, err = do(f, ctx)
+				close(ended)
+			}()
+			select {
+			case <-ended:
+			case <-time.After(24 * time.Hour):
+				t.Errorf("answer %d: it has not ended after a day", nth)
+				giveUp()
+				<-ended
+				return
+			}
+			if was = seen >= nth; !was {
+				return
+			}
+			if took := time.Since(from); took < 2*time.Minute || took > 5*time.Minute {
+				t.Errorf("answer %d: it ended after %v, want 2 minutes and what little the rest takes", nth, took)
+			}
+			told := failure{Problem: &Problem{}}
+			errors.As(err, &told)
+			late := told.Reason == azure.Unreachable && told.Message == notSent
+			writes := slices.DeleteFunc(f.azure.Requests(), func(r string) bool { return strings.HasPrefix(r, "GET ") || strings.Contains(r, "ResourceGraph") })
+			once := len(slices.Compact(slices.Sorted(slices.Values(writes)))) == len(writes)
+			ok := false
+			switch whens[when] {
+			case "a look before the question":
+				ok = len(f.questions) == 0 && len(writes) == 0 && (late || err == nil && slices.Contains(several, name))
+			case "a look after the yes":
+				ok = len(writes) == 0 && (late || err == nil && slices.Contains(several, name))
+			case "the change":
+				ok = once && (told.Reason == azure.Unsure || err == nil && slices.Contains(several, name))
+			case "a look after the change":
+				ok = once && (told.Reason == azure.Unsure || err == nil)
+			}
+			if !ok {
+				t.Errorf("answer %d: got %v, %v (%+v) after asking %d times and sending %q", nth, done, err, told.Problem, len(f.questions), writes)
+			}
+		})
+		return was
+	}
+	for name := range changes {
+		for when := range whens {
+			t.Run(name+"/"+whens[when], func(t *testing.T) {
+				for nth := 1; stalled(t, name, when, nth); nth++ {
+					if nth == 200 {
+						t.Fatal("the test does not end")
+					}
+				}
+			})
+		}
+	}
+}
+
 // Nor is anybody asked for a session that is over. Whoever signs out, or signs
 // in to another tenant, while a change still reads what it needs before its
 // question has left that change behind: a yes to it would count for nothing,
