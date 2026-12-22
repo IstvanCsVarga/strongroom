@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -75,6 +76,8 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 	_, grant := f.GrantAccess(ctx, vault)
 	_, allow := f.AllowAddress(ctx, vault)
 	_, protection := f.Protection(ctx, vault)
+	_, roles := f.EligibleRoles(ctx, vault)
+	_, activate := f.ActivateRole(ctx, vault, "a", 60, "")
 	return map[string]error{
 		"Items": items, "Versions": versions, "Reveal": reveal, "Copy": copied, "KeyDetails": key, "CertificateDetails": certificate,
 		"OpenPortal": f.OpenPortal(ctx, vault, azure.Secret, "a"), "OpenPortal of the vault": f.OpenPortal(ctx, vault, "", ""),
@@ -84,6 +87,7 @@ func (f *fixture) visits(t *testing.T, vault string) map[string]error {
 		"ExportCertificate": exportCertificate, "ExportCertificate with its key": exportPrivate, "GrantAccess": grant, "AllowAddress": allow, "Protection": protection,
 		"CopySecrets": copyFrom, "CopySecrets to it": copyTo, "DeleteSecrets": removeSeveral, "EnableSecrets": enable,
 		"Compare": compare, "Compare with it": compareWith, "CompareValues": values, "CompareValues with it": valuesWith,
+		"EligibleRoles": roles, "ActivateRole": activate,
 	}
 }
 
@@ -139,7 +143,9 @@ func TestVaultsThatAzureDoesNotList(t *testing.T) {
 	// Azure has no resource to change if it does not say where that is.
 	_, grant := f.GrantAccess(t.Context(), "build-agents")
 	_, allow := f.AllowAddress(t.Context(), "build-agents")
-	for _, err := range []error{grant, allow} {
+	_, roles := f.EligibleRoles(t.Context(), "build-agents")
+	_, activate := f.ActivateRole(t.Context(), "build-agents", "a", 60, "")
+	for _, err := range []error{grant, allow, roles, activate} {
 		if err == nil || !strings.Contains(err.Error(), "does not list") {
 			t.Errorf("changing a vault that is not listed: got %v", err)
 		}
@@ -331,6 +337,15 @@ var (
 		}, []string{"Switch off 2 secrets?", "In payments-prod: api-key-00, api-key-01.", "stops working"}, 2},
 		"access": {func(f *fixture, ctx context.Context) (bool, error) { return f.GrantAccess(ctx, "payments-prod") },
 			[]string{"payments-prod", fakeazure.User, "Key Vault Secrets User", "Key Vault Reader"}, 2},
+		"a role for a time": {func(f *fixture, ctx context.Context) (bool, error) {
+			f.eligible(role(fakeazure.SecretsUser, inGroup))
+			found, err := f.EligibleRoles(ctx, "payments-prod")
+			if err != nil || len(found.Roles) != 1 {
+				return false, cmp.Or(err, errors.New("the test has found no role"))
+			}
+			got, err := f.ActivateRole(ctx, "payments-prod", found.Roles[0].Handle, 60, "on call")
+			return got != nil, err
+		}, []string{"payments-prod", fakeazure.User, "Key Vault Secrets User", "rg (shared)", "1 hour", "on call"}, 1},
 		"the firewall": {func(f *fixture, ctx context.Context) (bool, error) {
 			f.azure.Change(func() {
 				f.vaults[0].Refuse, f.vaults[0].Network = fakeazure.Firewall, map[string]any{"defaultAction": "Deny"}

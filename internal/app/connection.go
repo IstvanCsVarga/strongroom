@@ -22,9 +22,10 @@ type connection struct {
 	session *auth.Session
 	azure   *azure.Client
 
-	listing   sync.Mutex // held while Azure is asked for its list of vaults
-	creating  sync.Mutex // held while secrets are copied to another vault or imported from a file, and while several are deleted or switched
-	comparing sync.Mutex // held while the values of two vaults are compared
+	listing    sync.Mutex // held while Azure is asked for its list of vaults
+	creating   sync.Mutex // held while secrets are copied to another vault or imported from a file, and while several are deleted or switched
+	comparing  sync.Mutex // held while the values of two vaults are compared
+	activating sync.Mutex // held while the user is asked about a role, and while Azure is asked to activate it
 
 	mu       sync.Mutex
 	vaults   []azure.Vault
@@ -40,6 +41,7 @@ type connection struct {
 	each     string                         // and what one of them is then: created, deleted or switched off
 	stop     bool                           // the user wants that to end
 	read     Progress                       // of a comparison of values: how far that has come
+	roles    map[string]offered             // by handle: the roles that the window may ask to activate
 }
 
 // openList is a list that the window is going through.
@@ -51,7 +53,7 @@ type openList struct {
 func newConnection(s *auth.Session, client *http.Client) *connection {
 	return &connection{
 		session: s, azure: azure.New(s.Credential(), client),
-		seen: map[string]bool{}, open: map[string]*openList{}, texts: map[string]map[string][]string{},
+		seen: map[string]bool{}, open: map[string]*openList{}, texts: map[string]map[string][]string{}, roles: map[string]offered{},
 	}
 }
 
