@@ -557,11 +557,12 @@ test("while the user only chooses, a vault that is read again and refuses as bef
   expect(go.ActivateRole.mock.calls).toEqual([["payments-prod", "Cc22Dd", 60, "on call"]]);
 });
 
-test.each<[string, () => void]>([
-  ["has opened", () => keeps({})],
-  ["refuses for another reason", () => keeps({ [Kind.Key]: Reason.Firewall, [Kind.Certificate]: Reason.Firewall })],
-])("while the user only chooses, the dialog goes with its refusal when the vault is read again and %s", async (_, change) => {
-  const { user, end } = await meanwhile[0][1]();
+test.each<[string, number, () => void]>([
+  ["has opened", 0, () => keeps({})],
+  ["refuses for another reason", 0, () => keeps({ [Kind.Key]: Reason.Firewall, [Kind.Certificate]: Reason.Firewall })],
+  ["waits for the access that the user has given themselves", 2, () => {}],
+])("while the user only chooses, the dialog goes with its refusal when the vault is read again and %s", async (_, way, change) => {
+  const { user, end } = await meanwhile[way][1]();
   await user.click(await offer());
   await user.type(reason(), "on call");
   change();
