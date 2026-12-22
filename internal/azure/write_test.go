@@ -2172,9 +2172,9 @@ func TestNoErrorRepeatsTheValueThatWasSent(t *testing.T) {
 			"Azure's no with more to it":    {http.StatusBadRequest, `{"error":{"code":"BadParameter","message":"The secret cannot be saved.","details":[{"message":"value was hunter2"}]}}`, "hunter2", Other},
 			"Azure's no with it somewhere":  {http.StatusBadRequest, `{"error":{"code":"BadParameter","message":"The secret cannot be saved.","innererror":{"code":"hunter2"}}}`, "hunter2", Other},
 			"Azure's no in the way of JSON": {http.StatusBadRequest, `{"error":{"code":"BadParameter","message":"Property value has the invalid value hunter\u00222"}}`, `hunter"2`, Other},
-			"Azure's no without the right":  {http.StatusForbidden, `{"error":{"code":"Forbidden","message":"hunter2 may not be saved","innererror":{"code":"ForbiddenByRbac"}}}`, "hunter2", Other},
+			"Azure's no without the right":  {http.StatusForbidden, `{"error":{"code":"Forbidden","message":"hunter2 may not be saved","innererror":{"code":"ForbiddenByRbac"}}}`, "hunter2", NoRole},
 			"a fault in Azure's words":      {http.StatusInternalServerError, `{"error":{"code":"InternalServerError","message":"hunter2 could not be saved"}}`, "hunter2", Unsure},
-			"a busy Azure in its words":     {http.StatusTooManyRequests, `{"error":{"code":"Throttled","message":"Too many requests with hunter2"}}`, "hunter2", Other},
+			"a busy Azure in its words":     {http.StatusTooManyRequests, `{"error":{"code":"Throttled","message":"Too many requests with hunter2"}}`, "hunter2", Throttled},
 		} {
 			v := vault("myvault")
 			v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: first, Value: answer.value, Created: t0, Updated: t0}, &fakeazure.Version{Value: "now", Created: t0.Add(time.Hour), Updated: t0.Add(time.Hour)})}
@@ -2209,8 +2209,24 @@ func TestNoErrorRepeatsTheValueThatWasSent(t *testing.T) {
 			}
 		}
 	}
-	// An answer that does not say the value is told as it was.
+	// A value can be as short as a digit, which every answer has somewhere.
+	// Its words are not shown then either, and what Strongroom knows of the
+	// answer stays: why Azure said no, and the address that its firewall saw.
 	az := fakeazure.New(vault("myvault"))
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if writes(r) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":"Forbidden","message":"Client address is not authorized and caller is not a trusted service.\r\nClient address: 203.0.113.7","innererror":{"code":"ForbiddenByFirewall"}}}`))
+		}
+		return writes(r)
+	}
+	client, _ := connect(az)
+	_, err := client.CreateSecret(t.Context(), "myvault", "new", "1", Properties{Enabled: true})
+	if p := Explain(err); p == nil || p.Reason != Firewall || p.Address != "203.0.113.7" || !p.Public || p.Message != "Azure refused the secret. Its words are not shown here, because they repeat the value of the secret" || err.Error() != p.Message {
+		t.Errorf("got %+v, %v", p, err)
+	}
+	// An answer that does not say the value is told as it was.
+	az = fakeazure.New(vault("myvault"))
 	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
 		if writes(r) {
 			w.WriteHeader(http.StatusBadRequest)
@@ -2218,8 +2234,8 @@ func TestNoErrorRepeatsTheValueThatWasSent(t *testing.T) {
 		}
 		return writes(r)
 	}
-	client, _ := connect(az)
-	_, err := client.CreateSecret(t.Context(), "myvault", "new", "hunter2", Properties{Enabled: true})
+	client, _ = connect(az)
+	_, err = client.CreateSecret(t.Context(), "myvault", "new", "hunter2", Properties{Enabled: true})
 	if p := Explain(err); p == nil || p.Reason != Other || !strings.Contains(p.Message, "The secret cannot be saved.") {
 		t.Errorf("got %v", err)
 	}
