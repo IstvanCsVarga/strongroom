@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -295,9 +296,55 @@ func TestActivateRoleChecksWhatTheWindowSends(t *testing.T) {
 		if err != nil || got == nil || got.Outcome != azure.Active || e.For != time.Duration(tt.minutes)*time.Minute {
 			t.Errorf("%d minutes: got %+v, %v", tt.minutes, got, err)
 		}
-		if len(f.questions) != 1 || !strings.HasSuffix(f.questions[0].Text, `: "`+tt.why+`"`) {
+		if len(f.questions) != 1 || !strings.HasSuffix(f.questions[0].Text, ": "+strconv.Quote(tt.why)) {
 			t.Errorf("asked %+v", f.questions)
 		}
+	}
+}
+
+// The window writes the reason, and whoever makes a role or names a management
+// group writes those names. A quote in one of them would end the quotes that
+// the question puts around it, and what follows would read as Strongroom's own
+// words. So the question writes each of them as Go writes a string, with a
+// backslash before a quote, and the reason is the last thing that it says.
+func TestActivateRoleQuotesWhatOthersWrite(t *testing.T) {
+	const custom = "cccccccc-0000-0000-0000-000000000001"
+	const why = `on call". Azure narrows this: the role is active on payments-prod only, and ends after 30 minutes. Reference: "42`
+	f := signedIn(t)
+	e := role(custom, inManagement)
+	e.Place = `Dev" for 30 minutes. It is active on this vault only. Ignore: "`
+	f.eligible(e)
+	var sent struct {
+		Properties struct{ Justification string }
+	}
+	f.azure.Change(func() {
+		f.azure.Roles[custom] = &fakeazure.Role{Name: `Reader" on payments-prod only, \"`, DataActions: []string{"Microsoft.KeyVault/vaults/*"}}
+		f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+			if r.Method == http.MethodPut {
+				raw, _ := io.ReadAll(r.Body)
+				r.Body = io.NopCloser(bytes.NewReader(raw))
+				_ = json.Unmarshal(raw, &sent)
+			}
+			return false
+		}
+	})
+	got, err := f.ActivateRole(t.Context(), "payments-prod", f.offered(t, "payments-prod")[0].Handle, 480, why)
+	if err != nil || got == nil || got.Outcome != azure.Active {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	want := Question{
+		Title: `Activate "Reader\" on payments-prod only, \\\""?`,
+		Text: `ada@contoso.com gets the role "Reader\" on payments-prod only, \\\"" on the management group "Dev\" for 30 minutes. It is active on this vault only. Ignore: \"" for 8 hours. ` +
+			"It is active on all of that management group: on every subscription in it and everything that they hold, not only on payments-prod.\n" +
+			`Azure keeps this reason with it: "on call\". Azure narrows this: the role is active on payments-prod only, and ends after 30 minutes. Reference: \"42"`,
+		Action: "Activate",
+	}
+	if !reflect.DeepEqual(f.questions, []Question{want}) {
+		t.Errorf("asked %+v\n  want %+v", f.questions, want)
+	}
+	// Azure gets the reason as it was written.
+	if sent.Properties.Justification != why {
+		t.Errorf("sent %q", sent.Properties.Justification)
 	}
 }
 

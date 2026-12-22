@@ -118,11 +118,13 @@ func (s *Service) ActivateRole(ctx context.Context, vault, handle string, minute
 	defer c.activating.Unlock()
 	who, r := c.session.Account, o.role
 	// The role is active wherever it is for, and that can be far more than the
-	// vault that the user wanted to read.
-	q := Question{Title: `Activate "` + r.Role + `"?`, Action: "Activate"}
-	q.Text = fmt.Sprintf(`%s gets the role "%s" on `, who.Name, r.Role)
+	// vault that the user wanted to read. Others have written the names and the
+	// reason, so the question writes them as Go writes a string: a quote in one
+	// of them cannot end the quotes around it and go on in Strongroom's words.
+	q := Question{Title: fmt.Sprintf("Activate %q?", r.Role), Action: "Activate"}
+	q.Text = fmt.Sprintf("%s gets the role %q on ", who.Name, r.Role)
 	all := func(kind, holds string) string {
-		return fmt.Sprintf(`the %s "%s" for %s. It is active on all of that %[1]s: on every %[4]s, not only on %[5]s.`, kind, r.Where, span(minutes), holds, v.Name)
+		return fmt.Sprintf("the %s %q for %s. It is active on all of that %[1]s: on every %[4]s, not only on %[5]s.", kind, r.Where, span(minutes), holds, v.Name)
 	}
 	switch r.Place {
 	case azure.InVault:
@@ -139,7 +141,7 @@ func (s *Service) ActivateRole(ctx context.Context, vault, handle string, minute
 	if why == "" {
 		q.Text += "\nNo reason goes with it."
 	} else {
-		q.Text += "\n" + `Azure keeps this reason with it: "` + why + `"`
+		q.Text += fmt.Sprintf("\nAzure keeps this reason with it: %q", why)
 	}
 	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {
 		return nil, s.fail(c, err)
