@@ -105,6 +105,8 @@ A text is a string, a number is an integer, and `FilesWithSecrets` is `<false/>`
 	<string>Rules for Strongroom</string>
 	<key>PayloadIdentifier</key>
 	<string>com.example.strongroom</string>
+	<key>PayloadScope</key>
+	<string>System</string>
 	<key>PayloadType</key>
 	<string>Configuration</string>
 	<key>PayloadUUID</key>
@@ -115,7 +117,7 @@ A text is a string, a number is an integer, and `FilesWithSecrets` is `<false/>`
 </plist>
 ```
 
-Save it as a `.mobileconfig` file and send it to the computers with your device management.
+`PayloadScope` with `System` says that the profile is for the computer, and not for one user. Save it as a `.mobileconfig` file and send it to the computers with your device management.
 
 ## Linux
 
