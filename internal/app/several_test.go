@@ -1231,9 +1231,16 @@ func TestAChangeAfterAListOfDeletedSecretsThatDoesNotEnd(t *testing.T) {
 // other, and a copy reads them once more after the yes. A stop is looked at
 // between two of them: whoever has asked for an end waits for the list that
 // is on its way, and for no other. Before the question that ends it without
-// one, and after the yes no secret was tried.
+// one, and after the yes no secret was tried: the window hears then which
+// ones were to be copied, and of the others why they stay behind, as the
+// question has said it.
 func TestAStopBetweenTwoLists(t *testing.T) {
 	names := []string{"api-key-00", "api-key-01"}
+	// With these, a copy has one of each kind that stays behind: api-key-02 is
+	// in the other vault, api-key-03 is deleted there, api-key-04 is disabled,
+	// and the last one is in neither.
+	all := append(slices.Clone(names), "api-key-02", "api-key-03", "api-key-04", "not-there")
+	untried := &Copied{Skipped: all[2:3], Deleted: all[3:4], Left: all[4:5], Missing: all[5:], Rest: names}
 	nothing := func(got any, err error) error {
 		if !reflect.ValueOf(got).IsNil() || err != nil {
 			return fmt.Errorf("got %+v, %v", got, err)
@@ -1241,7 +1248,7 @@ func TestAStopBetweenTwoLists(t *testing.T) {
 		return nil
 	}
 	copied := func(f *fixture, ctx context.Context) (*Copied, error) {
-		return f.CopySecrets(ctx, "payments-prod", names, "payments-dev", "")
+		return f.CopySecrets(ctx, "payments-prod", all, "payments-dev", "")
 	}
 	const vaults, prod, dev = "management /providers/Microsoft.ResourceGraph/resources", "payments-prod /secrets", "payments-dev /secrets"
 	for what, tt := range map[string]struct {
@@ -1255,13 +1262,13 @@ func TestAStopBetweenTwoLists(t *testing.T) {
 		"a copy, where they are":                         {func(f *fixture, ctx context.Context) error { return nothing(copied(f, ctx)) }, prod, 1, 0},
 		"a copy, where they go":                          {func(f *fixture, ctx context.Context) error { return nothing(copied(f, ctx)) }, dev, 1, 0},
 		"a copy after the yes, where they are": {func(f *fixture, ctx context.Context) error {
-			if got, err := copied(f, ctx); err != nil || !reflect.DeepEqual(got, &Copied{Rest: names}) {
+			if got, err := copied(f, ctx); err != nil || !reflect.DeepEqual(got, untried) {
 				return fmt.Errorf("got %+v, %v", got, err)
 			}
 			return nil
 		}, prod, 2, 1},
 		"a copy after the yes, where they go": {func(f *fixture, ctx context.Context) error {
-			if got, err := copied(f, ctx); err != nil || !reflect.DeepEqual(got, &Copied{Rest: names}) {
+			if got, err := copied(f, ctx); err != nil || !reflect.DeepEqual(got, untried) {
 				return fmt.Errorf("got %+v, %v", got, err)
 			}
 			return nil
@@ -1279,6 +1286,9 @@ func TestAStopBetweenTwoLists(t *testing.T) {
 			times, stopped := 0, false
 			var after []string // what was asked of Azure once the stop had come
 			f.azure.Change(func() {
+				f.vaults[1].Secrets = append(f.vaults[1].Secrets, theirs("api-key-02"))
+				f.vaults[1].Deleted = []*fakeazure.Deleted{{Object: theirs("api-key-03")}}
+				f.vaults[0].Secrets[4].Versions[1].Disabled = true
 				f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
 					if r.Header.Get("Authorization") == "" {
 						return false
