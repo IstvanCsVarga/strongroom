@@ -44,7 +44,9 @@ A name that Strongroom does not know changes nothing. What it makes of a name th
 | `ClipboardSeconds` | 10 seconds, the shortest time that the settings offer |
 | `FilesWithSecrets` | No files with secrets |
 
-If the rules are there and Strongroom cannot read them at all, all four count like that. The settings tell the user which names Strongroom did not understand, without their values, so that they can tell you. The page for signing in does too, for somebody whom a rule about the app keeps from signing in. It then says that only the session of the Azure CLI works, and not that the browser opens Microsoft's page.
+On Windows and Linux, if the rules are there and Strongroom cannot read them at all, all four count like that. On a Mac they do not: macOS does not tell Strongroom when it could not read the values of a profile, and they then count as not set.
+
+The settings tell the user which names Strongroom did not understand, without their values, so that they can tell you. The page for signing in does too, for somebody whom a rule about the app keeps from signing in. It then says that only the session of the Azure CLI works, and not that the browser opens Microsoft's page.
 
 ## Windows
 
