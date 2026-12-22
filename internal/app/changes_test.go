@@ -569,6 +569,74 @@ func TestACallTakesTheListThatBeganAfterIt(t *testing.T) {
 	}
 }
 
+// That Azure does not list a vault is never taken from a list that was on
+// its way when the call came: the vault can be newer than that list. Here it
+// is, and the next list has it. So the window may open the vault without a
+// question, and a change of something in it gets as far as its own question.
+func TestANoIsNotTakenFromAListFromBeforeTheCall(t *testing.T) {
+	for what, call := range map[string]func(*testing.T, *fixture){
+		"whether the window may open the vault": func(t *testing.T, f *fixture) {
+			if ok, err := f.AllowVault(t.Context(), "payments-prod"); !ok || err != nil || len(f.questions) != 0 {
+				t.Errorf("got %v, %v, and asked %+v", ok, err, f.questions)
+			}
+		},
+		"a change": func(t *testing.T, f *fixture) {
+			if _, err := f.DeleteSecret(t.Context(), "payments-prod", "api-key-00"); err != nil || len(f.questions) != 1 || !strings.Contains(f.questions[0].Title, "api-key-00") {
+				t.Errorf("got %v, and asked %+v", err, f.questions)
+			}
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := start(t, "")
+				f.azure.Delay = 200 * time.Millisecond
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				f.answer = func(Question) bool { return false }
+				asked := f.lists(func(n int, w http.ResponseWriter) {
+					if n == 1 {
+						listOf(w, "payments-dev")
+						return
+					}
+					listOf(w, "payments-dev", "payments-prod")
+				})
+				go func() { _, _ = f.Vaults(t.Context()) }()
+				time.Sleep(50 * time.Millisecond)
+				call(t, f)
+				if n := asked(); n != 2 {
+					t.Errorf("Azure was asked for its list of vaults %d times", n)
+				}
+			})
+		})
+	}
+}
+
+// A read that brings no list leaves the session the list that it has: what
+// Azure has listed stays listed, for the search, for the window's way into
+// those vaults and for a change to one of them, which needs to know where
+// Azure has it.
+func TestAReadWithoutAListLeavesTheSessionItsList(t *testing.T) {
+	f := signedIn(t)
+	f.answer = func(Question) bool { return false }
+	if vaults, err := f.Vaults(t.Context()); err != nil || len(vaults) != 2 {
+		t.Fatalf("got %v, %v", vaults, err)
+	}
+	f.lists(func(_ int, w http.ResponseWriter) { noList(w) })
+	if vaults, err := f.Vaults(t.Context()); vaults != nil || err == nil {
+		t.Fatalf("got %v, %v", vaults, err)
+	}
+	if found := f.FindVaults("payments"); len(found) != 2 {
+		t.Errorf("the search finds %v", found)
+	}
+	if page, err := f.Items(t.Context(), "payments-prod", azure.Secret, ""); err != nil || len(page.Items) == 0 {
+		t.Errorf("a look into a vault: got %+v, %v", page, err)
+	}
+	if _, err := f.GrantAccess(t.Context(), "payments-prod"); err != nil || len(f.questions) != 1 || f.questions[0].Title != "Give yourself access to payments-prod?" {
+		t.Errorf("a change to a vault: got %v, and asked %+v", err, f.questions)
+	}
+}
+
 // Calls that come at the same moment, as those of tabs that load together,
 // share one read. None of them takes the read that another has just begun
 // for too old, and asks for one more.
