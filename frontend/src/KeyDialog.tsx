@@ -1,5 +1,5 @@
 import { useContext, useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { Kind, problem, Reason, service, until, type Item, type Problem } from "./api";
+import { Kind, Reason, service, tried, until, type Item, type Problem } from "./api";
 import { AppContext } from "./context";
 import { Dialog } from "./Dialog";
 import { Field, Moment, reveal } from "./SecretDialog";
@@ -103,7 +103,7 @@ export function KeyDialog({ vault, doubts, unread, came, doubt, made, refresh, c
       (e) => {
         if (stop.signal.aborted) return;
         setBusy(false);
-        const why = problem(e);
+        const why = tried(e);
         setTrouble(why);
         if (why.reason !== Reason.Unsure) return;
         setAsked({ name });

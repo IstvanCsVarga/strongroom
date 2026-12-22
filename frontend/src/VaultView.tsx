@@ -1,7 +1,7 @@
 import type { CancellablePromise } from "@wailsio/runtime";
 import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { Target } from "./address";
-import { Kind, problem as explain, Reason, service, until, type Item, type Problem, type Saved, type Vault } from "./api";
+import { Kind, problem as explain, Reason, service, tried, until, type Item, type Problem, type Saved, type Vault } from "./api";
 import { ChangeDialog, complete, told, type Changing, type Report } from "./ChangeDialog";
 import { AppContext, noFiles } from "./context";
 import { ColumnsDialog } from "./ColumnsDialog";
@@ -311,7 +311,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
         seek((old) => (old && (old.kind === kind || kind === Kind.Certificate) && old.name.toLowerCase() === thing.toLowerCase() ? null : old));
       },
       (e) => {
-        const problem = explain(e);
+        const problem = tried(e);
         setRemoval({ item: gone, problem });
         if (problem.reason === Reason.Unsure) refresh();
         apart(gone, problem, "was deleted: it may be gone.", "was not deleted");
@@ -381,7 +381,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
       setNews({ text: `The key ${key} has a new version.` });
       return true;
     } catch (e) {
-      const problem = explain(e);
+      const problem = tried(e);
       setRenewing({ name: key, problem });
       // It may have worked all the same, or the key is not what the window shows any more.
       if ([Reason.Unsure, Reason.NotFound, Reason.Other].includes(problem.reason)) refresh();

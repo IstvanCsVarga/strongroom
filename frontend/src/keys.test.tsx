@@ -1109,6 +1109,42 @@ test("what goes wrong with a new version or a deletion while something else is o
   }
 });
 
+// What Go refuses comes with its reason, and has changed nothing. A crash in Go comes without one, and nobody knows
+// how far the change had come by then.
+test("what goes wrong without a word of Go's is no clear answer to a new key, a new version or a deletion", async () => {
+  const crash = () => new Error("runtime error: index out of range");
+  const user = await open("payments-prod", "signing");
+  await waitFor(() => expect(versions()).toHaveLength(2));
+  let read = reads();
+  go.NewKeyVersion.mockRejectedValueOnce(crash());
+  await user.click(details("signing").getByRole("button", { name: "New version" }));
+  expect((await details("signing").findByRole("alert")).textContent).toMatch(/^It is not clear whether that worked\s*The key may have a new version by now\. Look at its versions before you try again\.\s*Details\s*runtime error: index out of range$/);
+  expect(details("signing").getByRole("button", { name: "New version" }).getAttribute("aria-disabled")).toBe("true"); // until its versions are read
+  await waitFor(() => expect(reads()).toBe(read + 1));
+  for (const [called, label, call, may] of [
+    ["signing", "Delete key", go.DeleteKey, "The key may be gone"],
+    ["pay", "Delete certificate", go.DeleteCertificate, "The certificate may be gone"],
+    ["db-password", "Delete secret", go.DeleteSecret, "The secret may be gone"],
+  ] as const) {
+    await user.click(await row(called));
+    read = reads();
+    call.mockRejectedValueOnce(crash());
+    await user.click(await details(called).findByRole("button", { name: label }));
+    expect((await details(called).findByRole("alert")).textContent).toMatch(new RegExp(`^It is not clear whether that worked\\s*${may}\\..*runtime error: index out of range$`));
+    await waitFor(() => expect(reads()).toBe(read + 1));
+  }
+  await begin(user);
+  read = reads();
+  go.CreateKey.mockRejectedValueOnce(crash());
+  const arrive = slowly();
+  await user.click(create());
+  expect((await box().findByRole("alert")).textContent).toMatch(/^It is not clear whether that worked\s*The key may have been created\. Strongroom reads the vault again to see whether it is there\.\s*Details\s*runtime error: index out of range$/);
+  expect(create().getAttribute("aria-disabled")).toBe("true");
+  await waitFor(() => expect(reads()).toBe(read + 1));
+  await arrive();
+  await waitFor(() => expect(box().getByRole("alert").textContent).toMatch(/^The list has no such key/));
+});
+
 // The answer can take minutes. A button that does nothing until then does not look as if it worked.
 test("while a deletion or a new version is on its way, the buttons and the entries of other items say what they wait for", async () => {
   contents["payments-prod"].push(item(Kind.Key, "wrapping"));
