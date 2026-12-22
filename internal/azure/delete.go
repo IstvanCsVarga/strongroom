@@ -222,56 +222,71 @@ func protected(level *string) bool {
 	return level != nil && !strings.Contains(*level, "Purgeable")
 }
 
-// deletedItem has no name for what belonged to a certificate, which only comes
-// back with that.
-func deletedItem(id *string, managed *bool, deleted, until *time.Time, level *string) DeletedItem {
-	if value(managed) {
-		return DeletedItem{}
-	}
-	return DeletedItem{newItem("", id, nil).Name, value(deleted), until, protected(level)}
+// deletedItem says of what belonged to a certificate that it is managed. That
+// only comes back with the certificate.
+func deletedItem(id *string, managed *bool, deleted, until *time.Time, level *string) (DeletedItem, bool) {
+	return DeletedItem{newItem("", id, nil).Name, value(deleted), until, protected(level)}, value(managed)
 }
 
-func deletedSecret(p *azsecrets.DeletedSecretProperties) DeletedItem {
+func deletedSecret(p *azsecrets.DeletedSecretProperties) (DeletedItem, bool) {
 	return deletedItem((*string)(p.ID), p.Managed, p.DeletedDate, p.ScheduledPurgeDate, value(p.Attributes).RecoveryLevel)
 }
 
-func deletedKey(p *azkeys.DeletedKeyProperties) DeletedItem {
+func deletedKey(p *azkeys.DeletedKeyProperties) (DeletedItem, bool) {
 	return deletedItem((*string)(p.KID), p.Managed, p.DeletedDate, p.ScheduledPurgeDate, value(p.Attributes).RecoveryLevel)
 }
 
-func deletedCertificate(p *azcertificates.DeletedCertificateProperties) DeletedItem {
+func deletedCertificate(p *azcertificates.DeletedCertificateProperties) (DeletedItem, bool) {
 	return deletedItem((*string)(p.ID), nil, p.DeletedDate, p.ScheduledPurgeDate, value(p.Attributes).RecoveryLevel)
 }
 
 // deleted reads every page of what is deleted. With a context from ForChange
-// each page has two minutes.
-func deleted[P, T any](ctx context.Context, path string, pages *runtime.Pager[P], items func(P) []*T, item func(*T) DeletedItem) ([]DeletedItem, error) {
-	all := []DeletedItem{}
+// each page has two minutes. Azure's answer is a list, an empty one where
+// nothing is deleted, and each entry says what it is about. The SDK also takes
+// an answer without a list, and an entry that says nothing: unread tells that
+// there was one, so that what came back does not say what is deleted. What
+// belonged to a certificate is left out, which is no such entry.
+func deleted[P, T any](ctx context.Context, path string, pages *runtime.Pager[P], items func(P) []*T, item func(*T) (DeletedItem, bool)) (all []DeletedItem, unread bool, err error) {
+	all = []DeletedItem{}
 	ctx = context.WithValue(ctx, pathKey{}, path)
 	for pages.More() {
 		page, err := inTime(ctx, pages.NextPage)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		for _, t := range items(page) {
+		entries := items(page)
+		unread = unread || entries == nil
+		for _, t := range entries {
 			if t == nil {
+				unread = true
 				continue
 			}
-			if d := item(t); d.Name != "" {
+			switch d, managed := item(t); {
+			case d.Name == "":
+				unread = true
+			case !managed:
 				all = append(all, d)
 			}
 		}
 	}
 	slices.SortStableFunc(all, func(a, b DeletedItem) int { return b.Deleted.Compare(a.Deleted) })
-	return all, nil
+	return all, unread, nil
 }
 
 // DeletedItems lists what is deleted of one kind and can be brought back, the
 // last one that was deleted first.
 func (c *Client) DeletedItems(ctx context.Context, vault string, kind Kind) ([]DeletedItem, error) {
+	all, _, err := c.deletedItems(ctx, vault, kind)
+	return all, err
+}
+
+// deletedItems is DeletedItems for what goes by the things that the list does
+// not have: unread tells that Azure's answer was not all a list as it sends
+// one, as deleted says.
+func (c *Client) deletedItems(ctx context.Context, vault string, kind Kind) (all []DeletedItem, unread bool, err error) {
 	v, err := c.open(vault)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	path := "/deleted" + string(kind) + "s"
 	switch kind {
@@ -286,7 +301,7 @@ func (c *Client) DeletedItems(ctx context.Context, vault string, kind Kind) ([]D
 			return p.Value
 		}, deletedCertificate)
 	}
-	return nil, fmt.Errorf("unknown kind %q", kind)
+	return nil, false, fmt.Errorf("unknown kind %q", kind)
 }
 
 // Deleted returns something that can be brought back, or an error if
@@ -399,13 +414,14 @@ func (c *Client) Purge(ctx context.Context, vault string, kind Kind, name string
 	}
 	// Azure's yes to this has no words, so it cannot say what it is about, and
 	// anything could pass for it. Only the list that the user has read tells
-	// whether the item is gone, and a look that fails says nothing about it.
+	// whether the item is gone. A look that fails says nothing about it, and
+	// neither does an answer that is not all a list as Azure sends it.
 	looking, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
 	listed, there := false, true
 	settle(looking, func() bool {
-		now, err := c.DeletedItems(looking, vault, kind)
-		if err != nil {
+		now, unread, err := c.deletedItems(looking, vault, kind)
+		if err != nil || unread {
 			return false
 		}
 		listed = true
