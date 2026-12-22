@@ -1,5 +1,5 @@
 import type { CancellablePromise } from "@wailsio/runtime";
-import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ActivateDialog } from "./ActivateDialog";
 import type { Target } from "./address";
 import { Kind, problem as explain, Reason, service, until, type Eligibility, type Item, type Saved, type Vault } from "./api";
@@ -329,6 +329,15 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     app.explain(name, forCopy);
     return () => app.explain(name);
   }, [which]);
+  // The dialog gives the keyboard back to the button that has offered the role, and that button goes with the
+  // refusal of the value. The keyboard would go on to what is next to it, which copies and shows the value, and
+  // nobody has pressed a key for that: Enter may still be down from the request, or come down once more for it.
+  // So the keyboard goes to a button that stays, and that reads no value. That is before anything else happens,
+  // so no key gets to the buttons of the value in between.
+  const [parked, park] = useState(0); // how often the keyboard was taken there
+  useLayoutEffect(() => {
+    if (parked) reload.current?.focus();
+  }, [parked]);
   // A role that is active takes Azure a while as well, and Go has said so in its own words. The wait is for what
   // that role opens. Without Go's words, only the vault knows whether a role is active.
   const activated = (says?: string, opens: Kind[] = [], values = false) => {
@@ -340,6 +349,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     if (says && values) {
       setDue(Date.now() + patience);
       if (app.uncopied?.vault === name) app.forget();
+      park((n) => n + 1);
     }
     // No value comes by itself, however long anybody waits: a value only goes to the window when the user asks
     // for it. So the window says what is left to do.

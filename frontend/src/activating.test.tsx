@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { expect, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { Kind, Outcome, Place, Reason, Refusal, type Activation, type Eligibility, type EligibleRole, type Problem } from "./api";
 import { date } from "./format";
 import { ada, cancelled, contents, days, go, item, next, role, trouble, vault } from "./test/go";
@@ -1857,6 +1857,79 @@ test("once Azure lets the role work, the value comes when it is asked for again"
   await show(user);
   expect(await details().findByText("hunter2")).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+/** handsBack gives the test a dialog as browsers have it: it takes the keyboard, and gives it back when it closes to what had it before, if that is still there. */
+function handsBack() {
+  const { showModal, close } = HTMLDialogElement.prototype;
+  const had = new WeakMap<HTMLDialogElement, Element | null>();
+  HTMLDialogElement.prototype.showModal = function () {
+    had.set(this, document.activeElement);
+    showModal.call(this);
+    this.querySelector<HTMLElement>("input, select, button")?.focus();
+  };
+  HTMLDialogElement.prototype.close = function () {
+    close.call(this);
+    const before = had.get(this);
+    if (before?.isConnected) (before as HTMLElement).focus();
+  };
+  onTestFinished(() => void Object.assign(HTMLDialogElement.prototype, { showModal, close }));
+}
+
+/** key presses Enter where the keyboard is: a button is pressed when the key goes down, and again and again while it is held. */
+const key = (repeat: boolean) => {
+  const on = document.activeElement!;
+  if (fireEvent.keyDown(on, { key: "Enter", code: "Enter", repeat })) fireEvent.click(on);
+};
+
+// The dialog gives the keyboard back to the button that has offered the role, and that button goes with its
+// refusal. What is next to it copies and shows the value, and nobody has pressed a key for that.
+test.each([
+  ["Azure says that the role is active", became(Outcome.Active, active)],
+  ["Azure says that it was active already", became(Outcome.Refused, already, Refusal.AlreadyActive)],
+])("when %s for the values, the keyboard goes to a button that reads no value, and no key copies or shows one", async (_, outcome) => {
+  handsBack();
+  await closed();
+  const offered = await offer();
+  act(() => offered.focus());
+  key(false);
+  const sent = request();
+  act(() => send().focus());
+  key(false);
+  key(true);
+  expect(go.ActivateRole).toHaveBeenCalledOnce();
+  await sent.answer(outcome);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(panel().getByRole("button", { name: "Refresh" }));
+  // The key is still down, and then it is pressed once more.
+  const reads = go.Items.mock.calls.length;
+  key(true);
+  key(false);
+  await later(1000);
+  expect(go.Items.mock.calls.length).toBeGreaterThan(reads); // the lists were read again, and nothing else
+  expect(go.Copy).not.toHaveBeenCalled();
+  expect(go.Reveal).toHaveBeenCalledOnce();
+  expect(details().getByRole("img", { name: "Hidden value" })).toBeTruthy();
+});
+
+test("the keyboard goes there as well when the role was offered where the bar says that a copy is refused", async () => {
+  handsBack();
+  await uncopied([narrow]);
+  const offered = await offer();
+  act(() => offered.focus());
+  key(false);
+  const sent = request();
+  act(() => send().focus());
+  key(false);
+  key(true);
+  await sent.answer(became(Outcome.Active, active));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(panel().getByRole("button", { name: "Refresh" }));
+  key(true);
+  key(false);
+  await later(1000);
+  expect(go.Copy).toHaveBeenCalledOnce();
+  expect(go.Reveal).not.toHaveBeenCalled();
 });
 
 // The vault says its own words while it waits for such a role. Once its list is open, a value is another matter.
