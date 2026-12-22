@@ -205,8 +205,9 @@ func TestAnAnswerThatIsNotAllOfTheListOfVaults(t *testing.T) {
 				return true
 			}
 			client, _ := connect(az)
-			vaults, err := client.Vaults(tell.read(t.Context()))
-			p := Explain(err)
+			ctx := tell.read(t.Context())
+			vaults, err := client.Vaults(ctx)
+			p := Explain(Unsent(ctx, err))
 			switch {
 			case tt.says == "" && (p != nil || vaults == nil || len(vaults) != tt.vaults):
 				t.Errorf("%s, %s: got %d vaults and %+v", name, who, len(vaults), p)
@@ -245,8 +246,8 @@ func TestAListOfVaultsThatDoesNotEnd(t *testing.T) {
 			return true
 		}
 		client, _ := connect(az)
-		vaults, err := client.Vaults(tt.read(ctx))
-		if p := Explain(err); vaults != nil || p == nil || p.Reason != Other || p.Message != tt.says || pages != maxVaultPages {
+		vaults, err := client.Vaults(ctx)
+		if p := Explain(Unsent(tt.read(ctx), err)); vaults != nil || p == nil || p.Reason != Other || p.Message != tt.says || pages != maxVaultPages {
 			t.Errorf("%s: got %d vaults and %+v after %d pages", name, len(vaults), p, pages)
 		}
 		giveUp()

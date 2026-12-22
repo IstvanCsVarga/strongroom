@@ -90,9 +90,14 @@ func (s *Service) LookInside(ctx context.Context, told int) (int, error) {
 		return 0, s.fail(c, errors.New("Strongroom is already looking inside the vaults"))
 	}
 	defer s.inside.Unlock()
+	// Whoever has signed in again meanwhile has the last look, which is not this one.
+	gone := errors.New("you have signed in again or signed out since, so this look has ended")
 	// If Azure does not even say which vaults there are, what the last look has
 	// found is worth more than nothing.
 	vaults, err := c.listVaults(ctx)
+	if err == errMeanwhile {
+		err = gone
+	}
 	if err != nil {
 		return 0, s.fail(c, err)
 	}
@@ -117,9 +122,8 @@ func (s *Service) LookInside(ctx context.Context, told int) (int, error) {
 	c.mu.Lock()
 	c.look.Running, c.look.At = false, &at
 	c.mu.Unlock()
-	// Whoever has signed in again meanwhile has the last look, which is not this one.
 	if now, _ := s.current(); now != c {
-		return 0, s.fail(c, errors.New("you have signed in again or signed out since, so this look has ended"))
+		return 0, s.fail(c, gone)
 	}
 	return len(vaults), nil
 }

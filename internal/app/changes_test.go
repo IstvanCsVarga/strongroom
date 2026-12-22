@@ -246,11 +246,11 @@ func TestVaultsWithoutTheList(t *testing.T) {
 
 // Whether the window may open a vault can take Azure's list of vaults, and the
 // window does not give up on that question. An answer to it that stalls would
-// keep the call for good, and with it the list from every other call of the
-// session, because Azure is asked for it by one call at a time. So each page
-// of that list has two minutes here as well. After them the user is asked
-// about a vault that nobody could look up, and the session reads its list
-// again for whoever wants it next.
+// keep the call for good, and with it every other call of the session that
+// waits for the list, because the session reads it once at a time. So each
+// page of that list has two minutes, whoever waits for it. After them the
+// user is asked about a vault that nobody could look up, and the session
+// reads its list again for whoever wants it next.
 func TestTheListForOpeningAVaultHasAnEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := start(t, "")
@@ -285,7 +285,7 @@ func TestTheListForOpeningAVaultHasAnEnd(t *testing.T) {
 		if len(f.questions) != 1 || !strings.Contains(f.questions[0].Text, "cannot tell") {
 			t.Errorf("asked %+v", f.questions)
 		}
-		// The window's own list waits for no call that has stalled.
+		// The window's own list is read anew, and waits for nothing that has stalled.
 		window, stop := context.WithTimeout(t.Context(), time.Hour)
 		defer stop()
 		from = time.Now()
@@ -295,6 +295,89 @@ func TestTheListForOpeningAVaultHasAnEnd(t *testing.T) {
 		giveUp()
 		<-ended
 	})
+}
+
+// counted is an Azure that notes how many lists of vaults it is asked for at
+// the same time.
+type counted struct {
+	http.RoundTripper
+	mu        sync.Mutex
+	now, most int
+}
+
+func (c *counted) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.Contains(r.URL.Path, "ResourceGraph") {
+		c.mu.Lock()
+		c.now++
+		c.most = max(c.most, c.now)
+		c.mu.Unlock()
+		defer func() {
+			c.mu.Lock()
+			c.now--
+			c.mu.Unlock()
+		}()
+	}
+	return c.RoundTripper.RoundTrip(r)
+}
+
+// Whether Azure lists a vault is Azure's to say, and what the window asks for
+// meanwhile changes nothing of it. The window can ask for the list of vaults
+// as often as it likes, and give each call up when it likes. Azure still
+// answers with whole lists, none of them has the vault, and so the user reads
+// that Azure does not list it, and not that nobody could tell. The session
+// reads that list, one read at a time: no call keeps it from the question, and
+// none ends it.
+func TestWhatTheWindowAsksForDoesNotChangeTheQuestion(t *testing.T) {
+	const doesNotList = "Azure does not list this vault among yours. Open it only if you know it: whoever runs a vault can see who asks it for what."
+	for how, asks := range map[string]func(*testing.T, *fixture){
+		// A thousand calls after the first list, each of which waits for its own.
+		"calls that wait": func(t *testing.T, f *fixture) {
+			if vaults, err := f.Vaults(t.Context()); err != nil || len(vaults) != 2 {
+				t.Fatalf("got %v, %v", vaults, err)
+			}
+			for range 1000 {
+				go func() { _, _ = f.Vaults(t.Context()) }()
+			}
+			synctest.Wait()
+		},
+		// 700 calls from the sign-in on, each given up 190 ms after the one
+		// before it, and Azure takes 200 ms for a list.
+		"calls that are given up before Azure answers": func(t *testing.T, f *fixture) {
+			for n := range 700 {
+				ctx, giveUp := context.WithTimeout(t.Context(), time.Duration(n+1)*190*time.Millisecond)
+				go func() {
+					defer giveUp()
+					_, _ = f.Vaults(ctx)
+				}()
+				synctest.Wait() // so that they wait in this order
+			}
+		},
+	} {
+		t.Run(how, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := start(t, "")
+				f.azure.Delay = 200 * time.Millisecond
+				az := &counted{RoundTripper: f.azure}
+				f.o.HTTP = egress.New(az)
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				asks(t, f)
+				f.answer = func(Question) bool { return false }
+				from := time.Now()
+				if ok, err := f.AllowVault(t.Context(), "evil-vault"); ok || err != nil {
+					t.Errorf("got %v, %v", ok, err)
+				}
+				if took := time.Since(from); len(f.questions) != 1 || f.questions[0].Text != doesNotList || took > time.Minute {
+					t.Errorf("after %v: asked %+v", took, f.questions)
+				}
+				time.Sleep(time.Hour) // every call has ended then
+				if az.most != 1 {
+					t.Errorf("Azure was asked for %d lists of vaults at the same time", az.most)
+				}
+			})
+		})
+	}
 }
 
 // An answer that is not all of Azure's list of vaults is no list: Strongroom
@@ -953,8 +1036,8 @@ func TestACallThatIsOverAsksNothing(t *testing.T) {
 		}
 	}
 	// The window may open a vault that Azure lists. A call that is given up
-	// while another one reads that list does not wait for it, so it does not
-	// know whether the vault is in it, and that is nothing to ask the user.
+	// while that list is on its way does not wait for it, so it does not know
+	// whether the vault is in it, and that is nothing to ask the user.
 	f := start(t, "")
 	asked, let := make(chan struct{}), make(chan struct{})
 	f.o.HTTP = egress.New(slow{f.azure, "ResourceGraph", sync.OnceFunc(func() { close(asked) }), let})

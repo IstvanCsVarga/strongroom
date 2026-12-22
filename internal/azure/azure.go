@@ -99,10 +99,23 @@ const vaultQuery = `resources
 // on and on from keeping Strongroom, and a change that waits for the list.
 const maxVaultPages = 1000
 
+// These are what Vaults says where Azure has sent no list of the vaults in
+// time. Unsent adds what that means for a change that has waited for it.
+var (
+	errNoAnswer = &finding{Unreachable, "Azure did not answer in time"}
+	errNoList   = &finding{Intercepted, "what came back for the list of your vaults is not a list as Azure sends it"}
+	errPart     = &finding{Other, "Azure sent only a part of the list of your vaults, and no way to read the rest"}
+	errNoEnd    = &finding{Other, "Azure's list of your vaults did not end"}
+)
+
 // Vaults lists every vault in the tenant that the user can see, by name. Azure
 // leaves out vaults where the user has only data roles, such as Key Vault
-// Secrets User. With a context from ForChange each page of the list has two
-// minutes. The list has maxVaultPages pages at most.
+// Secrets User.
+//
+// A session reads this list for all its calls that wait for it, and a call
+// that is given up does not end the read. So the read ends by itself: each
+// page of the list has two minutes, and the list has maxVaultPages pages at
+// most.
 //
 // Whoever gets the list goes by the vaults that it has and by those that it
 // does not have. So it is all of the list or an error. A page without a list
@@ -121,23 +134,23 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 	if err != nil {
 		return nil, err
 	}
-	// A change that waits for the list hears that it was not sent.
-	forChange := ""
-	if ctx.Value(forChangeKey{}) != nil {
-		forChange = ", so the change was not sent"
-	}
 	vaults, sent := []Vault{}, int64(0) // sent counts the rows as they came
 	options := &armresourcegraph.QueryRequestOptions{ResultFormat: new(armresourcegraph.ResultFormatObjectArray)}
 	for pages := 1; ; pages++ {
-		page, err := inTime(ctx, func(ctx context.Context) (armresourcegraph.ClientResourcesResponse, error) {
-			return graph.Resources(ctx, armresourcegraph.QueryRequest{Query: new(vaultQuery), Options: options}, nil)
-		})
+		page, err := func() (armresourcegraph.ClientResourcesResponse, error) {
+			ctx, cancel := context.WithTimeout(ctx, patience)
+			defer cancel()
+			page, err := graph.Resources(ctx, armresourcegraph.QueryRequest{Query: new(vaultQuery), Options: options}, nil)
+			if err != nil && ctx.Err() == context.DeadlineExceeded {
+				err = errNoAnswer
+			}
+			return page, err
+		}()
 		if err != nil {
 			return nil, err
 		}
-		noList := &finding{Intercepted, "what came back for the list of your vaults is not a list as Azure sends it" + forChange}
 		if page.Data == nil {
-			return nil, noList
+			return nil, errNoList
 		}
 		raw, err := json.Marshal(page.Data)
 		if err != nil {
@@ -158,14 +171,14 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 		if page.SkipToken == nil || *page.SkipToken == "" {
 			switch total, cut := page.TotalRecords, value(page.ResultTruncated); {
 			case total != nil && sent < *total, total == nil && cut == armresourcegraph.ResultTruncatedTrue:
-				return nil, errors.New("Azure sent only a part of the list of your vaults, and no way to read the rest" + forChange)
+				return nil, errPart
 			case total == nil && cut != armresourcegraph.ResultTruncatedFalse:
-				return nil, noList
+				return nil, errNoList
 			}
 			break
 		}
 		if pages == maxVaultPages {
-			return nil, errors.New("Azure's list of your vaults did not end" + forChange)
+			return nil, errNoEnd
 		}
 		options.SkipToken = page.SkipToken
 	}
@@ -175,13 +188,18 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 	return vaults, nil
 }
 
-// Wait is for a call that needs a list while another call reads it, and waits
-// for that one first. With a context from ForChange the wait has two minutes,
-// as a page of the list has, and its error says so if they are over: the list
-// has not come in time then either.
-func Wait(ctx context.Context, wait func(context.Context) error) error {
-	_, err := inTime(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, wait(ctx) })
-	return err
+// Unsent is for the error of Vaults, and a call that has waited for that list
+// with a context from ForChange: where Azure has sent no list in time, the
+// call hears as well that its change was not sent.
+func Unsent(ctx context.Context, err error) error {
+	none, _ := err.(*finding)
+	if ctx.Value(forChangeKey{}) == nil || !slices.Contains([]*finding{errNoAnswer, errNoList, errPart, errNoEnd}, none) {
+		return err
+	}
+	if none == errNoAnswer {
+		return errLate // which says the same, and Late knows it
+	}
+	return &finding{none.reason, none.message + ", so the change was not sent"}
 }
 
 var (

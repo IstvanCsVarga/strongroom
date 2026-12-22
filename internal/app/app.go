@@ -251,6 +251,7 @@ func (s *Service) refuse(wish int, p *Problem) (State, error) {
 func (s *Service) change(c *connection) {
 	if s.conn != nil {
 		s.conn.keep(nil) // a file that was chosen for an import goes with its session
+		s.conn.leave()   // and so does what it still reads of Azure's list of vaults
 	}
 	s.conn = c
 	s.changes++

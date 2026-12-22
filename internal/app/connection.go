@@ -22,8 +22,10 @@ type connection struct {
 	session *auth.Session
 	azure   *azure.Client
 
-	// listing is full while Azure is asked for its list of vaults: see turn.
-	listing chan struct{}
+	// ctx is over when the session is, and leave ends it. What the session
+	// reads for all its calls is read with it: see readVaults.
+	ctx   context.Context
+	leave context.CancelFunc
 
 	creating   sync.Mutex // held while secrets are copied to another vault or imported from a file, and while several are deleted or switched
 	comparing  sync.Mutex // held while the values of two vaults are compared
@@ -31,6 +33,8 @@ type connection struct {
 	allowing   sync.Mutex // held from the look at the user's access policy until Azure has answered to its change
 
 	mu       sync.Mutex
+	listing  *listing // the read of Azure's list of vaults that is on its way, if one is
+	wanted   *listing // the read after that one, if a call waits for it
 	vaults   []azure.Vault
 	seen     map[string]bool                // every vault that was ever listed
 	open     map[string]*openList           // by vault and kind
@@ -54,11 +58,20 @@ type openList struct {
 	next string // stands for the page to get next; empty while getting one
 }
 
+// listing is one read of Azure's list of vaults. When it has ended, done is
+// closed, and it has the list or the reason why there is none.
+type listing struct {
+	done   chan struct{}
+	vaults []azure.Vault
+	err    error
+}
+
 func newConnection(s *auth.Session, client *http.Client) *connection {
 	c := &connection{
-		session: s, azure: azure.New(s.Credential(), client), listing: make(chan struct{}, 1),
+		session: s, azure: azure.New(s.Credential(), client),
 		seen: map[string]bool{}, open: map[string]*openList{}, texts: map[string]map[string][]string{}, roles: map[string]offered{},
 	}
+	c.ctx, c.leave = context.WithCancel(context.Background())
 	c.azure.Tenant = s.Tenant
 	return c
 }
@@ -80,64 +93,99 @@ func (c *connection) remember(old *connection) {
 	}
 }
 
+// listVaults returns Azure's list of vaults, from a read that began after the
+// call came. A list that is on its way then can be older than what the call
+// asks about, so the call waits for the next read, with every other call that
+// does.
+//
+// The session reads the list, and no call: one read at a time, see
+// readVaults. A call that is given up only stops waiting.
 func (c *connection) listVaults(ctx context.Context) ([]azure.Vault, error) {
-	if err := c.turn(ctx); err != nil {
-		return nil, err
-	}
-	defer func() { <-c.listing }()
-	return c.updateVaults(ctx)
-}
-
-// turn waits until no other call asks Azure for its list of vaults, and takes
-// c.listing. Whoever has it gives it back when Azure has answered. That can
-// take as long as the other call waits, so this one waits no longer than it
-// would for the list itself: until it is given up, and with a context from
-// azure.ForChange for two minutes. The other call goes on reading.
-func (c *connection) turn(ctx context.Context) error {
-	return azure.Wait(ctx, func(ctx context.Context) error {
-		select {
-		case c.listing <- struct{}{}:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	})
-}
-
-// updateVaults needs c.listing.
-func (c *connection) updateVaults(ctx context.Context) ([]azure.Vault, error) {
-	vaults, err := c.azure.Vaults(ctx)
-	if err != nil {
-		return nil, err
-	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.vaults = vaults
-	for _, v := range vaults {
-		c.seen[strings.ToLower(v.Name)] = true
+	l := c.wanted
+	if l == nil {
+		l = &listing{done: make(chan struct{})}
+		if c.listing == nil {
+			c.listing = l
+			go c.readVaults(l)
+		} else {
+			c.wanted = l
+		}
 	}
-	return vaults, nil
+	c.mu.Unlock()
+	return l.wait(ctx)
 }
 
-// lists tells whether Azure has listed the vault, now or before. If not, the
-// vault may be new, or the first list is still on its way.
+// wait returns what the read has brought when it has ended, or before that
+// if the call is given up. A call with a context from azure.ForChange hears
+// as well that its change was not sent, if Azure has sent no list.
+func (l *listing) wait(ctx context.Context) ([]azure.Vault, error) {
+	select {
+	case <-l.done:
+		return l.vaults, azure.Unsent(ctx, l.err)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// readVaults asks Azure for its list of vaults, and once more for as long as
+// a call waits for the read after this one. No call can end it. It ends by
+// itself, because each page has two minutes and the list has an end, as
+// azure.Vaults says: so nothing waits behind it for good. What it brings is
+// kept for the session, whoever still waits for it.
+//
+// If Azure sends no list, the calls that wait for the next read end with
+// this one: Azure has not answered them either.
+//
+// A read ends with its session, and what still comes for one that is over
+// is not kept.
+func (c *connection) readVaults(l *listing) {
+	for l != nil {
+		l.vaults, l.err = c.azure.Vaults(c.ctx)
+		c.mu.Lock()
+		if c.ctx.Err() != nil {
+			l.vaults, l.err = nil, errMeanwhile
+		}
+		if l.err == nil {
+			c.vaults = l.vaults
+			for _, v := range l.vaults {
+				c.seen[strings.ToLower(v.Name)] = true
+			}
+		}
+		next := c.wanted
+		if l.err != nil && next != nil {
+			next.err = l.err
+			close(next.done)
+			next = nil
+		}
+		close(l.done)
+		c.listing, c.wanted = next, nil
+		c.mu.Unlock()
+		l = next
+	}
+}
+
+// lists tells whether Azure has listed the vault, now or before. A list that
+// is on its way may have it, and that is enough for a yes. A no is from a
+// list that Azure was asked for after the call came: see listVaults.
 func (c *connection) lists(ctx context.Context, vault string) (bool, error) {
 	seen := func() bool {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		return c.seen[strings.ToLower(vault)]
 	}
+	c.mu.Lock()
+	l := c.listing
+	c.mu.Unlock()
+	if l != nil && !seen() {
+		if _, err := l.wait(ctx); err != nil {
+			return false, err
+		}
+	}
 	if seen() {
 		return true, nil
 	}
-	if err := c.turn(ctx); err != nil {
-		return false, err
-	}
-	defer func() { <-c.listing }()
-	if seen() {
-		return true, nil
-	}
-	_, err := c.updateVaults(ctx)
+	_, err := c.listVaults(ctx)
 	return seen(), err
 }
 
