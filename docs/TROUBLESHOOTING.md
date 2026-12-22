@@ -62,7 +62,7 @@ In Strongroom, sign out, choose **Use an app of your company**, and enter both. 
 
 **"This vault only takes private connections."** It has no public address, so only your company's network or VPN leads to it.
 
-**A key gets no new version, because "Strongroom cannot make a version like that".** A new version is like the current one: the same kind, the same size or curve and the same uses, switched on and valid at once. Strongroom makes none where the current version is switched off or not valid yet, can be exported or has a release policy, and none for a key in an HSM. Make that version in the Azure portal or with the Azure CLI, where you choose each of these yourself.
+**A key gets no new version.** A new version is like the current one: the same kind, the same size or curve and the same uses, switched on and valid at once. If the window says that "Strongroom cannot make a version like that", the current version is switched off or not valid yet, has a release policy, can be exported or can be used for nothing. If it says that the key "is a key of a kind that Strongroom does not make", the key is in an HSM, or it is neither an RSA key of 2048, 3072 or 4096 bits nor an EC key on the curve P-256, P-384 or P-521. Either way, make that version in the Azure portal or with the Azure CLI, where you choose each of these yourself.
 
 ## Networks and proxies
 
