@@ -256,6 +256,26 @@ func TestCopyNeedsToKnowWhatIsThere(t *testing.T) {
 			t.Errorf("%s: asked %+v, read %q, sent %q", vault, f.questions, f.values(), f.changes())
 		}
 	}
+	// An answer without a list does not say what a vault has either. All names
+	// would look free in the vault that the secrets go to, and no secret would
+	// seem to be in the one that they come from.
+	for _, vault := range []string{"payments-prod", "payments-dev"} {
+		f = signedIn(t)
+		f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/secrets" || !strings.HasPrefix(r.URL.Hostname(), vault+".") || r.Header.Get("Authorization") == "" {
+				return false
+			}
+			_, _ = w.Write([]byte(`{}`))
+			return true
+		}
+		got, err := f.CopySecrets(t.Context(), "payments-prod", names, "payments-dev", "")
+		if err != nil || got == nil || got.Problem == nil || got.Problem.Reason != azure.Intercepted || !reflect.DeepEqual(got, &Copied{Vault: vault, Problem: got.Problem}) {
+			t.Errorf("%s without a list: got %+v, %v", vault, got, err)
+		}
+		if len(f.questions) != 0 || len(f.values()) != 0 || len(f.changes()) != 0 {
+			t.Errorf("%s without a list: asked %+v, read %q, sent %q", vault, f.questions, f.values(), f.changes())
+		}
+	}
 	// The same after the yes, when the vaults are looked at once more.
 	f = signedIn(t)
 	f.answer = func(Question) bool {

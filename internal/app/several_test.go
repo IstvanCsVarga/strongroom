@@ -661,6 +661,20 @@ func TestSeveralOnlyAzureSaysWhatIsMissing(t *testing.T) {
 				t.Errorf("%s, %s: got %+v, want %+v; sent %q", name, what, got, tt.want, f.changes())
 			}
 		}
+
+		// An answer about the vault that has no list is not Azure's word either
+		// that the vault has none of these secrets.
+		f := signedIn(t)
+		f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/secrets" || r.Header.Get("Authorization") == "" {
+				return false
+			}
+			_, _ = w.Write([]byte(`{}`))
+			return true
+		}
+		if got, err := change.do(f, t.Context(), names); got != nil || reason(err) != azure.Intercepted || len(f.questions) != 0 || len(f.changes()) != 0 {
+			t.Errorf("%s, without a list of the vault: got %+v, %v; asked %+v, sent %q", name, got, err, f.questions, f.changes())
+		}
 	}
 }
 

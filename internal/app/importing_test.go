@@ -137,6 +137,26 @@ func TestImportLeavesOthersAlone(t *testing.T) {
 	}
 }
 
+// If nobody knows what the vault has, nothing is created there. An answer
+// without a list does not say it: every name in the file would look free.
+func TestImportNeedsToKnowWhatIsThere(t *testing.T) {
+	f := signedIn(t)
+	f.opens(t, "name,value\nAPI-key-29,new\nfresh,new\n")
+	f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/secrets" || r.Header.Get("Authorization") == "" {
+			return false
+		}
+		_, _ = w.Write([]byte(`{}`))
+		return true
+	}
+	if got, err := f.ImportSecrets(t.Context(), "payments-prod"); got != nil || reason(err) != azure.Intercepted {
+		t.Errorf("got %+v, %v", got, err)
+	}
+	if len(f.questions) != 0 || len(f.changes()) != 0 {
+		t.Errorf("asked %+v, sent %v", f.questions, f.changes())
+	}
+}
+
 // Azure keeps the names of deleted secrets, and does not say so before somebody
 // wants one. That must not end every import at the same place.
 func TestImportWithNamesOfDeletedSecrets(t *testing.T) {
