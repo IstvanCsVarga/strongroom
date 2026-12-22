@@ -41,7 +41,7 @@ test("people hear what was left as it is, and where an import has stopped", asyn
   await user.click(choose());
   const said = (await box().findByText("1 secret was created before it stopped at c.")).closest("[role=status]")!.textContent;
   expect(said).toMatch(/1 was there already and stays as it is: db-password\./);
-  expect(said).toMatch(/2 were left out, because deleted secrets have their names: old, older\./);
+  expect(said).toMatch(/2 were left out, because deleted secrets or certificates have their names: old, older\./);
   expect(said).toMatch(/2 were not tried: d, e\./);
   expect(box().getByRole("alert").textContent).toMatch(/may have been created/);
   // From here they can go on.

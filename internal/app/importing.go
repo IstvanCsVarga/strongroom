@@ -116,7 +116,7 @@ func (s *Service) ImportSecrets(ctx context.Context, vault string) (*Imported, e
 		q.Text += "\nAlready there, and left as they are: " + some(there) + "."
 	}
 	if len(kept) > 0 {
-		q.Text += "\nLeft out, because deleted secrets have these names: " + some(kept) + "."
+		q.Text += "\nLeft out, because deleted secrets or certificates have these names: " + some(kept) + "."
 	}
 	if odd == 1 {
 		q.Text += "\n1 value begins or ends with a space or a line break."

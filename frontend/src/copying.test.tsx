@@ -142,7 +142,7 @@ test("people hear what was left out and why, and where a copy has stopped", asyn
   await user.click(copy());
   const said = (await box().findByText("1 secret was copied to sandbox before it stopped at e in sandbox.")).closest("[role=status]")!.textContent;
   expect(said).toMatch(/1 was there already and stays as it is: b\./);
-  expect(said).toMatch(/2 were left out, because deleted secrets have their names: c, d\./);
+  expect(said).toMatch(/2 were left out, because deleted secrets or certificates have their names: c, d\./);
   expect(said).toMatch(/1 was left out, because it is disabled or belongs to a certificate: old-token\./);
   expect(said).toMatch(/2 are not in payments-prod any more: gone, lost\./);
   expect(said).toMatch(/2 were not tried: f, g\./);

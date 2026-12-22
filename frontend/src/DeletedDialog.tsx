@@ -125,8 +125,8 @@ export function DeletedDialog({ vault, back, close }: Props) {
             <div>
               <b>{name}</b>
               <span className="badge">{capital(kind)}</span>
-              <small title={`Deleted on ${moment(at)}`}>
-                Deleted {away(at)}
+              <small title={moment(at) && `Deleted on ${moment(at)}`}>
+                Deleted{moment(at) ? ` ${away(at)}` : ", Azure does not say when"}
                 {end && `, gone for good on ${date(end)}`}
               </small>
             </div>
@@ -135,7 +135,14 @@ export function DeletedDialog({ vault, back, close }: Props) {
                 Bring back
               </button>
               {!guarded && (
-                <button className="purge" aria-label={`Purge ${called({ kind, name })}`} aria-disabled={busy} onClick={() => purge({ kind, name, deleted: at })}>
+                // Go purges nothing without that time, so there is nothing to ask for.
+                <button
+                  className="purge"
+                  aria-label={`Purge ${called({ kind, name })}`}
+                  aria-disabled={busy || !moment(at)}
+                  title={moment(at) ? undefined : "Azure does not say when it was deleted, and only that tells it from another one of its name."}
+                  onClick={() => moment(at) && purge({ kind, name, deleted: at })}
+                >
                   Purge
                 </button>
               )}

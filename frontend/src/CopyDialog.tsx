@@ -164,7 +164,7 @@ export function CopyDialog({ vault, names, one, vaults, changed, close, ...first
               )}
               {deleted.length > 0 && (
                 <p>
-                  {deleted.length} {deleted.length === 1 ? "was left out, because a deleted secret has its name" : "were left out, because deleted secrets have their names"}: {some(deleted)}.
+                  {deleted.length} {deleted.length === 1 ? "was left out, because a deleted secret or certificate has its name" : "were left out, because deleted secrets or certificates have their names"}: {some(deleted)}.
                 </p>
               )}
               {left.length > 0 && (
