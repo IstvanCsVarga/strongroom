@@ -31,6 +31,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 
+	"github.com/IstvanCsVarga/strongroom/internal/auth"
 	"github.com/IstvanCsVarga/strongroom/internal/egress"
 	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
 )
@@ -1181,6 +1182,54 @@ func TestExplainResourceGraph(t *testing.T) {
 	_, err := client.Vaults(t.Context())
 	if got, want := Explain(err), "Query is invalid.\nFailed to resolve scalar expression named 'tags'\nPlease provide below info when asking for support: correlationId = 1."; got.Message != want {
 		t.Errorf("got %q, want %q", got.Message, want)
+	}
+}
+
+// A session keeps what Vaults returns for every call that waits for the list,
+// and each of them asks what went wrong. So an answer of Azure comes sorted,
+// as Strongroom's own error, and not as the SDK's, which reads the answer
+// again each time: many can ask it at once. It says what it said before. An
+// error that tells who has to sign in stays what it is.
+func TestTheListsErrorIsForManyReaders(t *testing.T) {
+	for name, tt := range map[string]struct {
+		status int
+		body   string
+		want   Problem
+	}{
+		"Azure's no":     {http.StatusForbidden, `{"error":{"code":"AuthorizationFailed","message":"not you"}}`, Problem{Reason: NotAllowed, Message: "not you"}},
+		"Azure is busy":  {http.StatusTooManyRequests, `{"error":{"code":"RateLimiting","message":"later"}}`, Problem{Reason: Throttled, Message: "later"}},
+		"a proxy's page": {http.StatusBadGateway, `<html>`, Problem{Reason: Other, Message: "something on the way, such as a proxy, answered 502 Bad Gateway"}},
+	} {
+		az := fakeazure.New(vault("myvault"))
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if !strings.Contains(r.URL.Path, "ResourceGraph") {
+				return false
+			}
+			w.WriteHeader(tt.status)
+			_, _ = w.Write([]byte(tt.body))
+			return true
+		}
+		client, _ := connect(az)
+		_, err := client.Vaults(t.Context())
+		if err == nil || errors.As(err, new(*azcore.ResponseError)) {
+			t.Errorf("%s: got the SDK's error: %T", name, err)
+		}
+		var readers sync.WaitGroup
+		for range 20 {
+			readers.Go(func() {
+				if got := Explain(err); got == nil || *got != tt.want {
+					t.Errorf("%s: got %+v, want %+v", name, got, tt.want)
+				}
+			})
+		}
+		readers.Wait()
+	}
+
+	need := &auth.SignInRequiredError{Err: errors.New("your sign-in has expired")}
+	client, cred := connect(fakeazure.New())
+	cred.err = need
+	if _, err := client.Vaults(t.Context()); !errors.Is(err, need) {
+		t.Errorf("who has to sign in: got %v", err)
 	}
 }
 

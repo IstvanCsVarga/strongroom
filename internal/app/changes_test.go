@@ -515,6 +515,33 @@ func TestCallsAtTheSameMomentShareOneRead(t *testing.T) {
 	}
 }
 
+// Azure's no to the list of vaults is one answer for every call that waits
+// for that read, and each of them sorts it for its window. The SDK's error is
+// not for that: it reads the answer again whenever it is asked what it says.
+// So what the session keeps of a read is Strongroom's own error, sorted once,
+// and all who wait read the same words. This is also for -race.
+func TestOneAnswerForAllWhoWait(t *testing.T) {
+	f := signedIn(t)
+	f.azure.Change(func() { f.azure.Delay = 20 * time.Millisecond })
+	f.lists(func(_ int, w http.ResponseWriter) { noList(w) })
+	for range 5 {
+		var calls sync.WaitGroup
+		for range 20 {
+			calls.Go(func() {
+				_, err := f.Vaults(t.Context())
+				if told := (failure{}); !errors.As(err, &told) || told.Reason != azure.NotAllowed || told.Message != "no list for you" {
+					t.Errorf("got %v", err)
+				}
+			})
+		}
+		calls.Wait()
+	}
+	_, err := f.conn.listVaults(t.Context())
+	if err == nil || errors.As(err, new(*azcore.ResponseError)) {
+		t.Errorf("all who wait get the SDK's error: %T", err)
+	}
+}
+
 // An answer that is not all of Azure's list of vaults is no list: Strongroom
 // does not say of a vault that Azure does not list it, which nobody knows
 // then, and a change that needs the list ends without a question.

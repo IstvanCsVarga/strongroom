@@ -129,6 +129,10 @@ var (
 //
 // A row whose name cannot be a vault's is left out, and an empty list is the
 // list of somebody who has no vault.
+//
+// The error is for all those calls as well, so Azure's no comes as Strongroom
+// has sorted it. Every other error is what it was: who has to sign in is told
+// by its type.
 func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 	graph, err := armresourcegraph.NewClient(c.cred, c.armOptions())
 	if err != nil {
@@ -146,6 +150,12 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 			}
 			return page, err
 		}()
+		// Every call that waits for this list asks what went wrong, and the
+		// SDK's error reads Azure's answer again each time it is asked. That is
+		// not for many at once, so the answer is sorted here, once.
+		if refused := (*azcore.ResponseError)(nil); errors.As(err, &refused) {
+			return nil, &retold{*explainResponse(refused)}
+		}
 		if err != nil {
 			return nil, err
 		}
