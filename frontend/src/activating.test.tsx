@@ -782,6 +782,25 @@ test("a role that is active for one kind does not end the wait for the firewall'
   expect(rows()).toHaveLength(5);
 });
 
+// A look without an answer says nothing about the role: the network was away for a moment, or Azure was busy.
+test.each([Reason.Unreachable, Reason.Throttled, Reason.Intercepted])("a look that Azure does not answer does not end the wait for a role: %s", async (reason) => {
+  const user = await asked();
+  go.ActivateRole.mockResolvedValueOnce(became(Outcome.Active, active));
+  go.EligibleRoles.mockResolvedValue({ roles: [wide], problem: null });
+  await user.click(send());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await later(1000);
+  keeps({ [Kind.Secret]: reason, [Kind.Key]: Reason.NoRole, [Kind.Certificate]: Reason.NoRole });
+  await later(10_100);
+  expect(panel().getByRole("status").textContent).toMatch(/Secrets are still missing/);
+  const looks = read(Kind.Secret);
+  await later(10_100);
+  expect(read(Kind.Secret)).toBe(looks + 1);
+  keeps({ [Kind.Key]: Reason.NoRole, [Kind.Certificate]: Reason.NoRole });
+  await later(10_100);
+  expect(rows()).toHaveLength(3);
+});
+
 test("waiting for an active role ends after ten minutes, with what there is to activate then", async () => {
   const user = await asked();
   go.ActivateRole.mockResolvedValueOnce(became(Outcome.Active, active));

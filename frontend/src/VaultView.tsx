@@ -14,7 +14,7 @@ import { moment } from "./format";
 import { enter, shortcut, useKeys, useLoad, useSearch, useWhen, type Loaded } from "./hooks";
 import * as Icon from "./icons";
 import { ImportDialog, some } from "./ImportDialog";
-import { id, kinds, named, plural, sorted, together, useItems, type Column, type Order } from "./items";
+import { id, kinds, named, plural, sorted, together, unanswered, useItems, type Column, type Order } from "./items";
 import type { At } from "./Menu";
 import { ProtectionDialog } from "./ProtectionDialog";
 import { SecretDialog, type Writing } from "./SecretDialog";
@@ -159,9 +159,10 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const [waits, setWaits] = useState<Partial<Record<Kind, Wait>>>({});
   const waitFor = (wait: Wait, of: Kind[]) => setWaits((old) => ({ ...old, ...Object.fromEntries(of.map((k) => [k, wait])) }));
   const awaited = kinds.filter((k) => Date.now() < (waits[k]?.until ?? 0));
+  // A look that Azure has not answered says nothing about the change, so the wait goes on through it.
   const late = (k: Kind) => {
     const { problem, busy, items } = lists[k];
-    return awaited.includes(k) && (problem ? problem.reason === waits[k]!.reason : busy && !items.length);
+    return awaited.includes(k) && (problem ? problem.reason === waits[k]!.reason || unanswered(problem) : busy && !items.length);
   };
   const waiting = kinds.some(late);
   const reading = kinds.some((k) => lists[k].busy);

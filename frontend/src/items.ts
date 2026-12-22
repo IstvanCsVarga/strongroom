@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Kind, problem, service, until, type Item, type Problem } from "./api";
+import { Kind, problem, Reason, service, until, type Item, type Problem } from "./api";
 
 export const kinds = [Kind.Secret, Kind.Key, Kind.Certificate];
 export const plural = { [Kind.$zero]: "All", [Kind.Secret]: "Secrets", [Kind.Key]: "Keys", [Kind.Certificate]: "Certificates" };
@@ -10,6 +10,9 @@ export const named = (these: Kind[]) => these.map((k) => plural[k].toLowerCase()
 export const id = (i: Item) => `${i.kind}/${i.name}`;
 
 export type List = { items: Item[]; problem?: Problem; busy: boolean };
+
+/** unanswered tells a problem that is no answer of Azure's about the vault: the network was away, Azure was busy, or something else answered for it. */
+export const unanswered = (p: Problem) => [Reason.Unreachable, Reason.Throttled, Reason.Intercepted].includes(p.reason);
 
 /**
  * useList reads all pages of a vault's secrets, keys or certificates, and again

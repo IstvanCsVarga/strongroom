@@ -858,6 +858,20 @@ test("a vault can open in parts", async () => {
   expect(screen.getByText("payments-prod is open now")).toBeTruthy();
 });
 
+test("a look that Azure does not answer does not end the wait for access", async () => {
+  go.Items.mockRejectedValue(trouble(Reason.NoRole));
+  const user = await open("payments-prod");
+  await user.click(await screen.findByRole("button", { name: "Give yourself access" }));
+  await screen.findByText(/You have the roles now/);
+  go.Items.mockRejectedValue(trouble(Reason.Unreachable)); // a moment without a network
+  await later(10_100);
+  expect(screen.getByText(/You have the roles now/)).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  go.Items.mockImplementation(async (name, kind) => ({ items: contents[name].filter((i) => i.kind === kind), next: "" }));
+  await later(10_100);
+  expect(rows()).toHaveLength(5);
+});
+
 test("a vault is not called empty while a part of it is missing", async () => {
   contents["payments-prod"] = [item(Kind.Secret, "db-password")];
   go.Items.mockRejectedValue(trouble(Reason.NoRole));
