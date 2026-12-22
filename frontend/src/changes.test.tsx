@@ -759,15 +759,19 @@ test("the button for editing stays where it is after a change", async () => {
   expect([button.isConnected, button.getAttribute("aria-disabled")]).toEqual([true, "false"]);
 });
 
-test("only secrets that people look after can be changed", async () => {
+// A key gets a version like its current one, which Go asks about. There is nothing to type for it.
+test("only secrets that people look after can be edited, and only they and keys get a new version", async () => {
   contents["payments-prod"].push(item(Kind.Secret, "left-behind", { managed: true }));
   const user = await open("payments-prod");
   for (const name of ["signing", "pay", "left-behind"]) {
     await user.click(await screen.findByRole("row", { name: new RegExp(`^${name}`) }));
     await screen.findByTitle(current);
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "New version" })).toBeNull();
+    expect(screen.queryAllByRole("button", { name: "New version" }), name).toHaveLength(name === "signing" ? 1 : 0);
   }
+  await user.click(await screen.findByRole("row", { name: /^signing/ }));
+  await user.click(screen.getByRole("button", { name: "New version" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 test("people who manage a vault can give themselves access, and it opens by itself", async () => {
