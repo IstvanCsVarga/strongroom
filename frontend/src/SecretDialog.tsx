@@ -180,14 +180,17 @@ export function SecretDialog({ vault, item, edit, older, saved, many, close }: P
   );
 }
 
-type FieldProps = { id: string; "aria-describedby"?: string };
+type FieldProps = { id: string; "aria-describedby"?: string; "aria-invalid"?: true };
 
-export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: (field: FieldProps) => ReactNode }) {
+/** Field is a field with its label, and with what is wrong with it, if anything, above its hint. A screen reader reads both with the field, and hears that it is wrong. */
+export function Field({ label, hint, error, children }: { label: string; hint?: ReactNode; error?: ReactNode; children: (field: FieldProps) => ReactNode }) {
   const id = useId();
+  const about = [error && `${id}error`, hint && `${id}hint`].filter(Boolean).join(" ");
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
-      {children({ id, "aria-describedby": hint ? `${id}hint` : undefined })}
+      {children({ id, "aria-describedby": about || undefined, "aria-invalid": error ? true : undefined })}
+      {error && <div id={`${id}error`}>{error}</div>}
       {hint && (
         <p id={`${id}hint`} className="hint">
           {hint}

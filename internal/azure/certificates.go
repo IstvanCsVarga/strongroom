@@ -139,6 +139,7 @@ const (
 	Cancelled  Making = "cancelled"   // somebody has stopped the making of it
 	InProgress Making = "in-progress" // Azure has said that it is still at it
 	Unseen     Making = "unseen"      // Azure has begun, and nobody has seen how far it is
+	Unshown    Making = "unshown"     // Azure has said that it is made, and has not shown it
 )
 
 // Creation is what has become of a certificate that Azure has said it makes.
@@ -158,7 +159,8 @@ type Creation struct {
 // and the error says so. After a yes, CreateCertificate looks how Azure gets
 // on until it says how that has ended, but not for good: see follow. Whatever
 // the looks say is a Creation and no error, also that nobody has seen how it
-// went, and none of them sends the request again.
+// went, or that Azure has made the certificate and has not shown it, and none
+// of them sends the request again.
 func (c *Client) CreateCertificate(ctx context.Context, vault string, spec CertificateSpec) (Creation, error) {
 	if err := CheckCertificate(spec); err != nil {
 		return Creation{}, err
@@ -174,7 +176,7 @@ func (c *Client) CreateCertificate(ctx context.Context, vault string, spec Certi
 	if err != nil {
 		return Creation{}, err
 	}
-	return v.follow(ctx, vault, spec.Name, request)
+	return v.follow(ctx, vault, spec.Name, request), nil
 }
 
 // free has an error if the vault has a certificate of that name, and if Azure
@@ -256,7 +258,10 @@ func pending(vault, name, id string) error {
 // which is the one of Azure's yes: it is about a request that somebody else
 // has made for a certificate of this name, before or after. After any other
 // answer nobody looks again: it would stay the same.
-func (v *vaultClient) follow(ctx context.Context, vault, name, request string) (Creation, error) {
+//
+// Once Azure says that the certificate is made, follow reads it. If Azure
+// does not show it then, or shows another one, it is Unshown.
+func (v *vaultClient) follow(ctx context.Context, vault, name, request string) Creation {
 	waiting, stop := context.WithTimeout(ctx, patience)
 	defer stop()
 	var now Creation
@@ -283,15 +288,16 @@ func (v *vaultClient) follow(ctx context.Context, vault, name, request string) (
 		return now.State != InProgress && now.State != Unseen
 	})
 	if now.State != Made {
-		return now, nil
+		return now
 	}
 	got, err := v.certificates.GetCertificate(waiting, name, "", nil)
 	now.Item = certificateItem(&azcertificates.CertificateProperties{ID: got.ID, Attributes: got.Attributes, Tags: got.Tags})
 	if err != nil || about(vault, Certificate, name, string(value(got.ID))) != nil || now.Item.Version == "" {
 		// It is there all the same, and nobody should ask for it once more.
-		return Creation{}, &finding{Other, "Azure has made " + name + ", but did not show it afterwards. Look at the certificates of " + vault + " once more"}
+		// An error would say that it has failed.
+		return Creation{State: Unshown}
 	}
-	return now, nil
+	return now
 }
 
 // why is what Azure says about a certificate that it could not make: the

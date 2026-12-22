@@ -157,6 +157,7 @@ func TestCreateCertificateSaysWhatBecameOfIt(t *testing.T) {
 		message string
 	}{
 		"it is there":         {"", "", "", azure.Made, "Azure has made the certificate new-cert."},
+		"it is not shown":     {"", "", `shown 403 {"error":{"code":"Forbidden","message":"not now"}}`, azure.Unshown, "Azure has made the certificate new-cert, but did not show it afterwards. Look at the certificates of payments-prod once more."},
 		"it fails":            {fakeazure.Fails, "", "", azure.Failed, "Azure could not make the certificate new-cert. It says: The issuer could not sign the certificate."},
 		"it fails at large":   {fakeazure.Fails, "<b>no</b>\r\n\u202eon\u200b " + strings.Repeat("x", 1000), "", azure.Failed, "Azure could not make the certificate new-cert. It says: <b>no</b> on " + strings.Repeat("x", 287) + "…"},
 		"it fails in silence": {fakeazure.Fails, " \u200b", "", azure.Failed, "Azure could not make the certificate new-cert, and does not say why."},
@@ -174,10 +175,12 @@ func TestCreateCertificateSaysWhatBecameOfIt(t *testing.T) {
 				f.azure.Ends = tt.ends
 				if tt.why != "" || tt.look != "" {
 					f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
-						if r.Header.Get("Authorization") == "" || !strings.HasSuffix(r.URL.Path, "/pending") {
+						// With "shown" in front, the answer is for the look at the certificate that Azure has made.
+						look, made := strings.CutPrefix(tt.look, "shown ")
+						if r.Header.Get("Authorization") == "" || r.Method != http.MethodGet || made != (r.URL.Path == "/certificates/new-cert/") || !made && !strings.HasSuffix(r.URL.Path, "/pending") {
 							return false
 						}
-						if status, body, _ := strings.Cut(tt.look, " "); tt.look != "" {
+						if status, body, _ := strings.Cut(look, " "); tt.look != "" {
 							w.WriteHeader(map[string]int{"200": 200, "403": 403, "404": 404, "503": 503}[status])
 							_, _ = w.Write([]byte(body))
 							return true
@@ -589,7 +592,9 @@ func TestDialogsForAFileDoNotComeBackAtOnce(t *testing.T) {
 			}
 			for range 100 {
 				for j, next := range ask {
-					if err := next(); reason(err) != azure.Other || !strings.Contains(err.Error(), "a moment ago") {
+					// The window keeps showing the file of a certificate that it has.
+					want := []azure.Reason{azure.NotNow, azure.Other}[j]
+					if err := next(); reason(err) != want || !strings.Contains(err.Error(), "a moment ago") {
 						t.Errorf("%d, and then %d at once: got %v", i, j, err)
 					}
 				}
@@ -608,6 +613,55 @@ func TestDialogsForAFileDoNotComeBackAtOnce(t *testing.T) {
 			t.Errorf("a second later: got %v after %d dialogs", err, dialogs)
 		}
 	})
+}
+
+// Strongroom opens no dialog for a file within a second of the last one, nor
+// while a question is open. Nobody has chosen anything then, so the file that
+// is kept stays. The window hears a reason of its own, by which it goes on
+// showing that file with its password: any other no to a choice can mean that
+// Strongroom keeps no file.
+func TestAFileDialogThatDoesNotOpenLeavesTheFileThatIsKept(t *testing.T) {
+	const vault = "payments-prod"
+	f := signedIn(t)
+	ctx := t.Context()
+	key, cert := signedFile(t, nil)
+	f.picks(t, "site.pfx", asPFX(t, key, cert, "hunter2"))
+	if _, err := f.ChooseCertificateFile(ctx, vault); err != nil {
+		t.Fatal(err)
+	}
+	file := f.kept()
+	dialogs := 0
+	f.o.OpenPath = func(string, ...string) (string, error) { dialogs++; return f.pick, nil }
+
+	f.asking.Lock() // a question is open
+	got, err := f.ChooseCertificateFile(ctx, vault)
+	f.asking.Unlock()
+	if got != nil || reason(err) != azure.NotNow || !strings.Contains(err.Error(), "another question") {
+		t.Errorf("while a question is open: got %+v, %v", got, err)
+	}
+	between = time.Hour // the last dialog has closed less than that ago
+	got, err = f.ChooseCertificateFile(ctx, vault)
+	between = 0
+	if got != nil || reason(err) != azure.NotNow || !strings.Contains(err.Error(), "a moment ago") {
+		t.Errorf("a moment after the last dialog: got %+v, %v", got, err)
+	}
+	if dialogs != 0 || file == nil || f.kept() != file {
+		t.Errorf("%d dialogs, and the file that is kept is %p, was %p", dialogs, f.kept(), file)
+	}
+	// It is still there for the import.
+	if got, err := f.ImportCertificate(ctx, vault, "imported", "hunter2"); err != nil || got == nil || got.Name != "imported" {
+		t.Errorf("the import afterwards: got %+v, %v", got, err)
+	}
+	// A dialog of the system that fails is another matter, and so is a file that Strongroom cannot use.
+	f.o.OpenPath = func(string, ...string) (string, error) { return "", os.ErrPermission }
+	if _, err := f.ChooseCertificateFile(ctx, vault); reason(err) != azure.Other {
+		t.Errorf("a dialog that fails: got %v", err)
+	}
+	f.picks(t, "notes.pfx", []byte("no certificate"))
+	f.o.OpenPath = func(string, ...string) (string, error) { return f.pick, nil }
+	if _, err := f.ChooseCertificateFile(ctx, vault); reason(err) != azure.Other || f.kept() != nil {
+		t.Errorf("a file that is none: got %v, and %p is kept", err, f.kept())
+	}
 }
 
 // A vault is the same one however its name is written, and so is the vault

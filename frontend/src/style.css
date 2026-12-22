@@ -496,7 +496,8 @@ button.quiet:hover {
 .filters bdi,
 .filters label small,
 .chosen bdi,
-.chosen small {
+.chosen small,
+.file bdi {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1535,6 +1536,10 @@ legend {
   flex-direction: column;
   gap: 4px;
 }
+/* What a chosen file is called. The name is cut within its line. */
+.file {
+  display: flex;
+}
 .typed {
   position: relative;
 }
@@ -1543,7 +1548,7 @@ legend {
   padding-right: 34px;
   font: 12px/18px var(--mono);
 }
-.typed textarea {
+.field textarea {
   display: block;
   height: auto;
   padding-block: 4px;
@@ -1581,9 +1586,11 @@ form > .buttons {
   border-top: 1px solid var(--line);
   background: var(--bg);
 }
+/* What the dialog says beside them can name a key, a certificate or a file, and such a name has no space. */
 form > .buttons p {
   margin-right: auto;
   color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 .choices {

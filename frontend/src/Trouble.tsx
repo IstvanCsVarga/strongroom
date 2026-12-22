@@ -10,7 +10,7 @@ type Help = { title: string; text: string; action?: Action };
 /** roleFor is what it takes to see things of a kind. */
 export const roleFor = (kind: Kind) => (kind === Kind.Key || kind === Kind.Certificate ? "Key Vault Reader" : "Key Vault Secrets User, or Key Vault Reader if you only need the names");
 
-/** Change is what was to happen to a secret, or to one of several, or the making of a key or of a new version of one. */
+/** Change is what was to happen to a secret, or to one of several, or the making of a key or a certificate, the import of a certificate, or a new version of a key. */
 type Change = "save" | "import" | "copy" | "delete" | "delete several" | "switch several" | "recover" | "purge" | "restore" | "make" | "renew";
 
 /** officer is the role that it takes to change, bring back and purge things of a kind. */
@@ -49,7 +49,8 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
           // A deletion and the making of a key or of a version of one also need what Go reads before it sends them, and
           // somebody may only lack that. Before a deletion Go lists the versions of the thing, and reads a certificate
           // itself as well. Before it makes a key it lists the versions of the name, and before a version it reads the key.
-          text: `The vault uses access policies, and they do not allow you this. Ask someone who manages it for the ${{ save: "permission Set", import: "permission Set", delete: kind === Kind.Certificate ? "permissions List, Get and Delete" : "permissions List and Delete", "delete several": "permission Delete", "switch several": "permission Set", recover: "permission Recover", purge: "permission Purge", restore: "permissions Get and Set", make: "permissions List and Create", renew: "permissions Get and Create" }[change]}${what === "secret" ? "" : ` for ${plural(kind)}`}.`,
+          // Before Azure makes or imports a certificate, Go lists the versions of the name as well.
+          text: `The vault uses access policies, and they do not allow you this. Ask someone who manages it for the ${{ save: "permission Set", import: kind === Kind.Certificate ? "permissions List and Import" : "permission Set", delete: kind === Kind.Certificate ? "permissions List, Get and Delete" : "permissions List and Delete", "delete several": "permission Delete", "switch several": "permission Set", recover: "permission Recover", purge: "permission Purge", restore: "permissions Get and Set", make: "permissions List and Create", renew: "permissions Get and Create" }[change]}${what === "secret" ? "" : ` for ${plural(kind)}`}.`,
         };
       return {
         title: "You don't have access to this",
@@ -84,7 +85,10 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
           (change
             ? {
                 save: "The secret may have been saved. Cancel to see what the vault has now, or try again.",
-                import: "The secret may have been created. To make sure and to go on, import the file once more: what is there by then stays as it is.",
+                import:
+                  kind === Kind.Certificate
+                    ? "The certificate may have been imported. Strongroom reads the vault again to see whether it is there."
+                    : "The secret may have been created. To make sure and to go on, import the file once more: what is there by then stays as it is.",
                 copy: `The secret may have been created in ${vault || "the other vault"}. To make sure and to go on, copy once more: what is there by then stays as it is.`,
                 delete: `The ${what} may be gone. If it is still in the list in a minute, try again.`,
                 "delete several": "That secret may be gone. Strongroom does not try again by itself. If it is still in the list in a minute, delete it again.",
@@ -92,7 +96,7 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
                 recover: `The ${what} may be back. Close this to see what the vault has now, or try again.`,
                 purge: `The ${what} may be purged. If it is still in the list in a minute, try again.`,
                 restore: "A copy of this version may be the current one by now. Look at the versions before you try again.",
-                make: "The key may have been created. Strongroom reads the vault again to see whether it is there.",
+                make: `The ${what} may have been created. Strongroom reads the vault again to see whether it is there.`,
                 renew: "The key may have a new version by now. Look at its versions before you try again.",
               }[change]
             : "Azure may have made the change, or a part of it. You can safely try again."),
@@ -120,8 +124,8 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
               : "Somebody may have deleted it. Refresh the vault to see what is left.",
       };
     case Reason.Exists:
-      // Go says which key has the name, and what to do about that one. It can be the key of a certificate.
-      if (kind === Kind.Key) return { title: "There is a key with this name already", text: `${sentence(p.message, vault, name)}.` };
+      // Go says which key or certificate has the name, and what to do about that one. It can be the key of a certificate.
+      if (kind !== Kind.Secret) return { title: `There is a ${kind} with this name already`, text: `${sentence(p.message, vault, name)}.` };
       return {
         title: "There is a secret with this name already",
         text: "Choose another name. To change the one that is there, open it and add a version.",

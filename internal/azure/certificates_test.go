@@ -632,8 +632,9 @@ func TestAYesToANewCertificateSaysWhichOne(t *testing.T) {
 }
 
 // Azure can say that a certificate is made and not show it, or show another
-// one. Then it is made all the same, and that is what the error says: nobody
-// should make it again.
+// one. Then it is made all the same. That is no error, which would say that
+// it has failed: it is Unshown, without the certificate, and nobody should
+// make it again.
 func TestACertificateThatIsMadeAndNotShown(t *testing.T) {
 	for name, answer := range map[string]string{
 		"a no":            `403 {"error":{"code":"Forbidden","message":"not now"}}`,
@@ -654,8 +655,8 @@ func TestACertificateThatIsMadeAndNotShown(t *testing.T) {
 		}
 		client, _ := connect(az)
 		got, err := client.CreateCertificate(t.Context(), "myvault", wanted(nil))
-		if p := Explain(err); p == nil || p.Reason == Unsure || !strings.Contains(p.Message, "Azure has made new") || got.State != "" || len(v.Certificates) != 1 {
-			t.Errorf("%s: got %+v, %+v", name, got, p)
+		if err != nil || got.State != Unshown || !reflect.DeepEqual(got.Item, Item{}) || got.Why != "" || len(v.Certificates) != 1 {
+			t.Errorf("%s: got %+v, %v", name, got, err)
 		}
 	}
 }

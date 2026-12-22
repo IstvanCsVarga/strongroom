@@ -3,7 +3,7 @@ import { vi, type Mock } from "vitest";
 import { Verdict, type Compared } from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/app/models";
 import type * as Real from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/app/service";
 import { Method } from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/auth/models";
-import { Kind, Place, Reach, Reason, Setting } from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
+import { Kind, Making, Place, Reach, Reason, Setting } from "../../bindings/github.com/IstvanCsVarga/strongroom/internal/azure/models";
 import type { EligibleRole, Item, Look, Problem, State, Vault } from "../api"; // api itself needs this file
 
 type Service = {
@@ -180,10 +180,19 @@ const company: Service = {
     contents[vault] = contents[vault].map((i) => (i.kind === Kind.Key && i.name === name ? made : i));
     return { ...made, version: "3".repeat(32) };
   },
-  // Whoever asks for one of these all the same says no.
-  CreateCertificate: async () => null,
-  ChooseCertificateFile: async () => null,
-  ImportCertificate: async () => null,
+  // The made-up Azure makes a certificate at once, and Go says so in its own words.
+  CreateCertificate: async (vault, { name }) => {
+    const made = item(Kind.Certificate, name, { version: "3".repeat(32), created: days(0), updated: days(0) });
+    contents[vault] = [...contents[vault], made];
+    return { outcome: Making.Made, item: made, message: `Azure has made the certificate ${name}.` };
+  },
+  // Whoever is asked for a file chooses one that needs a password, and every password opens it.
+  ChooseCertificateFile: async () => ({ file: "tls.pfx", kind: "pfx", needsPassword: true }),
+  ImportCertificate: async (vault, name) => {
+    const made = item(Kind.Certificate, name, { version: "3".repeat(32), created: days(0), updated: days(0) });
+    contents[vault] = [...contents[vault], made];
+    return made;
+  },
   ImportSecrets: async (vault) => {
     const created = ["smtp-login", "smtp-password"];
     contents[vault] = [...contents[vault], ...created.map((name) => item(Kind.Secret, name))];
