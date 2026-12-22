@@ -67,8 +67,8 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 	}
 	defer c.end()
 	// Nobody can give up on a copy. So if the session has to ask Azure for its
-	// list of vaults first, each page of that list has two minutes. The list
-	// has an end as well, for whoever reads it: see azure.Vaults.
+	// list of vaults first, the copy waits two minutes at most for that: see
+	// azure.Wait.
 	if err := s.may(azure.ForChange(ctx), c, from); err != nil {
 		return nil, err
 	}
@@ -100,7 +100,7 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 	// them. So it has to be one that Azure lists for the user now, and the
 	// question names it as Azure does. What Azure has listed before is not
 	// enough, and neither is a yes to open a vault. Nobody can give up on a
-	// copy, so each page of that list has two minutes.
+	// copy, so it waits two minutes at most for that list.
 	vaults, err := c.listVaults(azure.ForChange(ctx))
 	if err != nil {
 		return nil, s.fail(c, err)

@@ -102,9 +102,9 @@ func (s *Service) AllowVault(ctx context.Context, vault string) (bool, error) {
 	if err := azure.CheckVault(vault); err != nil {
 		return false, s.fail(c, err)
 	}
-	// The window does not give up on this. It ends all the same: each page of
-	// Azure's list of vaults has two minutes, whoever waits for it.
-	listed, err := s.allowed(ctx, c, vault)
+	// The window does not give up on this, as on many a change. So it waits
+	// as a change does: two minutes at most for Azure's list of vaults.
+	listed, err := s.allowed(azure.ForChange(ctx), c, vault)
 	if listed {
 		return true, nil
 	}
@@ -133,9 +133,9 @@ func (s *Service) allowed(ctx context.Context, c *connection, vault string) (boo
 // so a script could otherwise send a secret to a vault of its own.
 //
 // Whether the window may can take Azure's list of vaults, if the session has
-// none yet. The window does not give up on every change, and each page of
-// that list has two minutes, so the wait ends. What changes something asks
-// with a context from azure.ForChange, and hears then that it was not sent.
+// none yet. The window does not give up on every change. So what changes
+// something asks with a context from azure.ForChange: it waits two minutes at
+// most for that list, and hears then that it was not sent.
 func (s *Service) with(ctx context.Context, vault string) (*connection, error) {
 	c, err := s.current()
 	if err != nil {

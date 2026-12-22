@@ -1383,10 +1383,11 @@ func TestACallThatIsGivenUpWaitsForNoOtherCallsVaults(t *testing.T) {
 // Whatever changes something can wait for a list of vaults that another call
 // has asked for as well: a copy, an import and a change of several secrets,
 // and every change of one thing. The window does not give up on all of them,
-// and that answer can stall. So each page of the list has two minutes,
-// whoever asked for it. Then the window hears that Azure did not answer and
-// that nothing was sent, the other call hears that Azure did not answer, and
-// the session reads its list again for the next one.
+// and that answer can stall, as can the answer to the read after it. So such
+// a call waits two minutes at most, whatever becomes of those reads. Then the
+// window hears that Azure did not answer and that nothing was sent. The other
+// call hears that Azure did not answer when the two minutes of its page are
+// over, and the session reads its list again for the next one.
 func TestAChangeWaitsTwoMinutesForAnotherCallsVaults(t *testing.T) {
 	names := []string{"api-key-00", "api-key-01"}
 	// nothing is the error of a call that has nothing else to tell.
@@ -1427,6 +1428,7 @@ func TestAChangeWaitsTwoMinutesForAnotherCallsVaults(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := start(t, tt.saved)
 				asked, lists := make(chan struct{}), 0
+				var answers atomic.Bool // whether Azure answers by now
 				f.o.HTTP = egress.New(stalling{f.azure, func(r *http.Request) bool {
 					if !strings.Contains(r.URL.Path, "ResourceGraph") {
 						return false
@@ -1434,7 +1436,7 @@ func TestAChangeWaitsTwoMinutesForAnotherCallsVaults(t *testing.T) {
 					if lists++; lists == 1 {
 						close(asked)
 					}
-					return lists == 1 // only the first answer stalls
+					return !answers.Load()
 				}})
 				if s := f.Start(t.Context()); !s.SignedIn {
 					t.Fatalf("not signed in: %+v", s)
@@ -1449,6 +1451,7 @@ func TestAChangeWaitsTwoMinutesForAnotherCallsVaults(t *testing.T) {
 					close(first)
 				}()
 				<-asked
+				time.Sleep(time.Second) // so that the change comes while that read is on its way
 
 				from, ended := time.Now(), make(chan struct{})
 				var err error
@@ -1458,6 +1461,7 @@ func TestAChangeWaitsTwoMinutesForAnotherCallsVaults(t *testing.T) {
 				}()
 				select {
 				case <-ended:
+					answers.Store(true)
 					if told := (failure{}); !errors.As(err, &told) || told.Reason != azure.Unreachable || told.Message != "Azure did not answer in time, so the change was not sent" {
 						t.Errorf("got %v, want that Azure did not answer", err)
 					}
@@ -1488,9 +1492,104 @@ func TestAChangeWaitsTwoMinutesForAnotherCallsVaults(t *testing.T) {
 				if got, err := f.EnableSecrets(t.Context(), "payments-prod", names, false); err != nil || !reflect.DeepEqual(got, &Changed{Done: names}) {
 					t.Errorf("the next one: got %+v, %v", got, err)
 				}
+				time.Sleep(2 * time.Minute) // the read that the change has left behind has ended then
 			})
 		})
 	}
+}
+
+// givenUp is the context of a call that is given up while it waits. Whoever
+// asks first finds it over. Whoever asks again waits: no context is like
+// that, and it stands here for the moment between the end of a call and the
+// end of the read that the call has waited for.
+type givenUp struct {
+	context.Context
+	asked atomic.Bool
+}
+
+func (g *givenUp) Done() <-chan struct{} {
+	if g.asked.Swap(true) {
+		return nil
+	}
+	over := make(chan struct{})
+	close(over)
+	return over
+}
+
+func (*givenUp) Err() error { return context.Canceled }
+
+// A call can end while the read that it waits for is on its way, and that
+// read began before the call came. The call looks at no list after that: the
+// read that is on its way is still the one from before it, and what that
+// brings a moment later is no answer to the call. Here it brings a whole list
+// without the vault, and the call does not take that for Azure's no.
+func TestACallThatHasEndedLooksAtNoList(t *testing.T) {
+	f := start(t, "")
+	asked, let := make(chan struct{}), make(chan struct{})
+	f.o.HTTP = egress.New(slow{f.azure, "ResourceGraph", sync.OnceFunc(func() { close(asked) }), let})
+	if s := f.Start(t.Context()); !s.SignedIn {
+		t.Fatalf("not signed in: %+v", s)
+	}
+	f.lists(func(_ int, w http.ResponseWriter) { listOf(w, "payments-dev") })
+	go func() { _, _ = f.Vaults(t.Context()) }()
+	<-asked
+	type answer struct {
+		listed bool
+		err    error
+	}
+	got := make(chan answer, 1)
+	go func() {
+		listed, err := f.conn.lists(&givenUp{Context: t.Context()}, "payments-prod")
+		got <- answer{listed, err}
+	}()
+	select {
+	case a := <-got:
+		if a.listed || a.err == nil {
+			t.Errorf("got %v, %v", a.listed, a.err)
+		}
+		close(let)
+	case <-time.After(5 * time.Second):
+		close(let)
+		a := <-got
+		t.Errorf("a call that has ended has waited for the list from before it, and got %v, %v", a.listed, a.err)
+	}
+}
+
+// The two minutes of a change are for all of its waiting, and not for each
+// read that it waits for. Here the list that is on its way comes after a
+// minute and a half and does not have the vault, and the read after it
+// stalls.
+func TestTheTwoMinutesOfAChangeAreForAllOfItsWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := start(t, "")
+		lists := 0
+		f.o.HTTP = egress.New(stalling{f.azure, func(r *http.Request) bool {
+			if !strings.Contains(r.URL.Path, "ResourceGraph") {
+				return false
+			}
+			lists++
+			return lists == 2
+		}})
+		if s := f.Start(t.Context()); !s.SignedIn {
+			t.Fatalf("not signed in: %+v", s)
+		}
+		f.azure.Change(func() { f.azure.Delay = 90 * time.Second })
+		f.lists(func(_ int, w http.ResponseWriter) { listOf(w, "payments-dev") })
+		go func() { _, _ = f.Vaults(t.Context()) }()
+		time.Sleep(time.Second)
+		from := time.Now()
+		_, err := f.DeleteSecret(t.Context(), "payments-prod", "api-key-00")
+		if told := (failure{}); !errors.As(err, &told) || told.Reason != azure.Unreachable || told.Message != "Azure did not answer in time, so the change was not sent" {
+			t.Errorf("got %v, want that Azure did not answer", err)
+		}
+		if took := time.Since(from).Truncate(time.Second); took != 2*time.Minute {
+			t.Errorf("it ended after %v, want 2 minutes", took)
+		}
+		if len(f.questions) != 0 || len(f.changes()) != 0 {
+			t.Errorf("asked %+v and sent %q", f.questions, f.changes())
+		}
+		time.Sleep(5 * time.Minute) // the read that the change has left behind has ended then
+	})
 }
 
 // The session reads Azure's list of vaults, and no call does. So the call
@@ -1591,6 +1690,115 @@ func TestAListOfVaultsIsAskedForAfterItsCall(t *testing.T) {
 	})
 }
 
+// A read of Azure's list of vaults that stalls is not the answer to a call
+// that came while it was on its way: such a call gets the read after it. So
+// asking again helps. It does not help at once, because the session reads
+// once at a time and no call ends a read, but as soon as that read has ended,
+// which the two minutes of its page see to. Here the window gives its first
+// list up after five seconds, and what comes then has its answer when the
+// rest of the two minutes is over. A change waits no longer for that than its
+// own two minutes: see TestAChangeWaitsTwoMinutesForAnotherCallsVaults.
+func TestACallThatComesWhileAReadStallsGetsTheReadAfterIt(t *testing.T) {
+	for what, call := range map[string]func(*testing.T, *fixture){
+		"the window's list": func(t *testing.T, f *fixture) {
+			if vaults, err := f.Vaults(t.Context()); err != nil || len(vaults) != 2 {
+				t.Errorf("got %v, %v", vaults, err)
+			}
+		},
+		"a look into a vault": func(t *testing.T, f *fixture) {
+			if page, err := f.Items(t.Context(), "payments-prod", azure.Secret, ""); err != nil || len(page.Items) == 0 {
+				t.Errorf("got %+v, %v", page, err)
+			}
+		},
+		"a change": func(t *testing.T, f *fixture) {
+			if _, err := f.DeleteSecret(t.Context(), "payments-prod", "api-key-00"); err != nil || len(f.questions) != 1 {
+				t.Errorf("got %v, and asked %+v", err, f.questions)
+			}
+		},
+		"whether the window may open a vault": func(t *testing.T, f *fixture) {
+			if ok, err := f.AllowVault(t.Context(), "payments-prod"); !ok || err != nil || len(f.questions) != 0 {
+				t.Errorf("got %v, %v, and asked %+v", ok, err, f.questions)
+			}
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := start(t, "")
+				lists := 0
+				f.o.HTTP = egress.New(stalling{f.azure, func(r *http.Request) bool {
+					if !strings.Contains(r.URL.Path, "ResourceGraph") {
+						return false
+					}
+					lists++
+					return lists == 1 // only the first answer stalls
+				}})
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				f.answer = func(Question) bool { return false }
+				ctx, giveUp := context.WithTimeout(t.Context(), 5*time.Second)
+				defer giveUp()
+				if _, err := f.Vaults(ctx); err == nil {
+					t.Fatal("the first list has come")
+				}
+				from := time.Now()
+				call(t, f)
+				if took := time.Since(from).Truncate(time.Second); took != 115*time.Second || lists != 2 {
+					t.Errorf("it ended after %v, and Azure was asked for %d lists", took, lists)
+				}
+			})
+		})
+	}
+}
+
+// What goes wrong with a read that began before a call came is not the
+// answer to that call either. Azure refuses the list that is on its way, and
+// sends the next one whole. So the user reads that Azure does not list a
+// vault which that list does not have, and not that nobody could tell, and a
+// vault that it has is open to the window.
+func TestAReadThatFailsIsNoAnswerToACallThatCameAfterItBegan(t *testing.T) {
+	const doesNotList = "Azure does not list this vault among yours. Open it only if you know it: whoever runs a vault can see who asks it for what."
+	for what, call := range map[string]func(*testing.T, *fixture){
+		"a vault that Azure does not list": func(t *testing.T, f *fixture) {
+			if ok, err := f.AllowVault(t.Context(), "evil-vault"); ok || err != nil {
+				t.Errorf("got %v, %v", ok, err)
+			}
+			if len(f.questions) != 1 || f.questions[0].Text != doesNotList {
+				t.Errorf("asked %+v", f.questions)
+			}
+		},
+		"a vault that the next list has": func(t *testing.T, f *fixture) {
+			if page, err := f.Items(t.Context(), "payments-prod", azure.Secret, ""); err != nil || len(page.Items) == 0 {
+				t.Errorf("got %+v, %v", page, err)
+			}
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := start(t, "")
+				f.azure.Delay = 200 * time.Millisecond
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				f.answer = func(Question) bool { return false }
+				asked := f.lists(func(n int, w http.ResponseWriter) {
+					if n == 1 {
+						noList(w)
+						return
+					}
+					listOf(w, "payments-prod")
+				})
+				go func() { _, _ = f.Vaults(t.Context()) }()
+				time.Sleep(50 * time.Millisecond)
+				call(t, f)
+				if n := asked(); n != 2 {
+					t.Errorf("Azure was asked for its list of vaults %d times", n)
+				}
+			})
+		})
+	}
+}
+
 // The read of Azure's list of vaults ends with its session. Whoever signs
 // out, goes to another tenant or signs in again has left it behind. The answer
 // that is on its way counts for nothing then. Azure is asked for no more of
@@ -1666,10 +1874,18 @@ func TestTheListOfVaultsEndsWithItsSession(t *testing.T) {
 				default:
 					t.Error("whether the window may open a vault has not ended")
 				}
-				// A call that still has the session finds nothing to ask either.
+				// A call that still has the session finds nothing to ask either,
+				// and nothing asks for a token for it.
+				f.login.mu.Lock()
+				f.login.during = func() { t.Error("a token was asked for, for a session that is over") }
+				f.login.mu.Unlock()
 				if vaults, err := old.listVaults(t.Context()); vaults != nil || err != errOver {
 					t.Errorf("a call that comes later: got %v, %v", vaults, err)
 				}
+				synctest.Wait()
+				f.login.mu.Lock()
+				f.login.during = nil
+				f.login.mu.Unlock()
 				if n := lists.Load(); n != 1 {
 					t.Errorf("Azure was asked for the list %d times, want only the once before the session ended", n)
 				}

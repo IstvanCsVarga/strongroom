@@ -286,14 +286,15 @@ type forChangeKey struct{}
 //
 // The vaults that Azure lists, which whatever changes something may have to
 // wait for first, have two minutes for each page whoever waits: see Vaults.
-// With this context Unsent tells a call that has waited for them that its
-// change was not sent.
+// With this context a call waits two minutes at most for them, see Wait, and
+// Unsent tells it that its change was not sent.
 func ForChange(ctx context.Context) context.Context {
 	return context.WithValue(ctx, forChangeKey{}, true)
 }
 
-// inTime reads one page of a list. With a context from ForChange the page has
-// patience, and its error says so if that is over.
+// inTime reads one page of a list, or waits for a list as Wait says. With a
+// context from ForChange that has patience, and its error says so if that is
+// over.
 func inTime[P any](ctx context.Context, read func(context.Context) (P, error)) (P, error) {
 	if ctx.Value(forChangeKey{}) == nil {
 		return read(ctx)

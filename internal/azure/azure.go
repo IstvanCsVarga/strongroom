@@ -222,6 +222,16 @@ func Unsent(ctx context.Context, err error) error {
 	return &retold{p}
 }
 
+// Wait is for a call that waits for the list of vaults that its session
+// reads. With a context from ForChange all of that waiting has two minutes,
+// whatever becomes of the read, and the error says so if they are over: no
+// list has come in time then, and nothing was sent. The two minutes are not
+// for each page, as they are for the read: the call does not read.
+func Wait(ctx context.Context, wait func(context.Context) error) error {
+	_, err := inTime(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, wait(ctx) })
+	return err
+}
+
 var (
 	vaultName = regexp.MustCompile(`^[A-Za-z](-?[A-Za-z0-9])+$`)
 	itemName  = regexp.MustCompile(`^[0-9A-Za-z-]{1,127}$`)

@@ -249,10 +249,11 @@ func TestVaultsWithoutTheList(t *testing.T) {
 // Whether the window may open a vault can take Azure's list of vaults, and the
 // window does not give up on that question. An answer to it that stalls would
 // keep the call for good, and with it every other call of the session that
-// waits for the list, because the session reads it once at a time. So each
-// page of that list has two minutes, whoever waits for it. After them the
-// user is asked about a vault that nobody could look up, and the session
-// reads its list again for whoever wants it next.
+// waits for the list, because the session reads it once at a time. So the
+// question waits two minutes at most, and each page of that list has two
+// minutes, whoever waits for it. After them the user is asked about a vault
+// that nobody could look up, and the session reads its list again for whoever
+// wants it next.
 func TestTheListForOpeningAVaultHasAnEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := start(t, "")
@@ -296,6 +297,90 @@ func TestTheListForOpeningAVaultHasAnEnd(t *testing.T) {
 		}
 		giveUp()
 		<-ended
+	})
+}
+
+// The session's read of Azure's list of vaults has two minutes for each page,
+// and still it can stay away for longer: what gets its token does not always
+// heed that it was given up, as when the system asks the user about its
+// keychain. Nothing waits behind such a read without an end. A change has two
+// minutes for all of its waiting, whatever becomes of the read, and hears then
+// that Azure did not answer and that nothing was sent. So has the question
+// whether the window may open a vault, which the window does not give up on
+// either. Every other call ends with its session at the latest.
+func TestNothingWaitsForGoodForAListWhoseTokenDoesNotCome(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := start(t, "")
+		if s := f.Start(t.Context()); !s.SignedIn {
+			t.Fatalf("not signed in: %+v", s)
+		}
+		f.answer = func(Question) bool { return false }
+		let := make(chan struct{}) // the token comes when this is closed, and not when it is given up
+		f.login.mu.Lock()
+		f.login.during = func() { <-let }
+		f.login.mu.Unlock()
+		var list error
+		listed := make(chan struct{})
+		go func() {
+			_, list = f.Vaults(t.Context())
+			close(listed)
+		}()
+		synctest.Wait()
+
+		for what, call := range map[string]func() error{
+			"a change": func() error {
+				_, err := f.DeleteSecret(t.Context(), "payments-prod", "api-key-00")
+				if told := (failure{}); !errors.As(err, &told) || told.Reason != azure.Unreachable || told.Message != "Azure did not answer in time, so the change was not sent" {
+					return fmt.Errorf("got %v", err)
+				}
+				return nil
+			},
+			"whether the window may open a vault": func() error {
+				asked := len(f.questions)
+				if ok, err := f.AllowVault(t.Context(), "payments-prod"); ok || err != nil {
+					return fmt.Errorf("got %v, %v", ok, err)
+				}
+				if len(f.questions) != asked+1 || !strings.Contains(f.questions[asked].Text, "cannot tell") {
+					return fmt.Errorf("asked %+v", f.questions[asked:])
+				}
+				return nil
+			},
+		} {
+			from, ended := time.Now(), make(chan error, 1)
+			go func() { ended <- call() }()
+			select {
+			case err := <-ended:
+				if took := time.Since(from).Truncate(time.Second); err != nil || took != 2*time.Minute {
+					t.Errorf("%s: after %v: %v", what, took, err)
+				}
+			case <-time.After(24 * time.Hour):
+				t.Errorf("%s has not ended after a day", what)
+				close(let) // or the test would not end either
+				<-ended
+				return
+			}
+		}
+		if len(f.changes()) != 0 {
+			t.Errorf("sent %q", f.changes())
+		}
+
+		select {
+		case <-listed:
+			t.Fatalf("the window's list has ended without a token: %v", list)
+		default:
+		}
+		f.SignOut(t.Context())
+		synctest.Wait()
+		select {
+		case <-listed:
+			if list == nil || list.Error() != errOver.Error() {
+				t.Errorf("the window's list: got %v", list)
+			}
+		default:
+			t.Error("the window's list has not ended with its session")
+		}
+		close(let)
+		<-listed
 	})
 }
 
@@ -993,10 +1078,10 @@ var single = map[string]func(*fixture, context.Context) error{
 
 // Whatever changes something may have to ask Azure for its list of vaults
 // first, to know whether the window may reach the vault. That answer can stall
-// like any other, and the window does not give up on every change. So each
-// page of that list has two minutes there, as before a copy. Then the window
-// hears that Azure did not answer and that nothing was sent: nobody was asked,
-// and nothing has left.
+// like any other, and the window does not give up on every change. So the
+// change waits two minutes at most for that list, as a copy does. Then the
+// window hears that Azure did not answer and that nothing was sent: nobody was
+// asked, and nothing has left.
 func TestEveryChangeHasAnEndForTheFirstListOfVaults(t *testing.T) {
 	for what, run := range single {
 		t.Run(what, func(t *testing.T) {
