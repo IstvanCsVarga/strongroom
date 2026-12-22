@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { shortcut, spoken } from "./hooks";
+import { character, shortcut, spoken } from "./hooks";
 
 /** Entry is a line of a menu. It does what a button does, and is called the same. */
 export type Entry = {
@@ -15,11 +15,11 @@ export type Entry = {
   danger?: boolean;
 };
 
-/** At is a place in the window. */
-export type At = { x: number; y: number };
+/** At is a place in the window. beside says that the pointer is there, so a menu goes next to that place and not over it. */
+export type At = { x: number; y: number; beside?: boolean };
 
 /** pointer is where the mouse was when it asked for a menu. */
-export const pointer = (e: { clientX: number; clientY: number }): At => ({ x: e.clientX, y: e.clientY });
+export const pointer = (e: { clientX: number; clientY: number }): At => ({ x: e.clientX, y: e.clientY, beside: true });
 
 /** under is where the menu goes that the keyboard has asked for: below what it is about. */
 export const under = (e: Element): At => {
@@ -51,6 +51,7 @@ export function Menu({ label, at, entries, close }: Props) {
   const latest = useRef(close);
   latest.current = close;
   const fresh = useRef(false); // nothing has been pressed since it was asked for
+  const on = useRef(0); // the place of the entry that has the keyboard
   const lines = () => [...menu.current!.querySelectorAll<HTMLElement>("[role=menuitem]")];
 
   // Closing gives the keyboard back to what had it, unless it has gone elsewhere since.
@@ -64,11 +65,28 @@ export function Menu({ label, at, entries, close }: Props) {
   // It opens where it was asked for, as far as the window has room for it there.
   useLayoutEffect(() => {
     const { width, height } = menu.current!.getBoundingClientRect();
-    const fit = (wanted: number, size: number, room: number) => Math.max(edge, Math.min(wanted, room - size - edge));
+    const fit = (wanted: number, size: number, room: number) => {
+      const most = room - size - edge;
+      // Without room after the pointer it opens before it, as a menu of the system
+      // does. Pushed back, it would have an entry under the pointer that nobody
+      // has aimed at. Only where it fits on neither side is it pushed.
+      if (at.beside && wanted > most && wanted - size >= edge) return wanted - size;
+      return Math.max(edge, Math.min(wanted, most));
+    };
     setPlace({ x: fit(at.x, width, innerWidth), y: fit(at.y, height, innerHeight) });
     lines()[0]?.focus({ preventScroll: true });
     fresh.current = true;
   }, [at]);
+  // What it offers can change while it is open, and an entry that goes away takes
+  // the keyboard along if it has it. Nothing says so, and a menu without the
+  // keyboard gets no key any more. The entry that takes its place gets it then,
+  // or the last one.
+  useLayoutEffect(() => {
+    const all = lines();
+    const still = all.indexOf(document.activeElement as HTMLElement);
+    if (still >= 0) on.current = still; // what has come or gone before it has moved it
+    else if (document.activeElement === document.body) all[Math.min(on.current, all.length - 1)]?.focus({ preventScroll: true });
+  });
   useEffect(() => {
     const here = menu.current!;
     const shut = () => latest.current();
@@ -125,10 +143,13 @@ export function Menu({ label, at, entries, close }: Props) {
     const from = all.indexOf(e.target as HTMLElement);
     const to = { ArrowDown: from + 1, ArrowUp: from - 1, Home: 0, End: -1 }[e.key];
     const leave = e.key === "Escape" || e.key === "Tab";
-    if (to === undefined && !leave) return; // Enter and Space press the button that has the keyboard
+    // A letter goes to the next entry that starts with it, and around, as in a menu of the system.
+    const letter = e.ctrlKey || e.metaKey || e.altKey ? "" : character(e.nativeEvent);
+    const next = letter.length === 1 ? [...all.slice(from + 1), ...all.slice(0, from + 1)].find((line) => line.textContent.toLowerCase().startsWith(letter)) : undefined;
+    if (to === undefined && !leave && !next) return; // Enter and Space press the button that has the keyboard
     e.preventDefault();
     if (leave) close();
-    else all.at(to! % all.length)?.focus();
+    else (next ?? all.at(to! % all.length))?.focus();
   };
   const choose = (entry: Entry) => {
     if (entry.off) return;
@@ -146,17 +167,19 @@ export function Menu({ label, at, entries, close }: Props) {
       aria-label={label}
       style={{ left: place.x, top: place.y }}
       onKeyDown={keys}
+      onFocus={(e) => (on.current = lines().indexOf(e.target as HTMLElement))}
       onContextMenu={(e) => {
         e.preventDefault(); // nor does the system have a menu for this one
         e.stopPropagation();
       }}
     >
-      {groups.map((group, i) => (
-        <Fragment key={i}>
-          {i > 0 && <div role="separator" />}
-          {group.map((entry, j) => (
+      {/* An entry is told by what it is called, and not by its place or that of its group. Told by a place, the one
+          that has the keyboard would turn into its neighbour when something before it goes away. */}
+      {groups.flatMap((group, i) =>
+        group.map((entry, j) => (
+          <Fragment key={entry.label}>
+            {i > 0 && j === 0 && <div role="separator" />}
             <button
-              key={j}
               role="menuitem"
               tabIndex={-1}
               className={entry.danger ? "danger" : undefined}
@@ -169,9 +192,9 @@ export function Menu({ label, at, entries, close }: Props) {
               <span>{entry.label}</span>
               {entry.keys && <kbd aria-hidden="true">{shortcut(...entry.keys)}</kbd>}
             </button>
-          ))}
-        </Fragment>
-      ))}
+          </Fragment>
+        )),
+      )}
     </div>,
     document.body,
   );

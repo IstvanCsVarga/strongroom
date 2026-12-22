@@ -393,6 +393,98 @@ test("an address with a version opens that version, and nothing before", async (
   await waitFor(() => expect(within(screen.getByRole("group", { name: "Versions" })).getAllByRole("button")[1].getAttribute("aria-pressed")).toBe("true"));
 });
 
+// Its row is selected already. Selecting it once more is not turning to it anew, which would start
+// its details again with the current version: Copy would then copy another value than the one of the address.
+test("a click on the item of an address, and a key that stays on it, leave its details at the version of the address", async () => {
+  const user = start();
+  await paste(user, address(`secrets/api-token/${"1".repeat(32)}`));
+  const versions = () => within(screen.getByRole("group", { name: "Versions" })).getAllByRole("button").map((b) => b.getAttribute("aria-pressed"));
+  await waitFor(() => expect(versions()).toEqual(["false", "true"]));
+  const loaded = go.Versions.mock.calls.length;
+  const first = screen.getByRole("row", { name: /^api-token/ }); // of the list
+  const still = async (how: string) => {
+    await later(200); // details that start again load their versions after a moment
+    expect(versions(), how).toEqual(["false", "true"]);
+    expect(go.Versions.mock.calls.length, how).toBe(loaded);
+    expect(first.getAttribute("aria-selected"), how).toBe("true");
+  };
+  await user.click(first);
+  await still("a click");
+  await user.click(screen.getByRole("button", { name: "Copy value" }));
+  expect(go.Copy).toHaveBeenLastCalledWith("payments-prod", "api-token", "1".repeat(32), "");
+  await user.keyboard("{Shift>}");
+  await user.click(first);
+  await user.keyboard("{/Shift}");
+  await still("Shift and a click");
+  screen.getByRole("grid", { name: "Contents of payments-prod" }).focus();
+  for (const key of ["{ArrowUp}", "{Home}", "{PageUp}"]) {
+    await user.keyboard(key);
+    await still(key);
+  }
+  // Several rows are something else that the user has turned to, as another item is. After them it is the current version.
+  await user.keyboard("{Control>}a{/Control}");
+  expect(screen.queryByRole("region", { name: "api-token" })).toBeNull();
+  await user.click(first);
+  await waitFor(() => expect(versions()).toEqual(["true", "false"]));
+});
+
+// The details are drawn anew when their vault comes back from behind another one. They begin with what the user
+// was looking at then. That need not be what an address has led to once: Copy would copy the older value unnoticed.
+test("whoever has turned from the version of an address to another one is not led back to it", async () => {
+  const user = start();
+  const older = "1".repeat(32);
+  const versions = () => within(screen.getByRole("group", { name: "Versions" })).getAllByRole("button");
+  const pressed = () => versions().map((b) => b.getAttribute("aria-pressed"));
+  const details = () => within(screen.getByRole("region", { name: "api-token" }));
+  const there = async () => {
+    await paste(user, address(`secrets/api-token/${older}`));
+    await waitFor(() => expect(pressed()).toEqual(["false", "true"]));
+  };
+  const awayAndBack = async () => {
+    await user.click(screen.getByRole("button", { name: "web-prod" }));
+    await user.click(screen.getByRole("tab", { name: "payments-prod" }));
+    await screen.findByRole("group", { name: "Versions" });
+    await later(200); // by now the version of an address would be found
+  };
+  const copied = async () => {
+    await user.click(details().getByRole("button", { name: "Copy value" }));
+    return go.Copy.mock.lastCall![2];
+  };
+  // Nobody has turned to anything yet, so it is still the version of the address.
+  await there();
+  await awayAndBack();
+  expect(pressed()).toEqual(["false", "true"]);
+  expect(await copied()).toBe(older);
+  // Another version is picked.
+  await user.click(versions()[0]);
+  expect(pressed()).toEqual(["true", "false"]);
+  await awayAndBack();
+  expect(pressed()).toEqual(["true", "false"]);
+  expect(await copied()).not.toBe(older);
+  // A new version is added.
+  await there();
+  await user.click(details().getByRole("button", { name: "New version" }));
+  await user.type(within(screen.getByRole("dialog")).getByLabelText("Value"), "x");
+  await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(pressed()[1]).toBe("false"));
+  await awayAndBack();
+  expect(pressed()[1]).toBe("false");
+  expect(await copied()).not.toBe(older);
+  // The version of the address is made the current one, and the details go to that.
+  await there();
+  await user.click(details().getByRole("button", { name: "Make current" }));
+  await waitFor(() => expect(pressed()[1]).toBe("false"));
+  await awayAndBack();
+  expect(pressed()[1]).toBe("false");
+  expect(await copied()).not.toBe(older);
+  // None of that is about the next address.
+  await there();
+  await awayAndBack();
+  expect(pressed()).toEqual(["false", "true"]);
+  expect(await copied()).toBe(older);
+});
+
 test("an address of a version that is gone says so", async () => {
   const user = start();
   await paste(user, address(`secrets/db-password/${"9".repeat(32)}`));
@@ -1234,6 +1326,44 @@ test.each([
   expect(screen.getByRole("tab", { name: "build-agents, not looked at yet" }).getAttribute("aria-selected")).toBe("false");
   // Each of them says what has happened behind it.
   expect(within(screen.getByRole("dialog", { name: title })).getByText("build-agents is open in its tab.")).toBeTruthy();
+});
+
+// The settings, the tenants and the look inside all vaults are no vault's, so nothing of theirs goes away with a
+// vault. One that opens late is in view behind them, and that is where the user finds it afterwards. It only
+// has to leave the keyboard where the user is.
+test.each([
+  ["the settings", "Settings", "Settings", "combobox", "Clear a copied secret after"],
+  ["the choice of tenants", "Contoso (contoso.com)", "Change the tenant", "button", "Cancel"],
+  ["the look inside all vaults", "Look inside all vaults", "Look inside all vaults", "searchbox", "Find in all vaults"],
+])("a vault that opens late leaves %s open, and the keyboard there", async (_, button, title, role, name) => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["build-agents"] });
+  let allow!: (yes: boolean) => void;
+  go.AllowVault.mockImplementationOnce(() => new Promise((resolve) => (allow = resolve)));
+  const user = await open("payments-prod");
+  await user.click(screen.getByRole("button", { name: "build-agents" }));
+  await user.click(screen.getByRole("button", { name: button }));
+  const dialog = await screen.findByRole<HTMLDialogElement>("dialog", { name: title });
+  const used = within(dialog).getByRole(role, { name });
+  used.focus();
+  if (role === "searchbox") await user.keyboard("tok");
+  await act(async () => allow(true));
+  expect(screen.getByRole("dialog", { name: title })).toBe(dialog);
+  expect(dialog.open).toBe(true);
+  expect(document.activeElement).toBe(used);
+  if (role === "searchbox") {
+    await user.keyboard("en");
+    expect(used).toHaveProperty("value", "token");
+  }
+  // The dialog covers the window, so nothing was in view that the vault could take the place of.
+  expect(screen.getByRole("tab", { name: "build-agents" }).getAttribute("aria-selected")).toBe("true");
+  expect(await screen.findByRole("searchbox", { name: "Find in build-agents" })).toBeTruthy();
+});
+
+// Without a dialog it is what the user has asked for and waits for, and gets the keyboard as ever.
+test("a vault that opens late gets the keyboard when no dialog is open", async () => {
+  const { arrive } = await slow();
+  await arrive();
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Find in payments-prod" })));
 });
 
 // A dialog covers the rest of the window, and a screen reader hears nothing

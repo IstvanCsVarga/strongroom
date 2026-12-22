@@ -79,6 +79,9 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const [removal, setRemoval] = useState<Removal | null>(null);
   const [restoring, setRestoring] = useState<Restoring | null>(null);
   const [news, setNews] = useState<{ text: string; bin?: boolean } | null>(null); // what has come of something that the user wanted
+  // What the deleted items say while they are not on screen: what is on its way there, or what has come of it. That can
+  // be minutes after it was asked for. It is not news: nothing else takes it away, and it takes nothing else away.
+  const [word, say] = useState<{ text: string; wrong?: boolean } | null>(null);
   const [looking, look] = useState(false); // at what was deleted
   const [guarded, guard] = useState(false); // looking at how the vault is protected
   const [made, setMade] = useState(""); // the last version that the user has added
@@ -111,13 +114,18 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   }, [chosen]);
   const selected = sought ? (target ? id(target) : "") : one;
   const select = (id: string, all = none) => {
-    seek(null);
+    // Selecting the item that is selected already is not turning to it anew. Its
+    // details stay as they are, and they may show the version of an address.
+    if (!id || id !== selected || all.size) seek(null);
     pick(id);
     setMore(all);
     setRemoval((old) => (old?.problem ? null : old));
     setRestoring((old) => (old?.problem ? null : old));
     setNews(null);
   };
+  // Whoever turns to another version has left the one of an address, and the details that are drawn anew later
+  // do not go back to it. The visit stays: they are still the same details.
+  const turned = () => seek((old) => old && { ...old, version: "" });
   // The details are about one item, and so are their buttons.
   const item = several ? undefined : shown.find((i) => id(i) === selected);
   const lost = sought && !target && ![sought.kind, Kind.Certificate].some((k) => lists[k].busy || lists[k].problem);
@@ -194,7 +202,9 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
 
   const nothing = (shut || !!refused) && !kind; // also nothing to search in
   useEffect(() => {
-    if (active) (nothing ? reload : search).current?.focus();
+    // A vault can open long after it was asked for, behind a dialog that is no vault's: the settings, the tenants
+    // or the look inside all vaults. It is in view then, and the keyboard stays with whoever uses that dialog.
+    if (active && !document.querySelector("dialog[open]")) (nothing ? reload : search).current?.focus();
   }, [active, visits]);
   // What was selected is not what the user is looking for now.
   const type = (text: string) => {
@@ -228,7 +238,10 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     setSaved(secret);
     changed(older ? undefined : secret);
     if (item) keep([...kept, id(item)]);
-    if (secret && item && !edit) setMade(secret.version);
+    if (secret && item && !edit) {
+      setMade(secret.version);
+      turned();
+    }
     if (!secret || item) return;
     present(secret.name);
   };
@@ -287,6 +300,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
       setRestoring(null);
       if (!made) return false;
       changed(made);
+      turned();
       keep((old) => [...old, id(made)]);
       setNews({ text: `${secret} has its value from ${moment(created)} again.` });
       return true;
@@ -300,8 +314,9 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   };
   const back = (of?: Kind, thing?: string) => {
     refresh();
-    if (!of || !thing) return;
-    present(thing, of);
+    // Whoever has closed the deleted items is at something else by now, and stays there. Those tell in their own line that it is back.
+    if (!of || !thing || !looking) return;
+    if (active) present(thing, of);
     setNews({ text: of === Kind.Certificate ? `${thing} is back, with its key and its secret.` : `${thing} is back.` });
   };
   // What the list shows can be saved or copied, once it is certain that it shows all.
@@ -441,6 +456,13 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
               {news.bin && <button onClick={() => look(true)}>Deleted items</button>}
             </p>
           )}
+          {word && (
+            <p className={word.wrong ? "partly" : "partly done"}>
+              {word.wrong && <Icon.Warning />}
+              <span>{word.text}</span>
+              {word.wrong && <button onClick={() => look(true)}>Deleted items</button>}
+            </p>
+          )}
           {problem ? <p className="partly">{capital(problem.message)}</p> : found && settled && <p className="unseen">{shown.length || "Nothing"} found</p>}
           {several && drawn && <p className="unseen">{picks.length.toLocaleString("en")} selected</p>}
           {lost && (
@@ -512,7 +534,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
                   )
                 )}
               </Table>
-              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
+              {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} turned={turned} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
             </div>
             {/* Below the list and across it, so that the rows stay where they are. What is selected is certain, also in a list that is not
                 complete. It is in one element with the list, so the keyboard goes on in the list when the bar goes away with it. */}
@@ -531,7 +553,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
         )}
         {/* Not a part of the details, which can go away while the user types. */}
         {active && choosing && <ColumnsDialog close={() => choose(false)} />}
-        {active && looking && <DeletedDialog vault={name} back={back} close={() => look(false)} />}
+        <DeletedDialog vault={name} shown={active && looking} back={back} tell={(text, wrong) => say(text ? { text, wrong } : null)} close={() => look(false)} />
         {active && guarded && <ProtectionDialog vault={name} close={() => guard(false)} />}
         {active && writing && <SecretDialog vault={name} {...writing} saved={save} many={many} close={() => write(null)} />}
       </section>

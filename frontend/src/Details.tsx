@@ -16,6 +16,7 @@ type Props = {
   vault: string;
   item: Item;
   version?: string; // to open at first, in place of the current one
+  turned: () => void; // the user has picked another one than that
   again: string; // what was loaded is out of date when this changes
   made: string; // the last version that the user has added to something
   write: (w: Writing) => void;
@@ -37,7 +38,7 @@ export type Removal = { name: string; problem?: Problem };
 export type Restoring = { name: string; version: string; problem?: Problem };
 
 /** Details is the panel about one item. Its value is hidden, and gone with it. */
-export function Details({ vault, item, version: wanted = "", again, made, write, copy, remove, removal, restore, restoring, menu, close }: Props) {
+export function Details({ vault, item, version: wanted = "", turned, again, made, write, copy, remove, removal, restore, restoring, menu, close }: Props) {
   const app = useContext(AppContext);
   const versions = useLoad("versions", () => service.Versions(vault, item.kind, item.name), { again, wait: pause });
   const [chosen, choose] = useState<Item | null>(null); // a version, or null for the current one
@@ -217,7 +218,15 @@ export function Details({ vault, item, version: wanted = "", again, made, write,
               {all.map((v, i) => {
                 const newest = i === 0 && !behind;
                 return (
-                  <button key={v.version} aria-pressed={chosen ? version === v.version : newest} onClick={() => choose(v)} title={v.version}>
+                  <button
+                    key={v.version}
+                    aria-pressed={chosen ? version === v.version : newest}
+                    onClick={() => {
+                      turned();
+                      choose(v);
+                    }}
+                    title={v.version}
+                  >
                     <span>{moment(v.created)}</span>
                     <small>{[newest ? "Current" : away(v.created), !v.enabled && "disabled"].filter(Boolean).join(", ")}</small>
                   </button>

@@ -20,13 +20,15 @@ type Props = {
   ask: (dialog: "settings" | "tenants") => void;
   /** look goes on inside the vaults, with what was typed if anything was. */
   look: (query: string) => void;
+  /** compare puts the secrets of a vault next to those of another one, which does not open it. */
+  compare: (name: string) => void;
 };
 
-export function Sidebar({ vaults, tabs, active, open, search, ask, look }: Props) {
+export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare }: Props) {
   const app = useContext(AppContext);
   const lists = useId();
   const [query, setQuery] = useState("");
-  const [menu, setMenu] = useState<{ vault: string; at: At } | null>(null); // of a vault
+  const [asked, setMenu] = useState<{ vault: string; at: At } | null>(null); // the menu of a vault
   const wanted = query.trim();
   const exact = address(query); // which is not a name to search for
   const { found, settled } = useSearch(exact ? "" : query, () => service.FindVaults(wanted), [vaults.value]);
@@ -84,9 +86,15 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look }: Props
       setMenu({ vault, at: under(e.currentTarget) });
     },
   });
+  // A vault that leaves the list takes its menu along, as a tab does, and the menu does not come back with it.
+  const menu = asked && names.includes(asked.vault) ? asked : null;
+  useEffect(() => {
+    if (!menu) setMenu(null);
+  }, [menu]);
   const fixed = pins.some((p) => p.toLowerCase() === menu?.vault.toLowerCase());
   // Go copies the name and the address of a vault that Azure lists here, or that
-  // the user has opened. A pinned one can be neither: pins are kept for all tenants.
+  // the user has opened, and compares no other. A pinned one can be neither: pins
+  // are kept for all tenants.
   const strange = !!menu && !listed(menu.vault) && !tabs.includes(menu.vault.toLowerCase());
   const copies = strange ? { off: true, why: "Azure has not listed this vault for you in this tenant. Open it first." } : {};
 
@@ -201,8 +209,11 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look }: Props
               { label: "Copy name", ...copies, run: () => app.copyName({ vault: menu.vault }) },
               { label: "Copy address", ...copies, run: () => app.copyAddress({ vault: menu.vault }) },
             ],
-            // As in an open vault: Go only finds the place in the portal of one that Azure lists.
-            [listed(menu.vault) && { label: "Open in the Azure portal", run: () => void service.OpenPortal(menu.vault, Kind.$zero, "").then(null, app.fail) }],
+            // What an open vault has buttons for. As there, Go only finds the place in the portal of one that Azure lists.
+            [
+              { label: "Compare with another vault…", ...copies, run: () => compare(menu.vault) },
+              listed(menu.vault) && { label: "Open in the Azure portal", run: () => void service.OpenPortal(menu.vault, Kind.$zero, "").then(null, app.fail) },
+            ],
             [!exact && all.length > 0 && { label: `Look inside all vaults${wanted && ` for ${wanted}`}`, run: inside }],
           ]}
           close={() => setMenu(null)}

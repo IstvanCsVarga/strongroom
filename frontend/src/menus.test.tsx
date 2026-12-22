@@ -1,8 +1,10 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import type { UserEvent } from "@testing-library/user-event";
-import { expect, test, vi } from "vitest";
-import { Kind, Reason } from "./api";
-import { contents, days, go, item, trouble } from "./test/go";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { createElement } from "react";
+import { expect, onTestFinished, test, vi } from "vitest";
+import { Kind, Reason, type State } from "./api";
+import { Menu } from "./Menu";
+import { ada, contents, days, go, item, next, trouble, vault as listed } from "./test/go";
 import { later, open, start } from "./test/setup";
 
 const settings = { theme: "system", clipboardSeconds: 30, pins: [] as string[], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {} };
@@ -134,6 +136,87 @@ test.each(["{Shift>}{F10}{/Shift}", "{ContextMenu}"])("%s opens the menu of the 
   expect(menu()).toBeNull();
   expect(tabs()).toEqual(["payments-prod", "web-prod", "sandbox (open)"]);
   expect(focused()).toBe(tab("web-prod"));
+});
+
+// As in a menu of the system. An entry that does nothing now is no other than the rest, as for the arrows.
+test("a letter goes to the next entry that starts with it, and around", async () => {
+  const versions = slowly();
+  const user = await open("payments-prod");
+  await rightClick(user, await row("db-password"));
+  expect(entries()).toEqual(["Copy valueCtrl+Shift+C", "Show value", "Copy name", "Copy address", "New version", "Edit", "Copy to a vault…", "Open in the Azure portal", "Delete secret"]);
+  expect(focused()).toBe(entry("Copy value"));
+  for (const [typed, there] of [
+    ["c", "Copy name"],
+    ["c", "Copy address"],
+    ["C", "Copy to a vault…"], // in any case
+    ["c", "Copy value"], // around
+    ["d", "Delete secret"],
+    ["d", "Delete secret"], // the only one
+    ["o", "Open in the Azure portal"],
+    ["x", "Open in the Azure portal"], // none starts with it
+    ["2", "Open in the Azure portal"],
+    ["e", "Edit"],
+    ["n", "New version"],
+    ["s", "Show value"],
+  ]) {
+    await user.keyboard(typed);
+    expect(focused(), typed).toBe(entry(there));
+  }
+  expect(entry("Edit").getAttribute("aria-disabled")).toBe("true"); // which the letter has gone to all the same
+  // A keyboard that types another script has the same keys.
+  fireEvent.keyDown(focused()!, { key: "с", code: "KeyC" });
+  expect(focused()).toBe(entry("Copy name"));
+  // With Ctrl, ⌘ or Alt it is no letter. Space and Enter press, as before.
+  await user.keyboard("{Control>}d{/Control}{Meta>}d{/Meta}{Alt>}d{/Alt}");
+  expect(focused()).toBe(entry("Copy name"));
+  // None of it was for anything but the menu.
+  expect(menu()).toBeTruthy();
+  expect((await row("db-password")).getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByRole<HTMLInputElement>("searchbox", { name: "Find in payments-prod" }).value).toBe("");
+  expect(go.Copy).not.toHaveBeenCalled();
+  expect(go.DeleteSecret).not.toHaveBeenCalled();
+  await versions();
+  await user.keyboard("o ");
+  expect(menu()).toBeNull();
+  expect(go.OpenPortal).toHaveBeenCalledExactlyOnceWith("payments-prod", Kind.Secret, "db-password");
+});
+
+// A key that is held down sends the letter again and again, and so do the arrows.
+test("a letter only moves in the menu, and what it goes to is chosen with Enter", async () => {
+  const user = await three();
+  const letters: string[] = [];
+  const heard = (e: KeyboardEvent) => letters.push(e.key);
+  window.addEventListener("keydown", heard);
+  onTestFinished(() => window.removeEventListener("keydown", heard));
+  await rightClick(user, tab("web-prod"));
+  expect(entries()).toEqual(["Close", "Close the others"]);
+  await user.keyboard("c");
+  expect(focused()).toBe(entry("Close the others"));
+  expect(tabs()).toEqual(["payments-prod", "web-prod", "sandbox (open)"]);
+  expect(letters).toEqual([]); // nothing behind the menu has heard it
+  await user.keyboard("c{Enter}");
+  expect(tabs()).toEqual(["payments-prod", "sandbox (open)"]);
+});
+
+// Some keys are called by a word, and a keyboard can have one for Delete, Copy, New, Open or Close. Such a word is
+// no letter. Taken for letters, Delete would go to the entry that deletes, and Enter would be all that is left to do.
+test("a key that is called by a word is not what somebody types", async () => {
+  const user = await open("payments-prod");
+  await rightClick(user, await row("db-password"));
+  expect(focused()).toBe(entry("Copy value"));
+  await user.keyboard("{ArrowDown}");
+  for (const key of ["Delete", "Backspace", "Copy", "New", "Open", "Edit", "Show", "Clear", "Dead", "Process", "Unidentified", "F5"]) {
+    fireEvent.keyDown(focused()!, { key });
+    expect(focused(), key).toBe(entry("Show value"));
+  }
+  expect(menu()).toBeTruthy();
+  expect(go.DeleteSecret).not.toHaveBeenCalled();
+  await user.keyboard("{Escape}");
+  // Nor in the menu of a tab, where Delete closes the tab when no menu is open.
+  await rightClick(user, tab("payments-prod"));
+  for (const key of ["Close", "Delete"]) fireEvent.keyDown(focused()!, { key });
+  expect(menu()).toBeTruthy();
+  expect(tabs()).toEqual(["payments-prod (open)"]);
 });
 
 test.each(["{Enter}", " "])("the key %j chooses", async (key) => {
@@ -286,13 +369,138 @@ test("the menu of a tab goes with its tab", async () => {
   expect(menu()).toBeNull();
 });
 
+// Its entries would be about a vault that the list does not show, and the first one would open it.
+test("the menu of a vault goes with its vault, and does not come back with it", async () => {
+  // The list is read again after a sign-in, which can take long. A click on what asks for one would close the menu.
+  let arrive!: (s: State) => void;
+  go.Items.mockRejectedValue(trouble(Reason.OtherUser));
+  go.UseCLI.mockImplementation(() => new Promise((resolve) => (arrive = resolve)));
+  const user = await open("payments-prod");
+  await user.click(await screen.findByRole("button", { name: "Continue with that account" }));
+  await rightClick(user, vault("web-prod"));
+  expect(screen.getByRole("menu", { name: "web-prod" })).toBeTruthy();
+  go.Vaults.mockResolvedValue([listed("payments-prod", "Production"), listed("sandbox", "Development")]);
+  await act(async () => arrive(next(ada)));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "web-prod" })).toBeNull());
+  expect(vault("sandbox")).toBeTruthy();
+  expect(menu()).toBeNull();
+  expect(screen.getByRole("navigation", { name: "Vaults" }).contains(focused())).toBe(true); // the keyboard goes on nearby
+  // What a search finds can come after the menu of a vault that it leaves out. On a Mac a click gives the
+  // keyboard to no button, so it can be on nothing before the menu has it, and on nothing again afterwards.
+  let find!: (names: string[]) => void;
+  go.FindVaults.mockImplementationOnce(() => new Promise((resolve) => (find = resolve)));
+  const search = screen.getByRole("searchbox", { name: "Find a vault" });
+  await user.type(search, "pay");
+  await waitFor(() => expect(go.FindVaults).toHaveBeenCalled());
+  search.blur();
+  fireEvent.contextMenu(vault("sandbox"));
+  expect(focused()).toBe(entry("Open"));
+  await act(async () => find(["payments-prod"]));
+  expect(screen.queryByRole("button", { name: "sandbox" })).toBeNull();
+  expect(menu()).toBeNull();
+  // The vault is back when the search is over. Its menu is not.
+  fireEvent.change(search, { target: { value: "" } });
+  expect(vault("sandbox")).toBeTruthy();
+  await later(50);
+  expect(menu()).toBeNull();
+  expect(tabs()).toEqual(["payments-prod (open)"]);
+});
+
+// What a menu offers can change while it is open. A menu without the keyboard would get no key any more, not even Escape.
+test("when the entry that has the keyboard goes away, a neighbour of it gets the keyboard", async () => {
+  const user = await three();
+  tab("sandbox").focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}{End}");
+  expect(focused()).toBe(entry("Close the others"));
+  // The middle button, which has not gone down first, so nothing else closes the menu.
+  for (const other of ["payments-prod", "web-prod"]) fireEvent(tab(other), new MouseEvent("auxclick", { button: 1, bubbles: true }));
+  expect(tabs()).toEqual(["sandbox (open)"]);
+  expect(entries()).toEqual(["CloseCtrl+W"]);
+  expect(focused()).toBe(entry("Close"));
+  await user.keyboard("{Escape}");
+  expect(menu()).toBeNull();
+  expect(focused()).toBe(tab("sandbox"));
+});
+
+test("the neighbour is the entry that takes the place of the one that went away, or the last one", async () => {
+  const [open, pin, copy, look, remove] = ["Open", "Pin", "Copy name", "Look inside", "Delete"].map((label) => ({ label, run: () => {} }));
+  const close = vi.fn();
+  const at = { x: 0, y: 0 }; // the same place, or the menu would be asked for anew
+  const drawn = (...entries: (typeof open)[][]) => createElement(Menu, { label: "web-prod", at, entries, close });
+  const { rerender } = render(drawn([open, pin], [copy, look], [remove]));
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  expect(focused()).toBe(entry("Open"));
+  await user.keyboard("{ArrowDown}");
+  rerender(drawn([open], [copy, look], [remove])); // the last one of its group
+  expect(focused()).toBe(entry("Copy name"));
+  await user.keyboard("{End}");
+  rerender(drawn([open], [copy, look]));
+  expect(focused()).toBe(entry("Look inside"));
+  // Where the keyboard is, it stays, whatever else comes and goes.
+  rerender(drawn([open, pin], [copy, look], [remove]));
+  expect(focused()).toBe(entry("Look inside"));
+  await user.keyboard("{Home}");
+  rerender(drawn([open], [look]));
+  expect(focused()).toBe(entry("Open"));
+  // Nor does the menu take the keyboard back from where it has gone, which closes it.
+  const elsewhere = document.body.appendChild(document.createElement("button"));
+  onTestFinished(() => elsewhere.remove());
+  elsewhere.focus();
+  expect(close).toHaveBeenCalledOnce();
+  rerender(drawn([look]));
+  expect(focused()).toBe(elsewhere);
+});
+
+// An entry is told by what it is called, and not by its place. Told by its place, the one that has the keyboard
+// would turn into its neighbour when something before it goes away, and Enter would do what nobody has chosen.
+test("the keyboard stays on its entry when others come or go before it, and Enter does what that entry says", async () => {
+  const ran: string[] = [];
+  const [value, name, portal, edit, remove] = ["Copy value", "Copy name", "Open in the Azure portal", "Edit", "Delete secret"].map((label) => ({ label, run: () => void ran.push(label) }));
+  const at = { x: 0, y: 0 }; // the same place, or the menu would be asked for anew
+  const drawn = (...entries: (typeof value)[][]) => createElement(Menu, { label: "db-password", at, entries, close: () => {} });
+  const lines = () => screen.getAllByRole("separator").length;
+  const { rerender } = render(drawn([value], [portal], [remove]));
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  // A group before it goes away, as the one about the value does when the item is no secret of the user's any more.
+  await user.keyboard("o");
+  const there = focused();
+  expect(there).toBe(entry("Open in the Azure portal"));
+  rerender(drawn([], [portal], [remove]));
+  expect(focused()).toBe(there);
+  expect(there).toBe(entry("Open in the Azure portal"));
+  expect(lines()).toBe(1);
+  // It comes back, and more with it.
+  rerender(drawn([value, name], [edit, portal], [remove]));
+  expect(focused()).toBe(there);
+  expect(there).toBe(entry("Open in the Azure portal"));
+  expect(entries()).toEqual(["Copy value", "Copy name", "Edit", "Open in the Azure portal", "Delete secret"]);
+  expect(lines()).toBe(2);
+  // An entry of its own group goes away before it.
+  rerender(drawn([value, name], [portal], [remove]));
+  expect(focused()).toBe(there);
+  expect(there).toBe(entry("Open in the Azure portal"));
+  await user.keyboard("{Enter}");
+  expect(ran).toEqual(["Open in the Azure portal"]);
+  // When it goes away itself after that, the one that takes its place gets the keyboard. Its place is where it
+  // is by then, and not where it was when the keyboard came to it.
+  rerender(drawn([value, name], [portal], [edit], [remove]));
+  expect(focused()).toBe(entry("Open in the Azure portal"));
+  rerender(drawn([value, name], [edit], [remove]));
+  expect(focused()).toBe(entry("Edit"));
+  // One that is called something else now is another entry. The keyboard is at its place.
+  await user.keyboard("{End}");
+  rerender(drawn([value, name], [edit], [{ ...remove, label: "Asking Azure…" }]));
+  expect(focused()).toBe(entry("Asking Azure…"));
+  expect(ran).toEqual(["Open in the Azure portal"]);
+});
+
 test("a menu opens at the pointer, or at what has the keyboard, and stays inside the window", async () => {
   const user = await three();
   const measured = measure();
   await rightClick(user, tab("web-prod"), { clientX: 120, clientY: 30 });
   expect(place()).toEqual(["120px", "30px"]);
   await rightClick(user, tab("web-prod"), { clientX: innerWidth - 10, clientY: innerHeight - 10 });
-  expect(place()).toEqual([`${innerWidth - 204}px`, `${innerHeight - 104}px`]);
+  expect(place()).toEqual([`${innerWidth - 210}px`, `${innerHeight - 110}px`]);
   await rightClick(user, tab("web-prod"), { clientX: 1, clientY: 2 });
   expect(place()).toEqual(["4px", "4px"]);
   // A menu that is open goes to where the next one is asked for, as when the button did not go down first.
@@ -321,6 +529,38 @@ test("a menu opens at the pointer, or at what has the keyboard, and stays inside
   await user.keyboard("{Shift>}{F10}{/Shift}");
   expect(place()).toEqual(["240px", "180px"]); // below its row
   measured.mockRestore();
+});
+
+// As a menu of the system does. Pushed back into the window, it would lie under the
+// pointer, with an entry there that nobody has aimed at.
+test("a menu without room below the pointer opens above it, and one without room on the right opens on the left", async () => {
+  const user = await three();
+  const measured = measure(); // a menu is 200 by 100 then
+  const size = { width: innerWidth, height: innerHeight };
+  onTestFinished(() => {
+    measured.mockRestore();
+    Object.assign(window, { innerWidth: size.width, innerHeight: size.height });
+  });
+  const at = async (clientX: number, clientY: number) => {
+    await rightClick(user, tab("web-prod"), { clientX, clientY });
+    return place().map(parseFloat);
+  };
+  expect(await at(500, innerHeight - 10)).toEqual([500, innerHeight - 110]); // its lower edge is at the pointer
+  expect(await at(innerWidth - 10, 300)).toEqual([innerWidth - 210, 300]); // and here its right one
+  // With just enough room it opens as ever, and with one pixel less on the other side.
+  expect(await at(innerWidth - 204, innerHeight - 104)).toEqual([innerWidth - 204, innerHeight - 104]);
+  expect(await at(innerWidth - 203, innerHeight - 103)).toEqual([innerWidth - 403, innerHeight - 203]);
+  // A window that has room on neither side has all of the menu inside it, as near to the pointer as that leaves it.
+  Object.assign(window, { innerWidth: 300, innerHeight: 150 });
+  expect(await at(150, 80)).toEqual([96, 46]);
+  expect(await at(150, 20)).toEqual([96, 20]); // each direction by itself
+  expect(await at(250, 120)).toEqual([50, 20]);
+  expect(await at(2, 120)).toEqual([4, 20]);
+  // What the keyboard asks for is about no place of the pointer. It stays below what it is about, as far as that goes.
+  await user.keyboard("{Escape}");
+  tab("sandbox").focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  expect(place().map(parseFloat)).toEqual([96, 46]); // the tab ends at 300 and 108
 });
 
 // The list only draws the rows around those that can be seen. The selected one can be far from there.
@@ -403,7 +643,7 @@ test("a right click on a vault offers what the buttons do, and does not open the
   await screen.findByRole("button", { name: "payments-prod" });
   await rightClick(user, vault("payments-prod"));
   expect(screen.getByRole("menu", { name: "payments-prod" })).toBeTruthy();
-  expect(entries()).toEqual(["Open", "Pin", "Copy name", "Copy address", "Open in the Azure portal", "Look inside all vaults"]);
+  expect(entries()).toEqual(["Open", "Pin", "Copy name", "Copy address", "Compare with another vault…", "Open in the Azure portal", "Look inside all vaults"]);
   expect(within(menu()!).getAllByRole("separator")).toHaveLength(3);
   expect(tabs()).toEqual([]);
   expect(go.Items).not.toHaveBeenCalled();
@@ -504,7 +744,7 @@ test("a vault that Azure does not list has no entry for the portal", async () =>
   const user = start();
   await screen.findByRole("button", { name: "payments-prod" });
   await rightClick(user, vault("build-agents"));
-  expect(entries()).toEqual(["Open", "Unpin", "Copy name", "Copy address", "Look inside all vaults"]);
+  expect(entries()).toEqual(["Open", "Unpin", "Copy name", "Copy address", "Compare with another vault…", "Look inside all vaults"]);
 });
 
 // A pin is kept for all tenants, and the page can pin any name. Go copies the name and
@@ -534,12 +774,81 @@ test("the name and the address of a pinned vault that Azure does not list are co
   expect(go.CopyAddress.mock.calls).toEqual([["Build-Agents", Kind.$zero, "", "", false]]);
 });
 
+test("the menu of a vault compares it with another one, as the button of an open vault does, and does not open it", async () => {
+  const user = await open("payments-prod");
+  await rightClick(user, vault("web-prod"));
+  await user.click(entry("Compare with another vault…"));
+  expect(menu()).toBeNull();
+  const box = () => within(screen.getByRole("dialog", { name: "Compare web-prod with another vault" }));
+  const other = box().getByRole<HTMLSelectElement>("combobox", { name: "With" });
+  expect([...other.options].map((o) => o.text)).toEqual(["Choose a vault", "payments-prod", "sandbox"]);
+  expect(tabs()).toEqual(["payments-prod (open)"]);
+  expect(go.Items).not.toHaveBeenCalledWith("web-prod", expect.anything(), expect.anything());
+  await user.selectOptions(other, "payments-prod");
+  await user.click(box().getByRole("button", { name: "Compare" }));
+  await waitFor(() => expect(box().getByRole("status").textContent).toBe("No secrets are in both vaults, 1 only in web-prod and 3 only in payments-prod."));
+  expect(go.Compare).toHaveBeenCalledExactlyOnceWith("web-prod", "payments-prod");
+  // What it copies from there shows in the open vault that it goes to, as after a comparison that this one has begun.
+  await user.click(box().getByRole("button", { name: "Copy 1 to payments-prod…" }));
+  await user.click(within(screen.getByRole("dialog", { name: "Copy 1 secret from web-prod" })).getByRole("button", { name: "Copy" }));
+  await waitFor(() => expect(go.CopySecrets).toHaveBeenCalledExactlyOnceWith("web-prod", ["cookie-key"], "payments-prod", ""));
+  await user.click(await within(screen.getByRole("dialog", { name: "Copy 1 secret from web-prod" })).findByRole("button", { name: "Done" }));
+  await user.click(box().getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(await row("cookie-key")).toBeTruthy();
+  expect(tabs()).toEqual(["payments-prod (open)"]);
+  // It is the dialog that the button of the vault opens, once that is open.
+  await user.click(vault("web-prod"));
+  await user.click(await screen.findByRole("button", { name: "Compare secrets with another vault" }));
+  expect(screen.getByRole("dialog", { name: "Compare web-prod with another vault" })).toBeTruthy();
+});
+
+// Go compares vaults that the window may reach: those that Azure lists here, and those that the user has opened.
+test("a pinned vault that Azure does not list is compared once it is open", async () => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["Build-Agents"] });
+  const user = start();
+  await screen.findByRole("button", { name: "payments-prod" });
+  await rightClick(user, vault("Build-Agents"));
+  const compare = entry("Compare with another vault…");
+  expect(compare.getAttribute("aria-disabled")).toBe("true");
+  expect(compare.title).toBe("Azure has not listed this vault for you in this tenant. Open it first.");
+  await user.click(compare);
+  expect(menu()).toBeTruthy();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.click(entry("Open"));
+  await waitFor(() => expect(tabs()).toEqual(["build-agents (open)"]));
+  await rightClick(user, vault("Build-Agents"));
+  expect([entry("Compare with another vault…").getAttribute("aria-disabled"), entry("Compare with another vault…").title]).toEqual([null, ""]);
+  await user.click(entry("Compare with another vault…"));
+  // A vault is written in one way here, whatever its pin calls it.
+  expect(screen.getByRole("dialog", { name: "Compare build-agents with another vault" })).toBeTruthy();
+});
+
+// It is a dialog of a vault like the one that the vault's own button opens, with values that somebody may have agreed to have read.
+test("a comparison that the menu of a vault has begun stays in sight when another vault opens meanwhile", async () => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["build-agents"] });
+  let allow!: (yes: boolean) => void;
+  go.AllowVault.mockImplementationOnce(() => new Promise((resolve) => (allow = resolve)));
+  const user = await open("payments-prod");
+  await user.click(vault("build-agents"));
+  await rightClick(user, vault("web-prod"));
+  await user.click(entry("Compare with another vault…"));
+  const dialog = screen.getByRole("dialog", { name: "Compare web-prod with another vault" });
+  const other = within(dialog).getByRole("combobox", { name: "With" });
+  other.focus();
+  await act(async () => allow(true));
+  expect(tabs()).toEqual(["payments-prod (open)", "build-agents, not looked at yet"]);
+  expect(screen.getByRole("dialog", { name: "Compare web-prod with another vault" })).toBe(dialog);
+  expect(focused()).toBe(other);
+  expect(within(dialog).getByText("build-agents is open in its tab.")).toBeTruthy();
+});
+
 test("without a list of vaults there is nothing to look inside", async () => {
   go.Settings.mockResolvedValue({ ...settings, pins: ["build-agents"] });
   go.Vaults.mockResolvedValue([]);
   const user = start();
   await rightClick(user, await screen.findByRole("button", { name: "build-agents" }));
-  expect(entries()).toEqual(["Open", "Unpin", "Copy name", "Copy address"]);
+  expect(entries()).toEqual(["Open", "Unpin", "Copy name", "Copy address", "Compare with another vault…"]);
 });
 
 test("the menu of a vault looks inside all vaults for what was typed, as the button does", async () => {
