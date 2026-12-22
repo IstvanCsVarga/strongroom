@@ -69,7 +69,13 @@ export function SettingsDialog({ close }: { close: () => void }) {
         {rules.app && (
           <>
             <dt>App to sign in as</dt>
-            <dd>{appId ? <bdi>{appId}</bdi> : "None that Strongroom can use"}</dd>
+            {appId ? (
+              <dd className="whole">
+                <bdi>{appId}</bdi>
+              </dd>
+            ) : (
+              <dd>None that Strongroom can use</dd>
+            )}
             <dd className="hint">Set by your organization</dd>
           </>
         )}

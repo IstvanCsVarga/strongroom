@@ -1618,6 +1618,12 @@ dialog:has(.comparison) {
   text-align: right;
   text-wrap: balance; /* two lines of one length, and not one word at the right edge */
 }
+/* An ID has no room beside its name and breaks nowhere, so it gets the line below. */
+.settings dd.whole {
+  grid-column: 1 / -1;
+  margin-top: -8px;
+  white-space: nowrap;
+}
 
 /* Before signing in */
 .welcome,

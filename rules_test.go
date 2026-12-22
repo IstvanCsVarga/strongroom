@@ -43,16 +43,18 @@ func TestWhereTheRulesComeFrom(t *testing.T) {
 }
 
 // The tests of the page lay nothing out, so they only see which class a line
-// of the settings has. This reads what the class for an organization's rules
-// tells the browser: the line is as wide as the dialog, and a sentence gets
-// two lines of one length and never one word alone.
+// of the settings has. This reads what the two classes for an organization's
+// rules tell the browser: both lines are as wide as the dialog, a sentence
+// about a rule gets two lines of one length and never one word alone, and
+// the ID of an app does not break.
 func TestTheSettingsGiveRulesTheirLines(t *testing.T) {
 	css, err := os.ReadFile("frontend/src/style.css")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for class, wants := range map[string][]string{
-		".settings dd.hint": {"grid-column: 1 / -1;", "text-align: right;", "text-wrap: balance;"},
+		".settings dd.hint":  {"grid-column: 1 / -1;", "text-align: right;", "text-wrap: balance;"},
+		".settings dd.whole": {"grid-column: 1 / -1;", "white-space: nowrap;"},
 	} {
 		_, rule, _ := strings.Cut(string(css), "\n"+class+" {\n")
 		rule, _, _ = strings.Cut(rule, "}")

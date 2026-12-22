@@ -42,8 +42,13 @@ test("what the organization has set is said in one place for every setting: in a
   // A screen reader hears it with the control that it is about.
   for (const name of all.slice(0, 2)) expect(document.getElementById(select(name).getAttribute("aria-describedby")!)).toBe(held(name));
 });
-// These tests lay nothing out. TestTheSettingsGiveRulesTheirLines in Go reads what the class of that line tells the browser.
 
+// These tests lay nothing out. TestTheSettingsGiveRulesTheirLines in Go reads what the two classes tell the browser.
+test("the ID of the organization's app has a line to itself", async () => {
+  const { dialog, line, hint } = await under({ app: true }, theirs);
+  expect(within(dialog).getByText(theirs.appId).closest("dd")!.className).toBe("whole");
+  expect([line("App to sign in as"), hint("App to sign in as")]).toEqual([theirs.appId, "Set by your organization"]);
+});
 
 test("only times within the organization's can be chosen for a copied secret", async () => {
   const { user, hint, select } = await under({ clipboardSeconds: 60 }, { clipboardSeconds: 60 });
