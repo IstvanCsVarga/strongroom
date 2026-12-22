@@ -668,6 +668,15 @@ button.quiet:hover {
 .vaults .hint {
   padding: 12px 6px;
 }
+.vaults [role="status"] .hint {
+  padding-bottom: 8px;
+  overflow-wrap: anywhere; /* what was typed can be one long word */
+}
+.vaults .clear {
+  display: flex; /* in a line of its own */
+  width: fit-content;
+  margin-left: 6px; /* under the words */
+}
 .sidebar > footer {
   display: flex;
   flex-wrap: wrap;

@@ -356,3 +356,47 @@ test("a resource group whose name two subscriptions have says under the field wh
   await user.click(line("Production"));
   expect(labels()).toEqual(["Remove the filter Production", "Remove the filter rg-people", "Clear"]);
 });
+
+const status = () => nav().getByRole("status");
+
+test("a filter that no vault fits says so, and is cleared from there", async () => {
+  const user = await begin();
+  await choose(user, "Partner", "westeurope");
+  expect(listed()).toEqual([]);
+  expect(status().textContent).toBe("No vault fits the filter.");
+  // There are vaults, and nothing was typed that could match.
+  expect(nav().queryByText(/No vaults are listed/)).toBeNull();
+  expect(nav().queryByText("No vault matches.")).toBeNull();
+  await user.click(nav().getByRole("button", { name: "Clear the filter" }));
+  expect(listed()).toEqual(everything);
+  expect(status().textContent).toBe("");
+  expect(nav().queryByRole("button", { name: "Clear the filter" })).toBeNull();
+  expect(chosen()).toBeNull();
+});
+
+test("a search that finds vaults, but none that fits the filter, says which of the two it is", async () => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["build-agents"] });
+  const user = await begin();
+  await screen.findByRole("button", { name: "build-agents" });
+  await choose(user, "Development");
+  await user.type(search(), "web-prod");
+  await waitFor(() => expect(status().textContent).toBe("No vault named like web-prod fits the filter."));
+  expect(listed()).toEqual([]);
+  expect(nav().queryByText("No vault matches.")).toBeNull();
+  expect(nav().getByRole("button", { name: "Clear the filter" })).toBeTruthy();
+  // A pinned vault that Azure does not list is found by its name, and fits no filter.
+  await user.clear(search());
+  await user.type(search(), "build");
+  await waitFor(() => expect(status().textContent).toBe("No vault named like build fits the filter."));
+  // What no vault is named like is not the filter's doing, and clearing it would not help.
+  await user.clear(search());
+  await user.type(search(), "no such vault");
+  expect(await nav().findByText("No vault matches.")).toBeTruthy();
+  expect(status().textContent).toBe("");
+  expect(nav().queryByRole("button", { name: "Clear the filter" })).toBeNull();
+  // Without the filter, the search shows what it has found.
+  await user.clear(search());
+  await user.type(search(), "web");
+  await user.click(await nav().findByRole("button", { name: "Clear the filter" }));
+  expect(listed()).toEqual([["Production", ["web-prod"]]]);
+});

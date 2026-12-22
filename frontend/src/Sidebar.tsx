@@ -65,6 +65,7 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare
   const byName = possible(wanted) && !listed(wanted) && !pins.some((p) => p.toLowerCase() === wanted.toLowerCase());
   const names = groups.flatMap((g) => g.vaults);
   const first = wanted && !exact && (names.find((n) => n.toLowerCase() === wanted.toLowerCase()) ?? names[0] ?? (byName ? wanted : ""));
+  const unfit = !groups.length && named.length + kept.length > 0; // there are vaults to show, and the filter leaves none of them
 
   const go = (name: string, item?: Target) => {
     setQuery("");
@@ -120,6 +121,25 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare
         {filter.on.length > 0 && <Chosen on={filter.on} choose={choose} />}
       </header>
       <div className="vaults">
+        {/* Where screen readers listen. It comes before the vaults, and has something to say when there are none. */}
+        <div role="status">
+          {unfit && (
+            <p className="hint">
+              {wanted && found ? (
+                <>
+                  No vault named like <b>{wanted}</b> fits the filter.
+                </>
+              ) : (
+                "No vault fits the filter."
+              )}
+            </p>
+          )}
+        </div>
+        {unfit && (
+          <button className="clear" onClick={() => setChosen([])}>
+            Clear the filter
+          </button>
+        )}
         {groups.map(({ id, name: group, vaults }, i) => {
           // A search shows all that it has found, and nothing folds the pinned ones away.
           const shown = !id || !!found || !folded.includes(id.toLowerCase());
@@ -205,7 +225,7 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare
             No vaults are listed for you in this tenant. You may still have access to one. If you know its name, type it above.
           </p>
         )}
-        {wanted && !exact && found && !groups.length && !byName && <p className="hint">No vault matches.</p>}
+        {wanted && !exact && found && !groups.length && !byName && !unfit && <p className="hint">No vault matches.</p>}
       </div>
       <Account ask={ask} />
       {menu && (
