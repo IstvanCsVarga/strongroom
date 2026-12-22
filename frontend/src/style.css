@@ -948,6 +948,31 @@ button.quiet:hover {
 .head [aria-sort="ascending"] .icon {
   transform: rotate(180deg);
 }
+/* Several items */
+.selection {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap; /* in a narrow window the buttons get a line of their own, all of them */
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--side);
+}
+.selection p {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.selection b {
+  font-weight: 600;
+}
+.selection span {
+  color: var(--muted);
+}
+.selection .buttons button {
+  height: 24px;
+  padding: 0 10px;
+}
 /* An item */
 .details {
   flex: none;

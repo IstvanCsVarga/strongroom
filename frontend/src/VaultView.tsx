@@ -16,6 +16,7 @@ import { id, kinds, plural, sorted, together, useItems, type Column, type Order 
 import type { At } from "./Menu";
 import { ProtectionDialog } from "./ProtectionDialog";
 import { SecretDialog, type Writing } from "./SecretDialog";
+import { Selection } from "./Selection";
 import { typed } from "./Sidebar";
 import { Table, type TableHandle } from "./Table";
 import { capital, help, roleFor, Trouble } from "./Trouble";
@@ -281,12 +282,12 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   }, [stale]);
   const asking = useRef<AbortController>(null);
   useEffect(() => () => asking.current?.abort(), []);
-  const toFile = () => {
-    if (!canExport) return;
+  const toFile = (names: string[]) => {
+    if (exporting) return;
     setExporting(true);
     setNews(null);
     const stop = (asking.current = new AbortController());
-    until(stop.signal, service.ExportSecrets(name, own)).then(
+    until(stop.signal, service.ExportSecrets(name, names)).then(
       (done) => {
         setExporting(false);
         if (done) setNews({ text: report(done) });
@@ -336,7 +337,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
             </button>
           )}
           {!nothing && (
-            <button className="quiet" aria-label="Save secrets to a file" title="Save the secrets in the list to a file" aria-disabled={!canExport} onClick={toFile}>
+            <button className="quiet" aria-label="Save secrets to a file" title="Save the secrets in the list to a file" aria-disabled={!canExport} onClick={() => canExport && toFile(own)}>
               <Icon.Download />
             </button>
           )}
@@ -480,6 +481,19 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
             </Table>
             {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
           </div>
+        )}
+        {/* Across the list and below it, so that the rows stay where they are. What is selected is certain, also in a list that is not complete. */}
+        {active && several && !shut && !refused && (
+          <Selection
+            items={picks}
+            saving={exporting}
+            copy={(names) => copy({ names, picked: true })}
+            save={toFile}
+            clear={() => {
+              select("");
+              table.current?.focus(); // the button that had the keyboard is gone
+            }}
+          />
         )}
         {/* Not a part of the details, which can go away while the user types. */}
         {active && choosing && <ColumnsDialog close={() => choose(false)} />}
