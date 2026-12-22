@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -25,13 +26,17 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"software.sslmate.com/src/go-pkcs12"
 
+	"github.com/IstvanCsVarga/strongroom/internal/egress"
 	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
 )
 
@@ -404,6 +409,59 @@ func TestOpenCertificateRefuses(t *testing.T) {
 	// Ten certificates are not too many.
 	if got, err := OpenCertificate(t.Context(), []byte(asPEM(key, append([]*x509.Certificate{cert}, many[1:]...)...)), ""); err != nil || got.Others != 9 {
 		t.Errorf("ten certificates: got %+v, %v", got, err)
+	}
+}
+
+// What reads PEM takes a part by its first and its last line, to the letter,
+// and passes over everything else. A line that is a little off hides its part
+// from Strongroom: with four dashes, a space too many, other capitals, a tab,
+// or the long dashes that an editor makes of two short ones. Another program
+// may read the part all the same, and Azure would get a file that the
+// question did not tell all of. So a file is refused if anything in it
+// loosely looks like such a line and is not one of a part that was read.
+func TestNoPartOfPEMIsLeftOutForALineThatIsALittleOff(t *testing.T) {
+	key, other := ecKey(elliptic.P256()), ecKey(elliptic.P256())
+	cert, chain := signed(key, nil), signed(other, nil)
+	good, more := asPEM(key, cert), asPEM(nil, chain)
+	whole, err := OpenCertificate(t.Context(), []byte(good+more), "")
+	if err != nil || whole.Others != 1 {
+		t.Fatalf("got %+v, %v", whole, err)
+	}
+	for name, file := range map[string]string{
+		"four dashes":                   good + strings.Replace(more, "-----BEGIN", "----BEGIN", 1),
+		"two dashes":                    good + strings.Replace(more, "-----BEGIN", "--BEGIN", 1),
+		"a space before BEGIN":          good + strings.Replace(more, "-----BEGIN ", "----- BEGIN ", 1),
+		"a no-break space before BEGIN": good + strings.Replace(more, "-----BEGIN ", "-----\u00a0BEGIN ", 1),
+		"Begin":                         good + strings.Replace(more, "-----BEGIN ", "-----Begin ", 1),
+		"begin":                         good + strings.Replace(more, "-----BEGIN ", "-----begin ", 1),
+		"a tab after BEGIN":             good + strings.Replace(more, "-----BEGIN ", "-----BEGIN\t", 1),
+		"a no-break space after BEGIN":  good + strings.Replace(more, "-----BEGIN ", "-----BEGIN\u00a0", 1),
+		"nothing after BEGIN":           good + strings.Replace(more, "-----BEGIN ", "-----BEGIN", 1),
+		"the long dashes of an editor":  good + strings.ReplaceAll(more, "-----", "\u2014\u2014-"),
+		"shorter dashes of an editor":   good + strings.ReplaceAll(more, "-----", "\u2013\u2013-"),
+		"minus signs":                   good + strings.ReplaceAll(more, "-----", "\u2212\u2212\u2212\u2212\u2212"),
+		"the first line is gone":        good + more[strings.Index(more, "\n")+1:],
+		"in front of the others":        strings.Replace(more, "-----BEGIN", "----BEGIN", 1) + good,
+		"in a line with other words":    good + "see " + strings.Replace(more, "-----BEGIN", "----BEGIN", 1),
+		"a second key":                  good + strings.Replace(asPEM(other), "-----BEGIN", "----BEGIN", 1),
+		// These were refused before, and still are.
+		"a last line with four dashes": good + strings.Replace(more, "-----END", "----END", 1),
+		"the last line is gone":        good + strings.Split(more, "-----END")[0],
+		"old line ends":                strings.ReplaceAll(good+more, "\n", "\r"),
+	} {
+		got, err := OpenCertificate(t.Context(), []byte(file), "")
+		if p := Explain(err); p == nil || p.Reason != Other || p.Message != "the file has a part that Strongroom cannot read. It begins as a certificate or a key does, and is damaged or is not PEM" || !reflect.DeepEqual(got, Importable{}) {
+			t.Errorf("%s: got %d others, %v", name, got.Others, err)
+		}
+	}
+	// Words between the parts that look like neither line stay. openssl pkcs12
+	// -nodes writes what it knows about each part in front of it.
+	const id = "    localKeyID: 1A D2 7C 1E C4 88 68 A1 5E D2 E3 EC 03 B3 FE 7D D4 C2 69 17 \n"
+	file := "Bag Attributes\n    friendlyName: shop\n" + id + "subject=/CN=new.example\nissuer=/CN=new.example\n" + asPEM(nil, cert) +
+		"Bag Attributes: <Empty Attributes>\nsubject=CN = new.example\nissuer=CN = new.example\n" + more +
+		"Bag Attributes\n" + id + "Key Attributes: <No Attributes>\n" + asPEM(key) + "\nThat is all - nothing begins or ends after this.\n"
+	if got, err := OpenCertificate(t.Context(), []byte(file), ""); err != nil || got.Others != 1 || got.Thumbprint != whole.Thumbprint {
+		t.Errorf("as openssl writes it: got %+v, %v", got, err)
 	}
 }
 
@@ -833,7 +891,7 @@ func TestImportErrorsDoNotQuoteThePassword(t *testing.T) {
 		if p := Explain(err); p == nil || p.Reason != answer.want || strings.Contains(err.Error(), "hunter") || strings.Contains(p.Message, "hunter") {
 			t.Errorf("%s: got %v", name, err)
 		}
-		if strings.HasPrefix(name, "Azure's no") && !strings.Contains(err.Error(), "Azure refused the file. Its words are not shown here, because they repeat the password of the file") {
+		if strings.HasPrefix(name, "Azure's no") && err.Error() != "Azure refused the file. Its words are not shown here, because they repeat the password of the file or a part of the file" {
 			t.Errorf("%s: got %v", name, err)
 		}
 		if len(changes(az)) != 1 {
@@ -854,8 +912,148 @@ func TestImportErrorsDoNotQuoteThePassword(t *testing.T) {
 	}
 	client, _ := connect(az)
 	_, err := client.ImportCertificate(t.Context(), "myvault", "new", short)
-	if p := Explain(err); p == nil || p.Reason != Unsure || !p.Intercepted || strings.Contains(err.Error(), "Request") || !strings.Contains(p.Message, "is not shown here, because it repeats the password of the file") {
+	if p := Explain(err); p == nil || p.Reason != Unsure || !p.Intercepted || strings.Contains(err.Error(), "Request") || p.Message != "the change was sent, and the answer to it is not shown here, because it repeats the password of the file or a part of the file" {
 		t.Errorf("got %+v", p)
+	}
+}
+
+// repeating answers an import with a status and, in the form of Azure's
+// errors, with what say makes of what the request had.
+func repeating(status int, say func(sent map[string]any) string) *fakeazure.Azure {
+	az := fakeazure.New(vault("myvault"))
+	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if !writes(r) {
+			return false
+		}
+		var sent map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&sent)
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "BadParameter", "message": say(sent)}})
+		return true
+	}
+	return az
+}
+
+// The file goes to Azure in the same request as its password: PEM as it is,
+// with the private key in it, or the PKCS #12 file in base64. An answer can
+// repeat that as well, all of it or a part, and no error does: neither what
+// the window gets, nor what somebody could print of it. Such an answer is
+// told in Strongroom's words, as the no or the unclear answer that it was.
+func TestNoErrorRepeatsTheFileThatWasSent(t *testing.T) {
+	key := ecKey(elliptic.P256())
+	cert := signed(key, nil)
+	fromPEM := must(OpenCertificate(t.Context(), []byte(asPEM(key, cert)), ""))
+	fromPFX := must(OpenCertificate(t.Context(), must(pkcs12.Modern.Encode(key, cert, nil, "hunter2")), "hunter2"))
+	keyAsPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: must(x509.MarshalPKCS8PrivateKey(key))}))
+	line := strings.Split(keyAsPEM, "\n")[1]
+	pfx := fromPFX.content.Reveal()
+	for name, tt := range map[string]struct {
+		file Importable
+		says func(value string) string
+	}{
+		"all of PEM":                 {fromPEM, func(value string) string { return value }},
+		"the private key of PEM":     {fromPEM, func(string) string { return keyAsPEM }},
+		"a line of the private key":  {fromPEM, func(string) string { return line }},
+		"all of a PFX":               {fromPFX, func(value string) string { return value }},
+		"47 characters out of a PFX": {fromPFX, func(string) string { return pfx[len(pfx)/2:][:47] }},
+	} {
+		for status, want := range map[int]struct {
+			reason  Reason
+			message string
+		}{
+			http.StatusBadRequest:          {Other, "Azure refused the file. Its words are not shown here, because they repeat the password of the file or a part of the file"},
+			http.StatusInternalServerError: {Unsure, "the change was sent, and the answer to it is not shown here, because it repeats the password of the file or a part of the file"},
+		} {
+			var said string
+			az := repeating(status, func(sent map[string]any) string {
+				said = tt.says(sent["value"].(string))
+				return "Property value has the invalid value " + said
+			})
+			client, _ := connect(az)
+			_, err := client.ImportCertificate(t.Context(), "myvault", "new", tt.file)
+			p := Explain(err)
+			if p == nil || p.Reason != want.reason || p.Message != want.message || err.Error() != want.message {
+				t.Errorf("%s, %d: got %+v, %v", name, status, p, err)
+				continue
+			}
+			// Nor does it have a part of what the answer has repeated.
+			if told, _ := json.Marshal(p); len(said) < 47 || strings.Contains(string(told), said[10:34]) {
+				t.Errorf("%s, %d: the answer said %q, and the window gets %s", name, status, said, told)
+			}
+			if len(changes(az)) != 1 {
+				t.Errorf("%s, %d: sent %v", name, status, changes(az))
+			}
+		}
+	}
+	// An answer that repeats nothing of it is told as it was.
+	client, _ := connect(repeating(http.StatusBadRequest, func(map[string]any) string { return "The file cannot be read." }))
+	_, err := client.ImportCertificate(t.Context(), "myvault", "new", fromPEM)
+	if p := Explain(err); p == nil || p.Reason != Other || p.Message != "The file cannot be read." {
+		t.Errorf("got %v", err)
+	}
+}
+
+// An answer can repeat the password in another writing than it was sent in:
+// without the spaces at its ends, as JSON writes it inside a text, or as a URL
+// writes it. That is not passed on either.
+func TestNoErrorRepeatsThePasswordInAnotherWriting(t *testing.T) {
+	key := ecKey(elliptic.P256())
+	cert := signed(key, nil)
+	for _, password := range []string{`correct"horse`, `correct\horse`, `correct&horse`, "correct horse", ` correct"horse `, "correct horse\n"} {
+		file := must(OpenCertificate(t.Context(), must(pkcs12.Modern.Encode(key, cert, nil, password)), password))
+		for writing, write := range map[string]func(string) string{
+			"as it is":             func(p string) string { return p },
+			"JSON in the text":     func(p string) string { return string(must(json.Marshal(map[string]string{"pwd": p}))) },
+			"JSON as others write": func(p string) string { return strings.ReplaceAll(string(must(json.Marshal(p))), `\u0026`, "&") },
+			"a URL":                url.QueryEscape,
+			"a path of a URL":      url.PathEscape,
+		} {
+			client, _ := connect(repeating(http.StatusBadRequest, func(sent map[string]any) string {
+				return "Property pwd has the invalid value " + write(sent["pwd"].(string))
+			}))
+			_, err := client.ImportCertificate(t.Context(), "myvault", "new", file)
+			const want = "Azure refused the file. Its words are not shown here, because they repeat the password of the file or a part of the file"
+			if p := Explain(err); p == nil || p.Reason != Other || p.Message != want || err.Error() != want {
+				t.Errorf("%q, %s: got %v", password, writing, err)
+			}
+		}
+	}
+}
+
+// A file can have a megabyte, and an answer can be as large. Looking for the
+// one in the other takes as long as reading them does, and not that times the
+// size of the file.
+func TestALargeAnswerToALargeFileIsReadInTime(t *testing.T) {
+	text := func() string {
+		raw := make([]byte, CertificateFileSize)
+		_, _ = rand.Read(raw)
+		return base64.StdEncoding.EncodeToString(raw)[:CertificateFileSize]
+	}
+	file, said := text(), text()
+	body := must(json.Marshal(map[string]any{"error": map[string]any{"code": "BadParameter", "message": said}}))
+	raw := runtime.NewResponseError(&http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(body))})
+	// Where the race detector reads along, everything takes several times as
+	// long. Without a set of the pieces it would be minutes.
+	most := time.Second
+	if build, ok := debug.ReadBuildInfo(); ok && slices.Contains(build.Settings, debug.BuildSetting{Key: "-race", Value: "true"}) {
+		most = 10 * time.Second
+	}
+	best := time.Hour
+	for range 3 { // the computer may be busy with something else
+		start := time.Now()
+		if err := unsaid(raw, raw, "file", "the password of the file or a part of the file", "hunter2", file); err != raw {
+			t.Fatalf("got %.200v", err)
+		}
+		best = min(best, time.Since(start))
+	}
+	if best > most {
+		t.Errorf("it took %v", best)
+	}
+	// And it finds a part that is there, wherever it is.
+	body = must(json.Marshal(map[string]any{"error": map[string]any{"code": "BadParameter", "message": said + file[len(file)-24:]}}))
+	raw = runtime.NewResponseError(&http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(body))})
+	if err := unsaid(raw, raw, "file", "the password of the file or a part of the file", "hunter2", file); err == raw || strings.Contains(err.Error(), file[len(file)-24:]) {
+		t.Errorf("got %.200v", err)
 	}
 }
 
@@ -886,6 +1084,53 @@ func TestTheSDKWritesNoAnswerDown(t *testing.T) {
 	client, _ := connect(az)
 	if _, err := client.ImportCertificate(t.Context(), "myvault", "new", chosen); err == nil || len(changes(az)) != 1 {
 		t.Fatalf("got %v after %v", err, changes(az))
+	}
+}
+
+// Go's own code for HTTP/2 writes down what it sends and gets for whoever
+// starts a program with GODEBUG=http2debug set: every header, so the token,
+// and where that is 2 the beginning of every body, which for an import has
+// the password and the first of the file. It writes with the standard logger,
+// and Strongroom lets that one write nothing. Go reads the variable as the
+// program starts, so this test starts itself once more with it, sends an
+// import through the transport that Strongroom uses, over HTTP/2, and looks at
+// what that writes.
+func TestGoWritesNoRequestDown(t *testing.T) {
+	if os.Getenv(startedAgain) == "" {
+		token := must(fakeazure.Credential{}.GetToken(t.Context(), policy.TokenRequestOptions{})).Token
+		for _, level := range []string{"1", "2"} {
+			again := exec.Command(os.Args[0], "-test.run=^TestGoWritesNoRequestDown$")
+			again.Env = append(os.Environ(), "GODEBUG=http2debug="+level, startedAgain+"=1")
+			var wrote bytes.Buffer
+			again.Stderr = &wrote
+			err := again.Run()
+			for what, secret := range map[string]string{"the token": token, "the password": "hunter2", "the file": chosen.content.Reveal()[:40]} {
+				if strings.Contains(wrote.String(), secret) {
+					t.Errorf("http2debug=%s: Go wrote %s down, in %d bytes", level, what, wrote.Len())
+				}
+			}
+			if err != nil {
+				t.Errorf("http2debug=%s: %v: %.2000s", level, err, wrote.String())
+			}
+		}
+		return
+	}
+	az := &losing{Azure: fakeazure.New(vault("myvault")), lost: func(*http.Request) bool { return false }}
+	sent := 0
+	az.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+		if writes(r) && r.ProtoMajor == 2 {
+			sent++
+		}
+		return false
+	}
+	// The server of the test has a certificate and an address of its own.
+	server := wire(t, az).(*http.Transport)
+	transport := egress.Transport()
+	transport.Proxy, transport.DialContext = nil, server.DialContext
+	transport.TLSClientConfig.RootCAs, transport.TLSClientConfig.ServerName = server.TLSClientConfig.RootCAs, server.TLSClientConfig.ServerName
+	client := New(&fakeCredential{}, egress.New(transport))
+	if _, err := client.ImportCertificate(t.Context(), "myvault", "new", chosen); err != nil || sent != 1 {
+		t.Fatalf("got %v, and %d imports came over HTTP/2", err, sent)
 	}
 }
 

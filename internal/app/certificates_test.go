@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -28,6 +29,7 @@ import (
 	"software.sslmate.com/src/go-pkcs12"
 
 	"github.com/IstvanCsVarga/strongroom/internal/azure"
+	"github.com/IstvanCsVarga/strongroom/internal/egress"
 	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
 	"github.com/IstvanCsVarga/strongroom/internal/search"
 )
@@ -76,8 +78,8 @@ func TestCreateCertificate(t *testing.T) {
 	}
 	const rest = " Azure renews it by itself when 80% of that time is over, with a new key.\nIts private key can be exported as a PKCS #12 file by whoever may read the secrets of payments-prod."
 	if want := []Question{
-		{"Create the certificate new-cert?", "In payments-prod, for \"shop.contoso.com\", with an EC key on the curve P-384. It signs itself: no certificate authority stands behind it.\nIt is for the host names shop.contoso.com, *.shop.contoso.com.\nIt is valid for 12 months and is switched on at once." + rest, "Create"},
-		{"Create the certificate for-a-month?", "In payments-prod, for \"Build agents\", with an RSA key of 2048 bits. It signs itself: no certificate authority stands behind it.\nIt is for no host names.\nIt is valid for 1 month and is switched on at once." + rest, "Create"},
+		{"Create the certificate new-cert?", "In payments-prod, for \"shop.contoso.com\", with an EC key on the curve P-384. It signs itself: no certificate authority stands behind it.\nIt is valid for 12 months and is switched on at once." + rest + "\nIt is for the host names shop.contoso.com, *.shop.contoso.com.", "Create"},
+		{"Create the certificate for-a-month?", "In payments-prod, for \"Build agents\", with an RSA key of 2048 bits. It signs itself: no certificate authority stands behind it.\nIt is valid for 1 month and is switched on at once." + rest + "\nIt is for no host names.", "Create"},
 	}; !reflect.DeepEqual(f.questions, want) {
 		t.Errorf("asked %+v", f.questions)
 	}
@@ -109,6 +111,32 @@ func TestCreateCertificate(t *testing.T) {
 	spec.Name = "another"
 	if got, err := f.CreateCertificate(ctx, vault, spec); got != nil || reason(err) != azure.NoRole {
 		t.Errorf("got %+v, %v", got, err)
+	}
+}
+
+// The host names of a new certificate come from the window, and ten of them
+// can have 2,500 characters. Whoever reads a long question may stop before
+// its end. So everything that Strongroom itself says about the certificate
+// stands in front of them, and they come last, as what a file says about
+// itself does in the question about an import.
+func TestTheHostNamesOfANewCertificateComeLast(t *testing.T) {
+	f := signedIn(t)
+	f.answer = func(Question) bool { return false }
+	label := strings.Repeat("a", 60)
+	var names []string
+	for i := range 10 {
+		names = append(names, fmt.Sprintf("%d%s.%s.%s.%s.com", i, label, label, label, label))
+	}
+	got, err := f.CreateCertificate(t.Context(), "payments-prod", azure.CertificateSpec{Name: "many", CommonName: "shop.contoso.com", Names: names, Months: 12, Kind: "EC", Curve: "P-256"})
+	if got != nil || err != nil || len(f.questions) != 1 {
+		t.Fatalf("got %+v, %v after %d questions", got, err, len(f.questions))
+	}
+	want := "In payments-prod, for \"shop.contoso.com\", with an EC key on the curve P-256. It signs itself: no certificate authority stands behind it." +
+		"\nIt is valid for 12 months and is switched on at once. Azure renews it by itself when 80% of that time is over, with a new key." +
+		"\nIts private key can be exported as a PKCS #12 file by whoever may read the secrets of payments-prod." +
+		"\nIt is for the host names " + strings.Join(names, ", ") + "."
+	if f.questions[0].Text != want {
+		t.Errorf("asked %q", f.questions[0].Text)
 	}
 }
 
@@ -876,6 +904,73 @@ func TestAChosenFileIsNotKeptForLong(t *testing.T) {
 	})
 }
 
+// The window can use a chosen file without the user: an import with a wrong
+// password asks nobody, and it counts as a use. So the time of a file also
+// has an end that no use moves. Fifteen minutes after it was chosen it is
+// gone, whatever has happened, also for a question that is open then.
+func TestAChosenFileHasAnEndThatNoUseMoves(t *testing.T) {
+	const vault = "payments-prod"
+	synctest.Test(t, func(t *testing.T) {
+		f := signedIn(t)
+		ctx := t.Context()
+		key, cert := signedFile(t, nil)
+		c, _ := f.current()
+		choose := func() *chosenFile {
+			t.Helper()
+			f.picks(t, "site.pfx", asPFX(t, key, cert, "hunter2"))
+			if _, err := f.ChooseCertificateFile(ctx, vault); err != nil || f.kept() == nil {
+				t.Fatalf("got %v, and the file is %v", err, f.kept())
+			}
+			return f.kept()
+		}
+		held := func(file *chosenFile) bool {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			return c.file != nil || file.raw != nil
+		}
+		wrong := func() azure.Reason {
+			_, err := f.ImportCertificate(ctx, vault, "imported", "hunter3")
+			return reason(err)
+		}
+
+		file := choose()
+		for range 3 { // until twelve minutes after it was chosen
+			time.Sleep(4 * time.Minute)
+			if wrong() != azure.WrongPassword {
+				t.Fatal("the file is gone although it was used")
+			}
+		}
+		time.Sleep(3*time.Minute - time.Second)
+		if wrong() != azure.WrongPassword {
+			t.Error("the file is gone before fifteen minutes are over")
+		}
+		time.Sleep(2 * time.Second)
+		if held(file) || wrong() != azure.NoFile {
+			t.Error("the file is still there fifteen minutes after it was chosen")
+		}
+		if len(f.questions) != 0 {
+			t.Errorf("asked %+v", f.questions)
+		}
+
+		// A question that is open when the end comes is about a file that
+		// Strongroom has no more.
+		file = choose()
+		for range 3 {
+			time.Sleep(4 * time.Minute)
+			wrong()
+		}
+		time.Sleep(2 * time.Minute)
+		f.answer = func(Question) bool {
+			time.Sleep(2 * time.Minute)
+			return true
+		}
+		got, err := f.ImportCertificate(ctx, vault, "imported", "hunter2")
+		if got != nil || reason(err) != azure.NoFile || len(f.questions) != 1 || len(f.changes()) != 0 || held(file) {
+			t.Errorf("got %+v, %v after %d questions, and sent %v", got, err, len(f.questions), f.changes())
+		}
+	})
+}
+
 // The question about an import can stay open for as long as the user likes,
 // and a file is kept for five minutes and for its session. A yes is for the
 // file that is still kept. If its time is over when the yes comes, nothing is
@@ -985,5 +1080,121 @@ func TestAzuresNoToAnImportDoesNotRepeatThePassword(t *testing.T) {
 	}
 	if sent := f.changes(); len(sent) != 1 {
 		t.Errorf("sent %v", sent)
+	}
+}
+
+// Azure gets the file as well, and its answer can repeat that: PEM with the
+// private key in it. The window, and so the log, gets Strongroom's words in
+// its place, for Azure's no and for a fault.
+func TestAzuresAnswerToAnImportDoesNotRepeatTheFile(t *testing.T) {
+	for status, want := range map[int]azure.Reason{http.StatusBadRequest: azure.Other, http.StatusInternalServerError: azure.Unsure} {
+		f := signedIn(t)
+		key, cert := signedFile(t, nil)
+		f.picks(t, "site.pem", asPEM(t, key, cert))
+		if _, err := f.ChooseCertificateFile(t.Context(), "payments-prod"); err != nil {
+			t.Fatal(err)
+		}
+		var sent struct{ Value string }
+		f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/import") || r.Header.Get("Authorization") == "" {
+				return false
+			}
+			_ = json.NewDecoder(r.Body).Decode(&sent)
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "BadParameter", "message": "Property value has the invalid value " + sent.Value}})
+			return true
+		}
+		got, err := f.ImportCertificate(t.Context(), "payments-prod", "imported", "")
+		if got != nil || reason(err) != want || !strings.Contains(err.Error(), "because they repeat the password of the file or a part of the file") && !strings.Contains(err.Error(), "because it repeats the password of the file or a part of the file") {
+			t.Errorf("%d: got %+v, %.300v", status, got, err)
+		}
+		lines := strings.Split(sent.Value, "\n")
+		if text, err := json.Marshal(err); err != nil || len(lines) < 8 || slices.ContainsFunc(lines, func(line string) bool { return line != "" && strings.Contains(string(text), line) }) {
+			t.Errorf("%d: the window gets %.300s, %v", status, text, err)
+		}
+		if sent := f.changes(); len(sent) != 1 {
+			t.Errorf("%d: sent %v", status, sent)
+		}
+	}
+}
+
+// Two requests for a certificate of one name, the second while the first is
+// on its way: both would find the name free, and the certificate would get
+// two versions. The page lets one run at a time, but it is not trusted. So Go
+// itself refuses the second one from before the question of the first until
+// its answer: it asks nobody, sends nothing and says what is on its way.
+// Another name is not held up. Once the first has ended, whatever came of it,
+// the name is free for the next try, which hears what is there now.
+func TestOneNewCertificateOfANameAtATime(t *testing.T) {
+	type call func(*fixture, context.Context, string) (bool, error)
+	create := func(f *fixture, ctx context.Context, name string) (bool, error) {
+		got, err := f.CreateCertificate(ctx, "payments-prod", azure.CertificateSpec{Name: name, CommonName: "shop.contoso.com", Months: 12, Kind: "EC", Curve: "P-256"})
+		return got != nil, err
+	}
+	bring := func(f *fixture, ctx context.Context, name string) (bool, error) {
+		got, err := f.ImportCertificate(ctx, "payments-prod", name, "hunter2")
+		return got != nil, err
+	}
+	for doing, first := range map[string]call{"created": create, "imported": bring} {
+		t.Run(doing, func(t *testing.T) {
+			f := start(t, "")
+			ctx := t.Context()
+			sent := 0
+			f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/certificates/") && r.Header.Get("Authorization") != "" {
+					sent++
+				}
+				return false
+			}
+			during := func() {
+				asked := len(f.questions)
+				for what, second := range map[string]call{"a new one": create, "an import": bring} {
+					for _, name := range []string{"new-one", "NEW-ONE"} { // which is the same name to Azure
+						want := "the certificate " + name + " is being " + doing + " already. Wait for what Azure says about it"
+						if ok, err := second(f, ctx, name); ok || err == nil || err.Error() != want || reason(err) != azure.Other {
+							t.Errorf("%s of %s meanwhile: got %v, %v", what, name, ok, err)
+						}
+					}
+				}
+				if len(f.questions) != asked || sent != 0 {
+					t.Errorf("asked %d times and sent %d for what is on its way already", len(f.questions)-asked, sent)
+				}
+				if ok, err := create(f, ctx, "other-one"); !ok || err != nil {
+					t.Errorf("another name meanwhile: got %v, %v", ok, err)
+				}
+			}
+			var out atomic.Bool
+			let := make(chan struct{})
+			close(let)
+			// Not while it looks whether the name is free: when it sends.
+			f.o.HTTP = egress.New(slow{f.azure, "/certificates/new-one/" + map[string]string{"created": "create", "imported": "import"}[doing], func() {
+				if out.CompareAndSwap(false, true) {
+					during()
+				}
+			}, let})
+			f.Start(ctx)
+			key, cert := signedFile(t, nil)
+			f.picks(t, "site.pfx", asPFX(t, key, cert, "hunter2"))
+			if _, err := f.ChooseCertificateFile(ctx, "payments-prod"); err != nil {
+				t.Fatal(err)
+			}
+			// A no ends it as well.
+			f.answer = func(Question) bool { return false }
+			if ok, err := first(f, ctx, "new-one"); ok || err != nil || sent != 0 {
+				t.Fatalf("after a no: got %v, %v and sent %d", ok, err, sent)
+			}
+			f.answer = nil
+			if ok, err := first(f, ctx, "new-one"); !ok || err != nil || !out.Load() {
+				t.Fatalf("got %v, %v", ok, err)
+			}
+			versions, err := f.Versions(ctx, "payments-prod", azure.Certificate, "new-one")
+			if err != nil || len(versions) != 1 || len(f.questions) != 3 || sent != 2 {
+				t.Errorf("it has %d versions, %v, after asking %d times and sending %d", len(versions), err, len(f.questions), sent)
+			}
+			// It has its answer, so the next one is about what is there now.
+			if ok, err := create(f, ctx, "new-one"); ok || reason(err) != azure.Exists || sent != 2 {
+				t.Errorf("afterwards: got %v, %v and sent %d", ok, err, sent)
+			}
+		})
 	}
 }

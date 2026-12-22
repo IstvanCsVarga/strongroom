@@ -1737,3 +1737,89 @@ func TestChangesNeedASession(t *testing.T) {
 		t.Errorf("asked %+v", f.questions)
 	}
 }
+
+// leaving runs then when a change of one path leaves, before Azure has it.
+type leaving struct {
+	http.RoundTripper
+	path string
+	then func()
+}
+
+func (l leaving) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method != http.MethodGet && r.URL.Path == l.path {
+		l.then()
+	}
+	return l.RoundTripper.RoundTrip(r)
+}
+
+// A name that is taken gets no new version from a new secret or a new key.
+// A second one that is asked about while the first is on its way would find
+// the name free as well, and the thing would get two versions. A second new
+// version of a secret would be made of the secret as it was before the first.
+// So Go refuses the second one from before the question of the first until
+// its answer, as it does for a certificate: it asks nobody, sends nothing and
+// says what is on its way. Once the first has ended, whatever came of it, the
+// next try is about what is there now.
+func TestOneSaveOfASecretAndOneNewKeyOfANameAtATime(t *testing.T) {
+	on := azure.Properties{Enabled: true}
+	for what, tt := range map[string]struct {
+		kind               azure.Kind
+		name, path, saying string
+		save               func(*fixture) (bool, error)
+		versions           int
+		then               azure.Reason // of the next try, if it is refused
+	}{
+		"a new secret": {azure.Secret, "new-one", "/secrets/new-one", "new-one is being saved", func(f *fixture) (bool, error) {
+			got, err := f.SaveSecret(t.Context(), "payments-prod", "new-one", "hunter2", nil, on)
+			return got != nil, err
+		}, 1, azure.Exists},
+		"a new version of a secret": {azure.Secret, "api-key-00", "/secrets/api-key-00", "api-key-00 is being saved", func(f *fixture) (bool, error) {
+			got, err := f.SaveSecret(t.Context(), "payments-prod", "api-key-00", "hunter2", &on, on)
+			return got != nil, err
+		}, 3, ""},
+		"a new key": {azure.Key, "new-one", "/keys/new-one/create", "the key new-one is being created", func(f *fixture) (bool, error) {
+			got, err := f.CreateKey(t.Context(), "payments-prod", azure.KeySpec{Name: "new-one", Kind: "EC", Curve: "P-256"})
+			return got != nil, err
+		}, 1, azure.Exists},
+	} {
+		t.Run(what, func(t *testing.T) {
+			f := start(t, "")
+			sent := 0
+			f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+				if r.Method != http.MethodGet && r.URL.Path == tt.path && r.Header.Get("Authorization") != "" {
+					sent++
+				}
+				return false
+			}
+			var out atomic.Bool
+			f.o.HTTP = egress.New(leaving{f.azure, tt.path, func() {
+				if !out.CompareAndSwap(false, true) {
+					return
+				}
+				if ok, err := tt.save(f); ok || err == nil || err.Error() != tt.saying+" already. Wait for what Azure says about it" || reason(err) != azure.Other {
+					t.Errorf("meanwhile: got %v, %v", ok, err)
+				}
+				if len(f.questions) != 1 || sent != 0 {
+					t.Errorf("asked %d times and sent %d for what is on its way already", len(f.questions)-1, sent)
+				}
+			}})
+			f.Start(t.Context())
+			// A no ends it as well.
+			f.answer = func(Question) bool { return false }
+			if ok, err := tt.save(f); ok || err != nil || sent != 0 {
+				t.Fatalf("after a no: got %v, %v and sent %d", ok, err, sent)
+			}
+			f.answer, f.questions = nil, nil
+			if ok, err := tt.save(f); !ok || err != nil || !out.Load() {
+				t.Fatalf("got %v, %v", ok, err)
+			}
+			versions, err := f.Versions(t.Context(), "payments-prod", tt.kind, tt.name)
+			if err != nil || len(versions) != tt.versions || len(f.questions) != 1 || sent != 1 {
+				t.Errorf("it has %d versions, %v, after asking %d times and sending %d", len(versions), err, len(f.questions), sent)
+			}
+			if ok, err := tt.save(f); tt.then == "" && (!ok || err != nil) || tt.then != "" && (ok || reason(err) != tt.then) {
+				t.Errorf("afterwards: got %v, %v", ok, err)
+			}
+		})
+	}
+}
