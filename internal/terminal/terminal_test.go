@@ -54,11 +54,13 @@ cd "$HOME"
 printf '%s\n' 'Strongroom set KEY_VAULT_NAME, AZURE_SUBSCRIPTION_ID and AZURE_TENANT_ID here. For example: az keyvault secret list --vault-name "$KEY_VAULT_NAME" -o table'
 exec "${SHELL:-/bin/sh}"
 `
-	// Azure does not list this vault, so nobody knows its subscription.
+	// Azure does not list this vault, so nobody knows its subscription. The one
+	// that Strongroom may have itself is of something else.
 	scriptWithoutSubscription = `#!/bin/sh
 rm -f "$0"
 rmdir "${0%/*}"
 export KEY_VAULT_NAME='build-agents'
+unset AZURE_SUBSCRIPTION_ID
 export AZURE_TENANT_ID='11111111-1111-1111-1111-111111111111'
 cd "$HOME"
 printf '%s\n' 'Strongroom set KEY_VAULT_NAME and AZURE_TENANT_ID here. For example: az keyvault secret list --vault-name "$KEY_VAULT_NAME" -o table'
@@ -99,7 +101,7 @@ func TestPlans(t *testing.T) {
 		"Windows, a vault that Azure does not list": {on("windows", nil), unlisted, Plan{
 			Program: `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`,
 			Args:    []string{"-NoLogo", "-NoExit", "-Command", `Write-Host 'Strongroom set KEY_VAULT_NAME and AZURE_TENANT_ID here. For example: az keyvault secret list --vault-name $env:KEY_VAULT_NAME -o table'`},
-			Env:     []string{"KEY_VAULT_NAME=build-agents", "AZURE_TENANT_ID=" + tenant},
+			Env:     []string{"KEY_VAULT_NAME=build-agents", "AZURE_SUBSCRIPTION_ID=", "AZURE_TENANT_ID=" + tenant},
 			Dir:     `C:\Users\ada`,
 			Names:   two,
 		}},
@@ -241,6 +243,35 @@ func TestValuesAreChecked(t *testing.T) {
 	for _, s := range systems {
 		if _, err := s.Plan(fine, file); err != nil {
 			t.Errorf("%+v on %s: %v", fine, s.OS, err)
+		}
+	}
+}
+
+// Strongroom has an AZURE_SUBSCRIPTION_ID itself if it was started from a
+// terminal that it had opened for another vault. A vault that Azure does not
+// list has no subscription, so its terminal has none, and the window says so.
+func TestNoSubscriptionMeansNone(t *testing.T) {
+	own := []string{"Path=x", "AZURE_SUBSCRIPTION_ID=" + subscription, "azure_subscription_id=" + subscription}
+	for name, tt := range map[string]struct {
+		values Values
+		has    bool
+	}{"a vault that Azure lists": {listed, true}, "one that it does not": {unlisted, false}} {
+		windows, err := on("windows", nil).Plan(tt.values, file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := with(own, windows.Env)
+		if got := slices.ContainsFunc(env, func(v string) bool { return strings.HasPrefix(strings.ToUpper(v), "AZURE_SUBSCRIPTION_ID=") }); got != tt.has || slices.Contains(windows.Names, "AZURE_SUBSCRIPTION_ID") != tt.has {
+			t.Errorf("%s on Windows: the terminal has %q, and the window is told %v", name, env, windows.Names)
+		}
+		for _, s := range []System{on("darwin", nil), on("linux", map[string]string{"xterm": "/usr/bin/xterm"})} {
+			p, err := s.Plan(tt.values, file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if set, unset := strings.Contains(p.Script, "\nexport AZURE_SUBSCRIPTION_ID='"), strings.Contains(p.Script, "\nunset AZURE_SUBSCRIPTION_ID\n"); set != tt.has || unset == tt.has {
+				t.Errorf("%s on %s: the script says\n%s", name, s.OS, p.Script)
+			}
 		}
 	}
 }
@@ -398,14 +429,15 @@ func TestWindowsGetsNoScript(t *testing.T) {
 // The terminal of Windows has Strongroom's environment and the three names,
 // each once: the first of two would count.
 func TestTheEnvironmentOfWindows(t *testing.T) {
-	own := []string{`=C:=C:\Users\ada`, "Path=C:\\Windows", "key_vault_name=old", "AZURE_TENANT_ID=old", "USERNAME=ada"}
-	more := []string{"KEY_VAULT_NAME=payments-prod", "AZURE_TENANT_ID=" + tenant}
+	own := []string{`=C:=C:\Users\ada`, "Path=C:\\Windows", "key_vault_name=old", "AZURE_TENANT_ID=old", "USERNAME=ada", "Azure_Subscription_Id=old"}
+	more := []string{"KEY_VAULT_NAME=payments-prod", "AZURE_SUBSCRIPTION_ID=", "AZURE_TENANT_ID=" + tenant}
 	got := with(own, more)
+	// A name without a value is one that the terminal does not get.
 	want := []string{`=C:=C:\Users\ada`, "Path=C:\\Windows", "USERNAME=ada", "KEY_VAULT_NAME=payments-prod", "AZURE_TENANT_ID=" + tenant}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
-	if len(own) != 5 || own[2] != "key_vault_name=old" {
+	if len(own) != 6 || own[2] != "key_vault_name=old" {
 		t.Errorf("Strongroom's own environment is now %q", own)
 	}
 	if got, want := block([]string{"A=b", "C=é"}), []uint16{'A', '=', 'b', 0, 'C', '=', 0xe9, 0, 0}; !slices.Equal(got, want) {

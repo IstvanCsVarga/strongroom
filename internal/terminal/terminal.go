@@ -29,7 +29,8 @@ var (
 	id        = regexp.MustCompile(`^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$`)
 )
 
-// variable is one of the names that the terminal gets, with its value.
+// variable is one of the three names with its value for the terminal. Without
+// a value the terminal is not to have the name at all.
 type variable struct{ name, value string }
 
 // variables checks the values, whatever the caller has done, and gives each
@@ -46,17 +47,17 @@ func (v Values) variables() ([]variable, error) {
 	if !id.MatchString(v.Tenant) {
 		return nil, fmt.Errorf("%q is not the ID of a tenant, so no terminal was opened", v.Tenant)
 	}
-	all := []variable{{"KEY_VAULT_NAME", v.Vault}} // as Microsoft's own examples call it
-	if v.Subscription != "" {
-		all = append(all, variable{"AZURE_SUBSCRIPTION_ID", v.Subscription})
-	}
-	return append(all, variable{"AZURE_TENANT_ID", v.Tenant}), nil
+	// The first is what Microsoft's own examples call it.
+	return []variable{{"KEY_VAULT_NAME", v.Vault}, {"AZURE_SUBSCRIPTION_ID", v.Subscription}, {"AZURE_TENANT_ID", v.Tenant}}, nil
 }
 
+// names are those that have a value.
 func names(all []variable) []string {
 	out := []string{}
 	for _, v := range all {
-		out = append(out, v.name)
+		if v.value != "" {
+			out = append(out, v.name)
+		}
 	}
 	return out
 }
@@ -75,7 +76,7 @@ func Names(v Values) ([]string, error) {
 type Plan struct {
 	Program string
 	Args    []string
-	Env     []string // what the program gets besides Strongroom's own environment
+	Env     []string // what the program gets in place of Strongroom's own. A name without a value is one that it does not get
 	Dir     string   // where it starts, or empty for where Strongroom is
 	Script  string   // what the file says that the last of Args names, or empty if there is none
 	Names   []string // the variables that the terminal has
@@ -135,11 +136,17 @@ func line(names []string, vault string) string {
 // script is what the terminal runs on macOS and Linux. It takes itself and its
 // folder away first, so that nothing stays of them whatever comes after. The
 // values are in single quotes, though the checks leave nothing that needs them.
-// Then it becomes the user's shell.
+// A name without a value is taken away: Strongroom may have it itself, from a
+// terminal that it was started in, and then it is about something else. Then
+// the script becomes the user's shell.
 func script(all []variable, shell string) string {
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\nrm -f \"$0\"\nrmdir \"${0%/*}\"\n")
 	for _, v := range all {
+		if v.value == "" {
+			b.WriteString("unset " + v.name + "\n")
+			continue
+		}
 		b.WriteString("export " + v.name + "='" + v.value + "'\n")
 	}
 	b.WriteString("cd \"$HOME\"\n")
@@ -189,7 +196,8 @@ func (s System) Plan(v Values, file string) (Plan, error) {
 }
 
 // with adds variables to an environment, each in place of the one that has its
-// name. Windows takes a name the same in any case, and of two the first.
+// name. One without a value only takes the name away. Windows takes a name the
+// same in any case, and of two the first.
 func with(env, more []string) []string {
 	name := func(one string) string {
 		name, _, _ := strings.Cut(one, "=")
@@ -201,7 +209,12 @@ func with(env, more []string) []string {
 			all = append(all, old)
 		}
 	}
-	return append(all, more...)
+	for _, added := range more {
+		if !strings.HasSuffix(added, "=") {
+			all = append(all, added)
+		}
+	}
+	return all
 }
 
 // block is an environment as Windows takes it: each variable with a zero after
