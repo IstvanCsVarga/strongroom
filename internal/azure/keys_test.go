@@ -153,8 +153,9 @@ func TestKeyChangesSayWhyNot(t *testing.T) {
 // yes that names another one, or one in another vault, is not a yes to what
 // was asked. Something on the way may have answered, and nobody knows what
 // Azure has done. A deletion is not waited for then either, and does not count
-// as done because the thing never shows up among the deleted ones. The yes to a
-// change of one version names that version as well.
+// as done because the thing never shows up among the deleted ones, and nobody
+// waits for something to be back that Azure has not said it brings back. The
+// yes to a change of one version names that version as well.
 func TestAYesAboutSomethingElse(t *testing.T) {
 	const version = "11111111111111111111111111111111"
 	const id = "/" + version
@@ -192,6 +193,15 @@ func TestAYesAboutSomethingElse(t *testing.T) {
 			return c.DeleteSecret(ctx, "myvault", "a", Deletable{1, 90})
 		}, "secrets/a", false},
 		"DeleteListed": {func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", inList("a")) }, "secrets/a", false},
+		"RecoverSecret": {func(ctx context.Context, c *Client) error {
+			return c.Recover(ctx, "myvault", Secret, "old")
+		}, "secrets/old", false},
+		"RecoverKey": {func(ctx context.Context, c *Client) error {
+			return c.Recover(ctx, "myvault", Key, "old-key")
+		}, "keys/old-key", false},
+		"RecoverCertificate": {func(ctx context.Context, c *Client) error {
+			return c.Recover(ctx, "myvault", Certificate, "old-cert")
+		}, "certificates/old-cert", false},
 	}
 	for name, asked := range map[string]string{"DeleteKey": "keys/k", "DeleteCertificate": "certificates/cert", "CreateKey": "keys/new", "NewKeyVersion": "keys/k"} {
 		all[name] = yesTo{keyChanges[name].do, asked, false}
@@ -224,6 +234,10 @@ func TestAYesAboutSomethingElse(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					v := stocked()
 					v.Secrets = append(v.Secrets, secret("a", &fakeazure.Version{ID: version, Value: "x"}), twice("two", version))
+					v.Deleted = []*fakeazure.Deleted{{Object: secret("old"), At: t0}}
+					v.DeletedKeys = []*fakeazure.Deleted{{Object: key("old-key"), At: t0}}
+					v.AddCertificate("old-cert", "old.example", t0, t0.Add(time.Hour))
+					v.DeleteCertificate("old-cert", t0)
 					az := fakeazure.New(v)
 					sent := 0
 					az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
