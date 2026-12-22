@@ -1,10 +1,11 @@
-import { useContext, useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useContext, useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
 import { address, possible, type Target } from "./address";
-import { service, type Vault } from "./api";
-import { AppContext } from "./context";
+import { Kind, service, type Vault } from "./api";
+import { AppContext, type App } from "./context";
 import { tenantName } from "./format";
 import { mac, shortcut, useSearch, useWhen, type Loaded } from "./hooks";
 import * as Icon from "./icons";
+import { asks, Menu, pointer, under, type At } from "./Menu";
 import { help, Trouble } from "./Trouble";
 
 /** typed are the attributes of every field, so that nothing that is typed is kept, checked or changed. */
@@ -24,6 +25,7 @@ export function Sidebar({ vaults, active, open, search, ask, look }: Props) {
   const app = useContext(AppContext);
   const lists = useId();
   const [query, setQuery] = useState("");
+  const [menu, setMenu] = useState<{ vault: string; at: At } | null>(null); // of a vault
   const wanted = query.trim();
   const exact = address(query); // which is not a name to search for
   const { found, settled } = useSearch(exact ? "" : query, () => service.FindVaults(wanted), [vaults.value]);
@@ -65,6 +67,23 @@ export function Sidebar({ vaults, active, open, search, ask, look }: Props) {
       e.stopPropagation(); // it also closes things in the open vault
     }
   };
+  const inside = () => {
+    setQuery("");
+    look(wanted);
+  };
+  // A right click is about a vault and does not open it. Nor does the key for menus.
+  const menuOf = (vault: string) => ({
+    onContextMenu: (e: MouseEvent) => {
+      e.preventDefault();
+      setMenu({ vault, at: pointer(e) });
+    },
+    onKeyDown: (e: KeyboardEvent) => {
+      if (!asks(e)) return;
+      e.preventDefault(); // the system would open its own
+      setMenu({ vault, at: under(e.currentTarget) });
+    },
+  });
+  const fixed = pins.some((p) => p.toLowerCase() === menu?.vault.toLowerCase());
 
   return (
     <nav className="sidebar" aria-label="Vaults">
@@ -111,7 +130,7 @@ export function Sidebar({ vaults, active, open, search, ask, look }: Props) {
               </h3>
               <div id={lists + i} hidden={!shown}>
                 {vaults.map((name) => (
-                  <div key={name} className="vault" data-active={name.toLowerCase() === active}>
+                  <div key={name} className="vault" data-active={name.toLowerCase() === active} {...menuOf(name)}>
                     <button aria-current={name.toLowerCase() === active} onClick={() => go(name)} title={name}>
                       <Icon.Vault />
                       <span>{name}</span>
@@ -142,13 +161,7 @@ export function Sidebar({ vaults, active, open, search, ask, look }: Props) {
           </button>
         )}
         {!exact && all.length > 0 && (
-          <button
-            className="by-name look"
-            onClick={() => {
-              setQuery("");
-              look(wanted);
-            }}
-          >
+          <button className="by-name look" onClick={inside}>
             <span>
               Look inside all vaults
               {wanted && (
@@ -170,6 +183,26 @@ export function Sidebar({ vaults, active, open, search, ask, look }: Props) {
         {wanted && !exact && found && !groups.length && !byName && <p className="hint">No vault matches.</p>}
       </div>
       <Account ask={ask} />
+      {menu && (
+        <Menu
+          label={menu.vault}
+          at={menu.at}
+          entries={[
+            [
+              { label: "Open", run: () => go(menu.vault) },
+              { label: fixed ? "Unpin" : "Pin", run: () => pin(app, menu.vault, !fixed) },
+            ],
+            [
+              { label: "Copy name", run: () => app.copyName({ vault: menu.vault }) },
+              { label: "Copy address", run: () => app.copyAddress({ vault: menu.vault }) },
+            ],
+            // As in an open vault: Go only finds the place in the portal of one that Azure lists.
+            [listed(menu.vault) && { label: "Open in the Azure portal", run: () => void service.OpenPortal(menu.vault, Kind.$zero, "").then(null, app.fail) }],
+            [!exact && all.length > 0 && { label: `Look inside all vaults${wanted && ` for ${wanted}`}`, run: inside }],
+          ]}
+          close={() => setMenu(null)}
+        />
+      )}
     </nav>
   );
 }
@@ -177,12 +210,15 @@ export function Sidebar({ vaults, active, open, search, ask, look }: Props) {
 /** Enter marks what the key would open. */
 const Enter = () => <kbd aria-hidden="true">{mac ? "↩" : "Enter"}</kbd>;
 
+/** pin puts a vault among the pinned ones, or takes it away from them. */
+const pin = (app: App, name: string, pinned: boolean) => void app.save(service.SetPinned(name, pinned)).then(null, app.fail);
+
 function Pin({ name }: { name: string }) {
   const app = useContext(AppContext);
   const pinned = !!app.settings.pins?.some((p) => p.toLowerCase() === name.toLowerCase());
   const label = `${pinned ? "Unpin" : "Pin"} ${name}`;
   return (
-    <button className="quiet pin" aria-label={label} title={label} data-pinned={pinned} onClick={() => void app.save(service.SetPinned(name, !pinned)).then(null, app.fail)}>
+    <button className="quiet pin" aria-label={label} title={label} data-pinned={pinned} onClick={() => pin(app, name, !pinned)}>
       {pinned ? <Icon.Pinned /> : <Icon.Pin />}
     </button>
   );

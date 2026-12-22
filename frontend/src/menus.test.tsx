@@ -1,7 +1,11 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
-import { later, open } from "./test/setup";
+import { Kind, Reason } from "./api";
+import { go, trouble } from "./test/go";
+import { later, open, start } from "./test/setup";
+
+const settings = { theme: "system", clipboardSeconds: 30, pins: [] as string[], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {} };
 
 /** rightClick presses the other button of the mouse, at a place in the window if one is given. */
 const rightClick = (user: UserEvent, target: Element, coords?: { clientX: number; clientY: number }) => user.pointer({ keys: "[MouseRight]", target, coords });
@@ -11,6 +15,8 @@ const entry = (name: string) => within(screen.getByRole("menu")).getByRole("menu
 const tab = (name: string) => screen.getByRole("tab", { name });
 const tabs = () => screen.queryAllByRole("tab").map((t) => `${t.textContent}${t.getAttribute("aria-selected") === "true" ? " (open)" : ""}`);
 const focused = () => document.activeElement;
+const vault = (name: string) => within(screen.getByRole("navigation", { name: "Vaults" })).getByRole("button", { name });
+const status = () => within(screen.getByRole("complementary", { name: "Clipboard" })).getByRole("status").textContent;
 
 /** three opens three vaults. The last one is the one that shows. */
 async function three() {
@@ -191,6 +197,13 @@ test("a menu opens at the pointer, or at what has the keyboard, and stays inside
   tab("sandbox").focus();
   await user.keyboard("{Shift>}{F10}{/Shift}");
   expect(place()).toEqual(["300px", "108px"]); // below the tab
+  // And so for a vault in the list.
+  await rightClick(user, vault("web-prod"), { clientX: 40, clientY: 200 });
+  expect(place()).toEqual(["40px", "200px"]);
+  await user.keyboard("{Escape}");
+  vault("web-prod").focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  expect(place()).toEqual(["300px", "108px"]);
   measured.mockRestore();
 });
 
@@ -201,4 +214,140 @@ test("a right click in a menu does nothing, and the system shows no menu of its 
   expect(fireEvent.contextMenu(screen.getByRole("menu"))).toBe(false);
   expect(screen.getByRole("menu", { name: "web-prod" })).toBeTruthy();
   expect(tabs()).toEqual(["payments-prod", "web-prod", "sandbox (open)"]);
+});
+
+test("a right click on a vault offers what the buttons do, and does not open the vault", async () => {
+  const user = start();
+  await screen.findByRole("button", { name: "payments-prod" });
+  await rightClick(user, vault("payments-prod"));
+  expect(screen.getByRole("menu", { name: "payments-prod" })).toBeTruthy();
+  expect(entries()).toEqual(["Open", "Pin", "Copy name", "Copy address", "Open in the Azure portal", "Look inside all vaults"]);
+  expect(within(menu()!).getAllByRole("separator")).toHaveLength(3);
+  expect(tabs()).toEqual([]);
+  expect(go.Items).not.toHaveBeenCalled();
+  // The menu's way to open it is the button's.
+  await user.click(entry("Open"));
+  expect(menu()).toBeNull();
+  expect(tabs()).toEqual(["payments-prod (open)"]);
+  await waitFor(() => expect(focused()).toBe(screen.getByRole("searchbox", { name: "Find in payments-prod" })));
+});
+
+test("a vault is pinned from its menu as with its button", async () => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["Web-Prod"] });
+  const user = start();
+  await screen.findByRole("button", { name: "payments-prod" });
+  await rightClick(user, vault("payments-prod"));
+  await user.click(entry("Pin"));
+  expect(go.SetPinned).toHaveBeenLastCalledWith("payments-prod", true);
+  await user.click(screen.getByRole("button", { name: "Pin payments-prod" }));
+  expect(go.SetPinned.mock.calls).toEqual([["payments-prod", true], ["payments-prod", true]]);
+  // Whether it is pinned does not depend on how its name is written.
+  await rightClick(user, screen.getAllByRole("button", { name: "web-prod" })[0]);
+  expect(entries().slice(0, 2)).toEqual(["Open", "Unpin"]);
+  await user.click(entry("Unpin"));
+  expect(go.SetPinned).toHaveBeenLastCalledWith("web-prod", false);
+  // What goes wrong shows as it does for the button.
+  go.SetPinned.mockRejectedValue(trouble(Reason.Other, { message: "the settings cannot be saved" }));
+  await rightClick(user, vault("sandbox"));
+  await user.click(entry("Pin"));
+  expect(await screen.findByText(/the settings cannot be saved/i)).toBeTruthy();
+});
+
+// The window never writes to the clipboard. Go does, with names that it has checked.
+test("the name and the address of a vault are copied by Go, and the note leaves by itself", async () => {
+  go.CopyName.mockResolvedValue({} as never); // Go has no answer to these calls
+  go.CopyAddress.mockResolvedValue({} as never);
+  const user = start();
+  await screen.findByRole("button", { name: "payments-prod" });
+  await rightClick(user, vault("payments-prod"));
+  await user.click(entry("Copy name"));
+  expect(go.CopyName).toHaveBeenCalledExactlyOnceWith("payments-prod", Kind.$zero, "");
+  await waitFor(() => expect(status()).toBe("The name of payments-prod is on the clipboard."));
+  // It is no secret, so nothing is to be cleared.
+  expect(screen.queryByRole("button", { name: "Clear now" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+  await later(3000);
+  expect(status()).toBe("The name of payments-prod is on the clipboard.");
+  await later(2000);
+  expect(status()).toBe("");
+  await rightClick(user, vault("payments-prod"));
+  await user.click(entry("Copy address"));
+  expect(go.CopyAddress).toHaveBeenCalledExactlyOnceWith("payments-prod", Kind.$zero, "", "", false);
+  await waitFor(() => expect(status()).toBe("The address of payments-prod is on the clipboard."));
+  await later(5000);
+  expect(status()).toBe("");
+  expect(go.Copy).not.toHaveBeenCalled();
+});
+
+test("a name that cannot be copied says why", async () => {
+  const user = start();
+  await screen.findByRole("button", { name: "payments-prod" });
+  go.CopyName.mockRejectedValue(trouble(Reason.Other, { message: "there is no clipboard" }));
+  await rightClick(user, vault("payments-prod"));
+  await user.click(entry("Copy name"));
+  expect(await within(screen.getByRole("complementary", { name: "Clipboard" })).findByText(/there is no clipboard/i)).toBeTruthy();
+});
+
+test("the menu of a vault leads to the portal as the button of an open vault does", async () => {
+  const user = await open("payments-prod");
+  await rightClick(user, vault("web-prod"));
+  await user.click(entry("Open in the Azure portal"));
+  expect(go.OpenPortal).toHaveBeenLastCalledWith("web-prod", Kind.$zero, "");
+  await user.click(screen.getByRole("button", { name: "Open in the Azure portal" }));
+  expect(go.OpenPortal).toHaveBeenLastCalledWith("payments-prod", Kind.$zero, "");
+  go.OpenPortal.mockRejectedValue(trouble(Reason.Other, { message: "there is no browser" }));
+  await rightClick(user, vault("web-prod"));
+  await user.click(entry("Open in the Azure portal"));
+  expect(await screen.findByText(/there is no browser/i)).toBeTruthy();
+  expect(tabs()).toEqual(["payments-prod (open)"]);
+});
+
+// Go only finds the place in the portal of a vault that Azure lists, so only those have the button.
+test("a vault that Azure does not list has no entry for the portal", async () => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["build-agents"] });
+  const user = start();
+  await screen.findByRole("button", { name: "payments-prod" });
+  await rightClick(user, vault("build-agents"));
+  expect(entries()).toEqual(["Open", "Unpin", "Copy name", "Copy address", "Look inside all vaults"]);
+});
+
+test("without a list of vaults there is nothing to look inside", async () => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["build-agents"] });
+  go.Vaults.mockResolvedValue([]);
+  const user = start();
+  await rightClick(user, await screen.findByRole("button", { name: "build-agents" }));
+  expect(entries()).toEqual(["Open", "Unpin", "Copy name", "Copy address"]);
+});
+
+test("the menu of a vault looks inside all vaults for what was typed, as the button does", async () => {
+  const user = start();
+  await screen.findByRole("button", { name: "payments-prod" });
+  const search = screen.getByRole("searchbox", { name: "Find a vault" });
+  await user.type(search, "prod");
+  await waitFor(() => expect(screen.queryByRole("button", { name: "sandbox" })).toBeNull());
+  await rightClick(user, vault("web-prod"));
+  expect(entries().at(-1)).toBe(screen.getByRole("button", { name: /^Look inside/ }).textContent);
+  await user.click(entry("Look inside all vaults for prod"));
+  expect(screen.getByRole("dialog", { name: "Look inside all vaults" })).toBeTruthy();
+  expect(screen.getByRole<HTMLInputElement>("searchbox", { name: "Find in all vaults" }).value).toBe("prod");
+  expect(search).toHaveProperty("value", "");
+  expect(tabs()).toEqual([]);
+});
+
+test("the keyboard opens the menu of the vault that it is on", async () => {
+  const user = start();
+  await screen.findByRole("button", { name: "payments-prod" });
+  for (const from of [vault("web-prod"), screen.getByRole("button", { name: "Pin web-prod" })]) {
+    from.focus();
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    expect(screen.getByRole("menu", { name: "web-prod" })).toBeTruthy();
+    expect(focused()).toBe(entry("Open"));
+    await user.keyboard("{Escape}");
+    expect(menu()).toBeNull();
+    expect(focused()).toBe(from);
+  }
+  expect(tabs()).toEqual([]);
+  vault("sandbox").focus();
+  await user.keyboard("{ContextMenu}{Enter}");
+  expect(tabs()).toEqual(["sandbox (open)"]);
 });
