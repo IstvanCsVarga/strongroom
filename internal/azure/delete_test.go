@@ -402,6 +402,35 @@ func TestACertificatesVersionWithoutADateCounts(t *testing.T) {
 	}
 }
 
+// Only the newest versions say whether a thing is a certificate's. An older
+// version that belonged to one does not: with a newer version of its own, the
+// secret or the key is an ordinary one, and is deleted and switched as such.
+func TestAnOlderVersionOfACertificateDoesNotDecide(t *testing.T) {
+	made := t0.Add(time.Hour)
+	stock := func() (*Client, *fakeazure.Azure, Item) {
+		v := vault("myvault")
+		v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{Created: t0, Updated: t0, Managed: true}, &fakeazure.Version{Created: made, Updated: made})}
+		v.Keys = []*fakeazure.Object{key("k", &fakeazure.Version{Created: t0, Updated: t0, Managed: true}, &fakeazure.Version{Created: made, Updated: made})}
+		az := fakeazure.New(v)
+		client, _ := connect(az)
+		return client, az, all(t, client, "myvault", Secret)[0]
+	}
+	client, az, seen := stock()
+	if what, err := client.Deletable(t.Context(), "myvault", "a"); err != nil || what.Versions != 2 {
+		t.Errorf("the look before a deletion: got %+v, %v", what, err)
+	}
+	if what, err := client.DeletableKey(t.Context(), "myvault", "k"); err != nil || what.Versions != 2 {
+		t.Errorf("the look before a key is deleted: got %+v, %v", what, err)
+	}
+	if err := client.Enable(t.Context(), "myvault", seen, false); err != nil || len(changes(az)) != 1 || !strings.HasPrefix(changes(az)[0], "PATCH myvault /secrets/a/") {
+		t.Errorf("one of several that are switched: got %v, sent %v", err, changes(az))
+	}
+	client, az, seen = stock()
+	if err := client.DeleteListed(t.Context(), "myvault", seen); err != nil || !slices.Equal(changes(az), []string{"DELETE myvault /secrets/a"}) {
+		t.Errorf("one of several that are deleted: got %v, sent %v", err, changes(az))
+	}
+}
+
 func TestDeletedSecretsOnEveryPage(t *testing.T) {
 	v := vault("myvault")
 	for i := range 60 {
