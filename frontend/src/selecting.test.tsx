@@ -169,6 +169,7 @@ test("Shift and the arrows extend the selection from where it started, and Home 
     ["{ArrowUp}", ["old-token"], "old-token"],
     ["{ArrowUp}", ["db-password", "old-token"], "db-password"],
     ["{Home}", ["api-token", "db-password", "old-token"], "api-token"],
+    ["{ArrowUp}", ["api-token", "db-password", "old-token"], "api-token"], // the list starts there
     ["{End}", ["old-token", "pay", "signing"], "signing"],
   ] as const) {
     await user.keyboard(`{Shift>}${key}{/Shift}`);
@@ -183,6 +184,34 @@ test("Shift and the arrows extend the selection from where it started, and Home 
   // Nothing to start from: the arrow selects as it does without Shift.
   await user.keyboard("{Escape}{Shift>}{ArrowDown}{/Shift}");
   expect(selected()).toEqual(["signing"]);
+});
+
+test("Shift with Page Down and Page Up extends the selection by as many rows as the list has room for", async () => {
+  contents["payments-prod"] = Array.from({ length: 100 }, (_, i) => item(Kind.Secret, `secret-${String(i).padStart(3, "0")}`));
+  const user = await open("payments-prod", "secret-030");
+  await user.keyboard("{Shift>}{PageDown}{/Shift}");
+  expect(said()).toBe("24 selected");
+  expect(at()).toBe("secret-053");
+  // Back to where it started, and as far beyond.
+  await user.keyboard("{Shift>}{PageUp}{/Shift}");
+  expect(said()).toBe("");
+  expect(details("secret-030")).toBeTruthy();
+  await user.keyboard("{Shift>}{PageUp}{/Shift}");
+  expect(said()).toBe("24 selected");
+  expect(at()).toBe("secret-007");
+  expect(selected()).toContain("secret-030");
+  expect(selected()).not.toContain("secret-031");
+});
+
+// Where Shift selects from is the row that the keyboard is on, which Ctrl and A leave as it is.
+test("Ctrl and A leave the keyboard on its row, and Shift goes on from there", async () => {
+  const user = await open("payments-prod", "db-password");
+  await user.keyboard("{Control>}a{/Control}");
+  expect(selected()).toHaveLength(5);
+  expect(at()).toBe("db-password");
+  await user.keyboard("{Shift>}{ArrowDown}{/Shift}");
+  expect(selected()).toEqual(["db-password", "old-token"]);
+  expect(at()).toBe("old-token");
 });
 
 test.each(systems)("on $system, $key and A select all that the list shows", async ({ key, start }) => {

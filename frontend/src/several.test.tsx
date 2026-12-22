@@ -3,7 +3,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import { expect, onTestFinished, test } from "vitest";
 import { Kind, Reason } from "./api";
 import type { Report } from "./ChangeDialog";
-import { cancelled, contents, go, item, trouble } from "./test/go";
+import { cancelled, contents, days, go, item, trouble } from "./test/go";
 import { later as after, open } from "./test/setup";
 
 const grid = () => screen.getByRole("grid", { name: "Contents of payments-prod" });
@@ -193,6 +193,10 @@ test("the selected secrets are saved to a file, and the button above the list st
   expect(off("Copy to a vault…")).toEqual(["false", ""]);
   await user.click(button("Save to a file…"));
   await user.click(screen.getByRole("button", { name: "Save secrets to a file" }));
+  await rightClick(user, await row("api-token"));
+  expect([entry("Save 2 secrets to a file…").getAttribute("aria-disabled"), entry("Save 2 secrets to a file…").title]).toEqual(["true", "Strongroom is saving a file already."]);
+  await user.click(entry("Save 2 secrets to a file…"));
+  await user.keyboard("{Escape}");
   expect(go.ExportSecrets).toHaveBeenCalledExactlyOnceWith("payments-prod", ["api-token", "db-password"]);
   await act(async () => answer());
   await waitFor(() => expect(news()).toMatch(/2 secrets were saved in payments-prod\.csv\. Anyone who can open that file can read them, so delete it when you are done\./));
@@ -677,6 +681,21 @@ test("a change that runs stays in sight when another vault opens meanwhile", asy
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+// Nobody gets past the dialog to click a tab, but a tab can come to the front in other ways.
+test("a change that runs stays in sight when the tab of its vault is hidden", async () => {
+  const user = await open("web-prod");
+  await user.click(within(screen.getByRole("navigation", { name: "Vaults" })).getByRole("button", { name: "payments-prod" }));
+  await pick(user, "api-token", "db-password");
+  const answer = later(go.DeleteSecrets);
+  await user.click(button("Delete…"));
+  fireEvent.click(screen.getByRole("tab", { name: "web-prod" }));
+  expect(screen.getByRole("tab", { name: "web-prod" }).getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByRole("dialog", { name: "Delete 2 secrets from payments-prod" })).toBeTruthy();
+  expect(box().getByRole("button", { name: "Stop" })).toBeTruthy();
+  await answer(told({ done: ["api-token"], rest: ["db-password"] }));
+  expect(said()).toEqual(["1 secret was deleted: api-token.", "You stopped it.", "1 was not tried: db-password."]);
+});
+
 // What Go says and what things are called is text, whatever it looks like.
 test("names and messages in a report are never markup", async () => {
   const user = await some("api-token", "db-password");
@@ -789,6 +808,18 @@ test.each(["{Shift>}{F10}{/Shift}", "{ContextMenu}"])("%s opens the menu of seve
   expect(selected()).toEqual([]);
 });
 
+// Ctrl and A in a list where no row was selected leave the keyboard on none of them.
+test("the key for menus opens the menu of all rows, also when the keyboard is on none of them", async () => {
+  const user = await open("payments-prod");
+  await row("api-token");
+  act(() => grid().focus());
+  await user.keyboard("{Control>}a{/Control}");
+  expect(grid().hasAttribute("aria-activedescendant")).toBe(false);
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  expect(screen.getByRole("menu", { name: "5 selected" })).toBeTruthy();
+  expect(entries()[0]).toBe("Copy 3 secrets to a vault…");
+});
+
 // Enter in a menu that was about other rows for a moment would do to those what was meant for these.
 test("the menu of several rows goes when they are not the same rows any more, and does not come back", async () => {
   const user = await some("api-token", "db-password", "old-token");
@@ -880,4 +911,72 @@ test("the menu of several rows does not come back with the list after the vault 
   expect(selected()).toEqual(["api-token", "db-password"]);
   expect(within(bar()!).getByText("2 selected")).toBeTruthy();
   expect(menu()).toBeNull();
+});
+
+// Clicks, keys, kinds, orders, searches and lists that are read again, in an order that nobody has thought of.
+// It is the same one every time.
+test("whatever leads there, Go gets the secrets among the rows that the list shows as selected", async () => {
+  let state = 47514; // where it starts decides all that follows
+  const random = (n: number) => ((state = (state * 48271) % 2147483647), state % n);
+  // Of every five, three secrets, a key and a certificate. Two of the secrets belong to certificates that are not there any more.
+  const kinds = [Kind.Secret, Kind.Secret, Kind.Secret, Kind.Key, Kind.Certificate];
+  const pool = Array.from({ length: 20 }, (_, i) => item(kinds[i % 5], `${"abc"[i % 3]}${i}`, { managed: i % 10 === 6, enabled: i % 4 !== 0, updated: days(-((i * 7) % 11)) }));
+  const own = (name: string) => pool.some((i) => i.name === name && i.kind === Kind.Secret && !i.managed);
+  // By what the page draws, and not by roles: asking for those so often takes many times as long.
+  const list = () => document.querySelector<HTMLElement>("[role=grid]"); // none while a refusal is all that there is to show
+  const drawn = () => [...(list()?.querySelectorAll<HTMLElement>(".rows .row") ?? [])];
+  const called = (r: HTMLElement) => r.querySelector(".name > span")!.textContent!;
+  const chosen = () => drawn().filter((r) => r.getAttribute("aria-selected") === "true").map(called);
+  const press = (label: string) => fireEvent.click(screen.getByRole("button", { name: label }));
+  // Twenty rows fit into the list, so a browser has nowhere to scroll it to. jsdom would take any place, and
+  // the list would only draw the rows around that.
+  Object.defineProperty(HTMLElement.prototype, "scrollTop", { configurable: true, get: () => 0, set: () => {} });
+  onTestFinished(() => void delete (HTMLElement.prototype as { scrollTop?: number }).scrollTop);
+  contents["payments-prod"] = pool.slice(0, 15);
+  await open("payments-prod");
+  await after(200);
+  let sent = 0;
+  for (let step = 0; step < 400; step++) {
+    const before = chosen();
+    const rows = drawn();
+    const one = rows.length ? rows[random(rows.length)] : null;
+    const what = random(16);
+    let selects = true;
+    if (what < 2 && one) fireEvent.click(one);
+    else if (what < 6 && one) fireEvent.click(one, { ctrlKey: true });
+    else if (what < 8 && one) fireEvent.click(one, { shiftKey: true });
+    else if (what === 8 && list()) fireEvent.keyDown(list()!, { key: "a", code: "KeyA", ctrlKey: true });
+    else if (what === 9 && list()) fireEvent.keyDown(list()!, { key: ["ArrowDown", "ArrowUp", "End", "Home", "PageDown"][random(5)], shiftKey: true });
+    else {
+      selects = false;
+      if (what === 10) fireEvent.click(within(screen.getByRole("group", { name: "Kind" })).getAllByRole("button")[random(4)]);
+      else if (what === 11 && list()) press(["Name", "Updated"][random(2)]);
+      else if (what === 12) fireEvent.change(screen.getByRole("searchbox", { name: "Find in payments-prod" }), { target: { value: ["", "", "a", "b", "1"][random(5)] } });
+      else if (what === 13) press("Match case");
+      else {
+        // A list that is read again has other secrets, and one time in five no answer.
+        contents["payments-prod"] = pool.filter(() => random(4) > 0);
+        if (random(5) === 0) go.Items.mockRejectedValueOnce(trouble(Reason.Unreachable));
+        fireEvent.keyDown(window, { key: "F5" });
+        if (random(3) === 0) fireEvent.keyDown(window, { key: "F5" }); // so that the first one is out of date
+      }
+    }
+    if (random(3)) await after(200); // or it goes on before the answers are there
+    const now = chosen();
+    // What has left the list does not come back selected, and nothing else gets selected by itself.
+    if (!selects && before.length > 1) expect(before, `step ${step}`).toEqual(expect.arrayContaining(now));
+    const bar = document.querySelector<HTMLElement>(".selection");
+    expect(!!bar, `step ${step}`).toBe(now.length > 1);
+    if (!bar) continue;
+    expect(bar.querySelector("b")!.textContent, `step ${step}`).toBe(`${now.length} selected`);
+    const wanted = now.filter(own);
+    go.DeleteSecrets.mockClear().mockResolvedValueOnce(null); // a no
+    fireEvent.click(within(bar).getByRole("button", { name: "Delete…" }));
+    if (wanted.length) expect(go.DeleteSecrets.mock.calls, `step ${step}`).toEqual([["payments-prod", wanted]]);
+    else expect(go.DeleteSecrets, `step ${step}`).not.toHaveBeenCalled();
+    sent += wanted.length ? 1 : 0;
+    await act(async () => {});
+    expect(screen.queryByRole("dialog")).toBeNull();
+  }
+  expect(sent).toBeGreaterThan(100); // or it would have tried little
 });
