@@ -919,7 +919,7 @@ func TestWritesCheckNames(t *testing.T) {
 		err18 := client.DeleteCertificate(t.Context(), tt[0], tt[1], Deletable{})
 		_, err19 := client.CreateKey(t.Context(), tt[0], KeySpec{Name: tt[1], Kind: "RSA", Size: 2048})
 		_, err20 := client.Renewable(t.Context(), tt[0], tt[1])
-		_, err21 := client.NewKeyVersion(t.Context(), tt[0], tt[1], KeySpec{Name: tt[1], Kind: "RSA", Size: 2048})
+		_, err21 := client.NewKeyVersion(t.Context(), tt[0], tt[1], Renewable{Like: KeySpec{Name: tt[1], Kind: "RSA", Size: 2048}})
 		if err2 == nil || err3 == nil || err4 == nil || err5 == nil || err6 == nil || err7 == nil || err8 == nil || err9 == nil || err10 == nil || err11 == nil || err12 == nil || err13 == nil || err14 == nil || err15 == nil || err16 == nil || err17 == nil || err18 == nil || err19 == nil || err20 == nil || err21 == nil {
 			t.Errorf("wrote %v", tt)
 		}

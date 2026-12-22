@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -237,7 +238,10 @@ func TestNewKeyVersion(t *testing.T) {
 	f := certified(t)
 	ctx := t.Context()
 	tags := map[string]string{"team": "payments"}
-	f.azure.Change(func() { f.vaults[0].Keys[0].Versions[0].Tags = tags })
+	f.azure.Change(func() {
+		was := f.vaults[0].Keys[0].Versions[0]
+		was.Tags, was.Operations = tags, []string{"verify"}
+	})
 	before, err := f.Versions(ctx, vault, azure.Key, "signing")
 	if err != nil || len(before) != 1 {
 		t.Fatalf("got %+v, %v", before, err)
@@ -258,7 +262,8 @@ func TestNewKeyVersion(t *testing.T) {
 	if err != nil || len(now) != 2 || now[0].Version != made.Version || now[1].Version != before[0].Version {
 		t.Errorf("got %+v, %v", now, err)
 	}
-	if info, err := f.KeyDetails(ctx, vault, "signing", ""); err != nil || info.Type != "EC P-256" {
+	// It may do what the version before it may, and no more.
+	if info, err := f.KeyDetails(ctx, vault, "signing", ""); err != nil || info.Type != "EC P-256" || !slices.Equal(info.Operations, []string{"verify"}) {
 		t.Errorf("got %+v, %v", info, err)
 	}
 
@@ -271,6 +276,18 @@ func TestNewKeyVersion(t *testing.T) {
 	if _, err := f.NewKeyVersion(ctx, vault, "nothing"); reason(err) != azure.NotFound {
 		t.Errorf("got %v", err)
 	}
+	// A new version would be switched on, so it would not be like this one.
+	f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Authorization") == "" || r.URL.Path != "/keys/signing/" {
+			return false
+		}
+		_, _ = w.Write([]byte(`{"key":{"kid":"https://payments-prod.vault.azure.net/keys/signing/` + versionA + `","kty":"EC","crv":"P-256","key_ops":["verify"],"x":"AQ","y":"Ag"},"attributes":{"enabled":false}}`))
+		return true
+	}
+	if _, err := f.NewKeyVersion(ctx, vault, "signing"); reason(err) != azure.Other || !strings.Contains(err.Error(), "the current version of signing is switched off") {
+		t.Errorf("got %v", err)
+	}
+	f.azure.Intercept = nil
 	if len(f.questions) != 0 || len(f.changes()) != sent {
 		t.Errorf("asked %+v and sent %v", f.questions, f.changes()[sent:])
 	}

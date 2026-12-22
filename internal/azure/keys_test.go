@@ -85,7 +85,7 @@ var keyChanges = map[string]struct {
 		return err
 	}, "keys/create/action"},
 	"NewKeyVersion": {func(ctx context.Context, c *Client) error {
-		_, err := c.NewKeyVersion(ctx, "myvault", "k", KeySpec{Name: "k", Kind: "EC", Curve: "P-256"})
+		_, err := c.NewKeyVersion(ctx, "myvault", "k", Renewable{Like: KeySpec{Name: "k", Kind: "EC", Curve: "P-256"}, Operations: []string{"sign", "verify"}})
 		return err
 	}, "keys/create/action"},
 }
@@ -548,18 +548,21 @@ func TestAzureRefusesAKey(t *testing.T) {
 }
 
 // A new version of a key is a key of the same kind and the same size or curve,
-// made under the same name, with the tags of the version before it: a new
-// version of a secret takes over the tags that nobody has touched as well.
-// Dates belong to a version, so it has none. The versions before it stay.
+// made under the same name, for the operations of the version before it and
+// with its tags: a new version of a secret takes over the tags that nobody has
+// touched as well. A key that may only wrap other keys does not get a version
+// that may do more. Dates belong to a version, so it has none. The versions
+// before it stay.
 func TestNewKeyVersion(t *testing.T) {
 	tags, later := map[string]string{"team": "payments", "empty": ""}, t0.AddDate(10, 0, 0)
 	for _, tt := range []struct {
 		spec KeySpec
 		kind string
+		ops  []string
 		asks map[string]any
 	}{
-		{KeySpec{Name: "a", Kind: "RSA", Size: 3072}, "RSA 3072", map[string]any{"kty": "RSA", "key_size": 3072.0}},
-		{KeySpec{Name: "a", Kind: "EC", Curve: "P-384"}, "EC P-384", map[string]any{"kty": "EC", "crv": "P-384"}},
+		{KeySpec{Name: "a", Kind: "RSA", Size: 3072}, "RSA 3072", []string{"wrapKey", "unwrapKey"}, map[string]any{"kty": "RSA", "key_size": 3072.0, "key_ops": []any{"wrapKey", "unwrapKey"}}},
+		{KeySpec{Name: "a", Kind: "EC", Curve: "P-384"}, "EC P-384", []string{"verify"}, map[string]any{"kty": "EC", "crv": "P-384", "key_ops": []any{"verify"}}},
 	} {
 		v := vault("myvault")
 		az := fakeazure.New(v)
@@ -570,11 +573,11 @@ func TestNewKeyVersion(t *testing.T) {
 		}
 		az.Change(func() {
 			was := v.Keys[0].Versions[0]
-			was.Tags, was.Expires, was.Created = tags, later, t0
+			was.Tags, was.Expires, was.Created, was.Operations = tags, later, t0, tt.ops
 		})
 		asked := asking(az)
 		seen, err := client.Renewable(t.Context(), "myvault", "a")
-		if err != nil || seen != tt.spec || len(changes(az)) != 1 {
+		if err != nil || seen.Like != tt.spec || !slices.Equal(seen.Operations, tt.ops) || len(changes(az)) != 1 {
 			t.Fatalf("%s: got %+v, %v, and sent %v", tt.kind, seen, err, changes(az))
 		}
 		added, err := client.NewKeyVersion(t.Context(), "myvault", "a", seen)
@@ -598,7 +601,7 @@ func TestNewKeyVersion(t *testing.T) {
 			t.Fatalf("%s: the key has %+v, %v", tt.kind, versions, err)
 		}
 		for _, version := range []string{"", added.Version, first.Version} {
-			if info, err := client.KeyDetails(t.Context(), "myvault", "a", version); err != nil || info.Type != tt.kind {
+			if info, err := client.KeyDetails(t.Context(), "myvault", "a", version); err != nil || info.Type != tt.kind || !slices.Equal(info.Operations, tt.ops) {
 				t.Errorf("%s, version %q: got %+v, %v", tt.kind, version, info, err)
 			}
 		}
@@ -617,16 +620,16 @@ func TestNewKeyVersionLeavesOthersAlone(t *testing.T) {
 	v := stocked()
 	az := fakeazure.New(v)
 	client, _ := connect(az)
-	like := KeySpec{Name: "k", Kind: "EC", Curve: "P-256"}
-	if seen, err := client.Renewable(t.Context(), "myvault", "k"); err != nil || seen != like {
+	like := Renewable{Like: KeySpec{Name: "k", Kind: "EC", Curve: "P-256"}, Operations: []string{"sign", "verify"}}
+	if seen, err := client.Renewable(t.Context(), "myvault", "k"); err != nil || !reflect.DeepEqual(seen, like) {
 		t.Fatalf("got %+v, %v", seen, err)
 	}
-	both := func(name string, seen KeySpec) []error {
+	both := func(name string, seen Renewable) []error {
 		_, look := client.Renewable(t.Context(), "myvault", name)
 		_, err := client.NewKeyVersion(t.Context(), "myvault", name, seen)
 		return []error{look, err}
 	}
-	for _, err := range both("cert", KeySpec{Name: "cert", Kind: "EC", Curve: "P-256"}) {
+	for _, err := range both("cert", Renewable{Like: KeySpec{Name: "cert", Kind: "EC", Curve: "P-256"}, Operations: like.Operations}) {
 		if err == nil || !strings.Contains(err.Error(), "belongs to a certificate") {
 			t.Errorf("the key of a certificate: got %v", err)
 		}
@@ -637,7 +640,7 @@ func TestNewKeyVersionLeavesOthersAlone(t *testing.T) {
 		}
 	}
 	for _, seen := range []KeySpec{{Name: "k", Kind: "RSA", Size: 2048}, {Name: "k", Kind: "EC", Curve: "P-384"}, {Name: "k", Kind: "EC", Curve: "P-256", Size: 2048}} {
-		if _, err := client.NewKeyVersion(t.Context(), "myvault", "k", seen); err == nil || !strings.Contains(err.Error(), "changed") {
+		if _, err := client.NewKeyVersion(t.Context(), "myvault", "k", Renewable{Like: seen, Operations: like.Operations}); err == nil || !strings.Contains(err.Error(), "changed") {
 			t.Errorf("%+v: got %v", seen, err)
 		}
 	}
@@ -660,6 +663,37 @@ func TestNewKeyVersionLeavesOthersAlone(t *testing.T) {
 		for _, err := range both("k", like) {
 			if err == nil || !strings.Contains(err.Error(), "does not make") {
 				t.Errorf("a key %s: got %v", name, err)
+			}
+		}
+	}
+	// Nor to a key whose new version would not be like the current one. A new
+	// version is switched on and valid at once, it stays in the vault, and Azure
+	// may give it all operations if it is asked for none.
+	const current = `{"key":{"kid":"https://myvault.vault.azure.net/keys/k/11111111111111111111111111111111","kty":"EC","crv":"P-256","key_ops":[%s],"x":"AQ","y":"Ag"},"attributes":{%s}%s}`
+	answers := func(ops, attributes, more string) {
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" || r.URL.Path != "/keys/k/" {
+				return false
+			}
+			_, _ = fmt.Fprintf(w, current, ops, attributes, more)
+			return true
+		}
+	}
+	answers(`"sign","verify"`, fmt.Sprintf(`"enabled":true,"nbf":%d`, t0.Unix()), "")
+	if seen, err := client.Renewable(t.Context(), "myvault", "k"); err != nil || !reflect.DeepEqual(seen, like) {
+		t.Errorf("a key that has been valid for long: got %+v, %v", seen, err)
+	}
+	for words, key := range map[string][3]string{
+		"is switched off":         {`"sign","verify"`, `"enabled":false`},
+		"is not valid yet":        {`"sign","verify"`, fmt.Sprintf(`"enabled":true,"nbf":%d`, time.Now().Add(time.Hour).Unix())},
+		"can be exported":         {`"sign","verify"`, `"enabled":true,"exportable":true`},
+		"has a release policy":    {`"sign","verify"`, `"enabled":true`, `,"release_policy":{"contentType":"application/json; charset=utf-8","data":"e30"}`},
+		"can be used for nothing": {``, `"enabled":true`},
+	} {
+		answers(key[0], key[1], key[2])
+		for _, err := range both("k", like) {
+			if err == nil || !strings.Contains(err.Error(), "the current version of k "+words+", and Strongroom cannot make a version like that") {
+				t.Errorf("a key that %s: got %v", words, err)
 			}
 		}
 	}

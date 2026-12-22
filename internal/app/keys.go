@@ -89,22 +89,24 @@ func (s *Service) CreateKey(ctx context.Context, vault string, spec azure.KeySpe
 }
 
 // NewKeyVersion gives a key a new version, if the user says yes: a key of the
-// kind and the size or curve of the current version, with its tags and without
-// dates. It returns nil if the user says no. The versions that are there stay.
+// kind and the size or curve of the current version, for the same operations,
+// with its tags and without dates. It returns nil if the user says no. The
+// versions that are there stay.
 func (s *Service) NewKeyVersion(ctx context.Context, vault, name string) (*azure.Item, error) {
 	c, err := s.with(ctx, vault)
 	if err != nil {
 		return nil, err
 	}
 	// Nobody is asked about a version for the key of a certificate, nor for a
-	// key of a kind that Strongroom does not make.
+	// key of a kind that Strongroom does not make, nor for one whose new
+	// version would not be like the current one.
 	like, err := c.azure.Renewable(ctx, vault, name)
 	if err != nil {
 		return nil, s.fail(c, err)
 	}
 	q := Question{
 		Title: "Create a new version of the key " + name + "?",
-		Text: "In " + vault + ", as " + sized(like) + ", like the current version. Whatever uses this key without naming a version takes the new one. " +
+		Text: "In " + vault + ", as " + sized(like.Like) + ", like the current version. Whatever uses this key without naming a version takes the new one. " +
 			"The versions that are there stay, so what was encrypted with them can still be read.\nIt gets the tags of the current version, and it does not expire.",
 		Action: "Create",
 	}
