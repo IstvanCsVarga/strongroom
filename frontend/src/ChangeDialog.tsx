@@ -20,6 +20,9 @@ const words = {
 /** count is a number of secrets in words. */
 export const count = (n: number) => (n === 1 ? "1 secret" : `${n.toLocaleString("en")} secrets`);
 
+/** every lists all the names. */
+const every = (names: string[]) => names.join(", ");
+
 /** complete says that all of it was done, so that there is nothing to explain. */
 export const complete = (r: Report) => !!r.done?.length && !r.problem && !r.failed && ![r.already, r.managed, r.unkept, r.meanwhile, r.tied, r.missing, r.rest].some((left) => left?.length);
 
@@ -51,10 +54,13 @@ export function ChangeDialog({ vault, how, names, done, close }: Changing & { va
   // After the last deletion Go waits for Azure to finish them all. They are all sent by then, so none is on its way.
   const waiting = how === "delete" && !!far?.of && far.done === far.of;
   const changed = done?.done ?? [];
-  const line = (left: string[] | null | undefined, one: string, more: string) =>
+  // One yes is for at most 50 secrets, and what has come of each of those is said by name: after a deletion that
+  // has stopped half way, nothing else tells which ones are gone. What Go has left out before it asked can be any
+  // number, so those have their first names.
+  const line = (left: string[] | null | undefined, one: string, more: string, list = some) =>
     !!left?.length && (
       <p>
-        {left.length} {left.length === 1 ? one : more}: {some(left)}.
+        {left.length} {left.length === 1 ? one : more}: {list(left)}.
       </p>
     );
   return (
@@ -67,21 +73,22 @@ export function ChangeDialog({ vault, how, names, done, close }: Changing & { va
             {(changed.length > 0 || !done.failed) && (
               <p>
                 {changed.length === 1 ? "1 secret was" : `${changed.length || "No"} secrets were`} {say.done}
-                {changed.length > 0 && `: ${some(changed)}`}.
+                {changed.length > 0 && `: ${every(changed)}`}.
               </p>
             )}
             {line(done.already, `was ${say.already} already and stays as it is`, `were ${say.already} already and stay as they are`)}
             {line(done.managed, "belongs to a certificate and stays as it is", "belong to certificates and stay as they are")}
             {line(done.unkept, "could not be brought back and stays as it is", "could not be brought back and stay as they are")}
-            {line(done.meanwhile, "has changed since the question and stays as it is", "have changed since the question and stay as they are")}
+            {line(done.meanwhile, "has changed since the question and stays as it is", "have changed since the question and stay as they are", every)}
             {line(
               done.tied,
               "has two versions from the same second, so it is not clear which is the current one, and stays as it is",
               "have two versions from the same second, so it is not clear which is the current one, and stay as they are",
+              every,
             )}
             {line(done.missing, `is not in ${vault} any more`, `are not in ${vault} any more`)}
             {done.problem ? <p>{done.failed ? `It stopped at ${done.failed}.` : "It stopped early."}</p> : !!done.rest?.length && <p>You stopped it.</p>}
-            {line(done.rest, "was not tried", "were not tried")}
+            {line(done.rest, "was not tried", "were not tried", every)}
           </>
         )}
       </div>

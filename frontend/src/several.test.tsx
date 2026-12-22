@@ -36,6 +36,10 @@ function later(call: typeof go.DeleteSecrets | typeof go.EnableSecrets) {
   return (report?: Report | null) => act(async () => answer(report));
 }
 
+/** many are so many names that start alike. */
+const many = (start: string, n: number) => Array.from({ length: n }, (_, i) => `${start}${String(i).padStart(2, "0")}`);
+/** few are the first twelve of some names, and how many more there are. */
+const few = (names: string[]) => `${names.slice(0, 12).join(", ")} and ${names.length - 12} more`;
 const height = 32; // of a row, as in the style sheet
 /** inSight tells whether a row of a list that is so tall is below the head and above the end of the list. */
 const inSight = (n: number, tall: number) => n * height >= grid().scrollTop && (n + 2) * height <= grid().scrollTop + tall;
@@ -484,6 +488,36 @@ test("people hear what was switched, and what was switched so already or cannot 
   await user.click(button("Switch off"));
   await waitFor(() => expect(said()).toHaveLength(3));
   expect(said()).toEqual(["No secrets were switched off.", "2 were off already and stay as they are: a, b.", "1 belongs to a certificate and stays as it is: c."]);
+});
+
+// One yes is for at most 50 secrets. After a deletion that has stopped half way, nothing else says which of them are gone.
+test("the dialog names every secret that a yes was for, and the first of those that were left out before the question", async () => {
+  const user = await some("api-token", "db-password", "old-token");
+  const [a, b, c, d, e, g] = [many("a", 13), many("b", 12), many("c", 13), many("d", 13), many("e", 50), many("g", 50)];
+  go.DeleteSecrets.mockResolvedValueOnce(told({ done: a, managed: b, unkept: c, meanwhile: d, missing: e, failed: "f", rest: g, problem: unsure }));
+  await user.click(button("Delete…"));
+  await waitFor(() => expect(said()).toHaveLength(7));
+  expect(said()).toEqual([
+    `13 secrets were deleted: ${a.join(", ")}.`,
+    `12 belong to certificates and stay as they are: ${b.join(", ")}.`,
+    "13 could not be brought back and stay as they are: c00, c01, c02, c03, c04, c05, c06, c07, c08, c09, c10, c11 and 1 more.",
+    `13 have changed since the question and stay as they are: ${d.join(", ")}.`,
+    `50 are not in payments-prod any more: ${few(e)}.`,
+    "It stopped at f.",
+    `50 were not tried: ${g.join(", ")}.`,
+  ]);
+  await user.click(box().getByRole("button", { name: "Done" }));
+
+  go.EnableSecrets.mockResolvedValueOnce(told({ done: g, already: e, managed: c, tied: a, missing: b }));
+  await user.click(button("Switch off"));
+  await waitFor(() => expect(said()).toHaveLength(5));
+  expect(said()).toEqual([
+    `50 secrets were switched off: ${g.join(", ")}.`,
+    `50 were off already and stay as they are: ${few(e)}.`,
+    `13 belong to certificates and stay as they are: ${few(c)}.`,
+    `13 have two versions from the same second, so it is not clear which is the current one, and stay as they are: ${a.join(", ")}.`,
+    `12 are not in payments-prod any more: ${b.join(", ")}.`,
+  ]);
 });
 
 // The line above the list has room for what was done, and not for what was not.
