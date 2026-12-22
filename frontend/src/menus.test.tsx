@@ -21,6 +21,19 @@ const row = (name: string) => screen.findByRole("row", { name: new RegExp(`^${na
 const details = (name: string) => screen.queryByRole("region", { name });
 const grid = () => screen.getByRole("grid", { name: "Contents of payments-prod" });
 const older = "1".repeat(32);
+const place = () => [menu()!.style.left, menu()!.style.top];
+
+/**
+ * measure gives the window a layout, which jsdom has none of: every element is
+ * 200 by 100, and what the keyboard can ask for a menu of is at a place of its own.
+ */
+function measure() {
+  const places = { "[role=tab]": [300, 108], ".vault": [16, 90], "[role=row]": [240, 180], "[role=grid]": [240, 600] };
+  return vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const [left, bottom] = Object.entries(places).find(([what]) => this.matches(what))?.[1] ?? [0, 100];
+    return { left, top: bottom - 100, right: left + 200, bottom, width: 200, height: 100, x: left, y: bottom - 100, toJSON: () => "" };
+  });
+}
 
 /**
  * ctrlClick is the other way to a right click on a Mac, as WebKit tells the page
@@ -81,6 +94,18 @@ test("the other tabs can be closed at once, and the one that is left shows", asy
   expect(tabs()).toEqual([]);
 });
 
+test("closing the tab that shows from its menu shows the one that takes its place", async () => {
+  const user = await three();
+  await user.click(tab("web-prod"));
+  await rightClick(user, tab("web-prod"));
+  await user.click(entry("Close"));
+  expect(tabs()).toEqual(["payments-prod", "sandbox (open)"]);
+  // Nothing takes the place of the last one, so the one before it shows.
+  await rightClick(user, tab("sandbox"));
+  await user.click(entry("Close"));
+  expect(tabs()).toEqual(["payments-prod (open)"]);
+});
+
 test.each(["{Shift>}{F10}{/Shift}", "{ContextMenu}"])("%s opens the menu of the tab that has the keyboard, and the keys move in it", async (key) => {
   const user = await three();
   tab("sandbox").focus();
@@ -128,6 +153,12 @@ test("Tab closes the menu and leaves the keyboard where it was", async () => {
   await user.keyboard("{Shift>}{F10}{/Shift}");
   expect(focused()).toBe(entry("Close"));
   await user.tab();
+  expect(menu()).toBeNull();
+  expect(focused()).toBe(tab("sandbox"));
+  // And so does Tab the other way.
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  expect(focused()).toBe(entry("Close"));
+  await user.tab({ shift: true });
   expect(menu()).toBeNull();
   expect(focused()).toBe(tab("sandbox"));
 });
@@ -257,13 +288,16 @@ test("the menu of a tab goes with its tab", async () => {
 
 test("a menu opens at the pointer, or at what has the keyboard, and stays inside the window", async () => {
   const user = await three();
-  const place = () => [menu()!.style.left, menu()!.style.top];
-  // jsdom has no layout: every element is as large as this, and here.
-  const measured = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ left: 300, top: 8, right: 500, bottom: 108, width: 200, height: 100, x: 300, y: 8, toJSON: () => "" });
+  const measured = measure();
   await rightClick(user, tab("web-prod"), { clientX: 120, clientY: 30 });
   expect(place()).toEqual(["120px", "30px"]);
   await rightClick(user, tab("web-prod"), { clientX: innerWidth - 10, clientY: innerHeight - 10 });
   expect(place()).toEqual([`${innerWidth - 204}px`, `${innerHeight - 104}px`]);
+  await rightClick(user, tab("web-prod"), { clientX: 1, clientY: 2 });
+  expect(place()).toEqual(["4px", "4px"]);
+  // A menu that is open goes to where the next one is asked for, as when the button did not go down first.
+  fireEvent.contextMenu(tab("web-prod"), { clientX: 50, clientY: 60 });
+  expect(place()).toEqual(["50px", "60px"]);
   await user.keyboard("{Escape}");
   tab("sandbox").focus();
   await user.keyboard("{Shift>}{F10}{/Shift}");
@@ -272,9 +306,12 @@ test("a menu opens at the pointer, or at what has the keyboard, and stays inside
   await rightClick(user, vault("web-prod"), { clientX: 40, clientY: 200 });
   expect(place()).toEqual(["40px", "200px"]);
   await user.keyboard("{Escape}");
-  vault("web-prod").focus();
-  await user.keyboard("{Shift>}{F10}{/Shift}");
-  expect(place()).toEqual(["300px", "108px"]);
+  for (const from of [vault("web-prod"), screen.getByRole("button", { name: "Pin web-prod" })]) {
+    from.focus();
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    expect(place()).toEqual(["16px", "90px"]); // below the vault, whichever of its buttons has the keyboard
+    await user.keyboard("{Escape}");
+  }
   // And for an item of a vault.
   await user.click(tab("payments-prod"));
   await rightClick(user, await row("api-token"), { clientX: 400, clientY: 300 });
@@ -282,8 +319,37 @@ test("a menu opens at the pointer, or at what has the keyboard, and stays inside
   await user.keyboard("{Escape}");
   expect(focused()).toBe(grid());
   await user.keyboard("{Shift>}{F10}{/Shift}");
-  expect(place()).toEqual(["300px", "108px"]); // below its row
+  expect(place()).toEqual(["240px", "180px"]); // below its row
   measured.mockRestore();
+});
+
+// The list only draws the rows around those that can be seen. The selected one can be far from there.
+test("the menu of an item that has scrolled out of sight opens below the list", async () => {
+  contents["payments-prod"] = Array.from({ length: 100 }, (_, i) => item(Kind.Secret, `secret-${String(i).padStart(3, "0")}`));
+  const user = await open("payments-prod", "secret-001");
+  const measured = measure();
+  grid().scrollTop = 60 * 32;
+  fireEvent.scroll(grid());
+  expect(screen.queryByRole("row", { name: /^secret-001/ })).toBeNull();
+  grid().focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  expect(screen.getByRole("menu", { name: "secret-001" })).toBeTruthy();
+  expect(place()).toEqual(["240px", "600px"]);
+  measured.mockRestore();
+});
+
+// The system has uses of its own for Shift+F10 and for the menu key.
+test("the keys that open a menu are not left to the system as well", async () => {
+  const user = await open("payments-prod", "db-password");
+  for (const from of [tab("payments-prod"), vault("web-prod"), grid()]) {
+    for (const key of [{ key: "F10", shiftKey: true }, { key: "ContextMenu" }]) {
+      expect(fireEvent.keyDown(from, key)).toBe(false);
+      expect(menu()).toBeTruthy();
+      await user.keyboard("{Escape}");
+      expect(menu()).toBeNull();
+    }
+    expect(fireEvent.keyDown(from, { key: "F10" })).toBe(true); // which alone is no key for a menu
+  }
 });
 
 test("a right click in a menu does nothing, and the system shows no menu of its own there", async () => {
@@ -347,6 +413,19 @@ test("a right click on a vault offers what the buttons do, and does not open the
   expect(menu()).toBeNull();
   expect(tabs()).toEqual(["payments-prod (open)"]);
   await waitFor(() => expect(focused()).toBe(screen.getByRole("searchbox", { name: "Find in payments-prod" })));
+});
+
+test("opening a vault from its menu ends the search for it, as its button does", async () => {
+  const user = start();
+  await screen.findByRole("button", { name: "payments-prod" });
+  const search = screen.getByRole("searchbox", { name: "Find a vault" });
+  await user.type(search, "web");
+  await waitFor(() => expect(screen.queryByRole("button", { name: "sandbox" })).toBeNull());
+  await rightClick(user, vault("web-prod"));
+  await user.click(entry("Open"));
+  expect(tabs()).toEqual(["web-prod (open)"]);
+  expect(search).toHaveProperty("value", "");
+  expect(vault("sandbox")).toBeTruthy();
 });
 
 test("a vault is pinned from its menu as with its button", async () => {
@@ -651,8 +730,17 @@ test.each(["{Shift>}{F10}{/Shift}", "{ContextMenu}"])("%s opens the menu of the 
   expect(screen.getByRole("menu", { name: "db-password" })).toBeTruthy();
   expect(focused()).toBe(entry("Copy value"));
   // The arrows are for the menu now, and so is Escape, which leaves the details open.
-  await user.keyboard("{ArrowDown}");
-  expect(focused()).toBe(entry("Show value"));
+  for (const [pressed, there] of [
+    ["{End}", "Delete secret"],
+    ["{ArrowDown}", "Copy value"], // around
+    ["{ArrowUp}", "Delete secret"],
+    ["{ArrowUp}", "Open in the Azure portal"],
+    ["{Home}", "Copy value"],
+    ["{ArrowDown}", "Show value"],
+  ]) {
+    await user.keyboard(pressed);
+    expect(focused(), pressed).toBe(entry(there));
+  }
   expect((await row("db-password")).getAttribute("aria-selected")).toBe("true");
   await user.keyboard("{Escape}");
   expect(menu()).toBeNull();
