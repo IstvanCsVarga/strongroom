@@ -4,6 +4,7 @@ package terminal
 
 import (
 	"os"
+	"path/filepath"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -14,6 +15,10 @@ import (
 // program would give it Strongroom's input and output, and those lead nowhere:
 // PowerShell would show nothing and end at once.
 func start(p Plan) error {
+	// Windows would complete another name from where Strongroom is.
+	if !filepath.IsAbs(p.Program) {
+		return errNoFullPath
+	}
 	program, err := windows.UTF16PtrFromString(p.Program)
 	if err != nil {
 		return err
