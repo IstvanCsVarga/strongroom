@@ -248,7 +248,19 @@ func (s *Service) Start(ctx context.Context) State {
 	case store.SignedOut:
 		return s.state(nil)
 	case string(auth.MethodBrowser):
-		session, err = s.o.Auth.Resume(ctx, app(saved), saved.Account, tenant)
+		as, refused := s.app(saved)
+		if refused == nil && s.o.Store.Rules().App && len(saved.Account) > 0 && !signedInAs(saved.Account, as) {
+			refused = errors.New("your organization has set the app that Strongroom signs in as, so sign in again")
+		}
+		if refused != nil {
+			// What is stored is for an app that the organization does not want here.
+			out := s.SignOut(ctx)
+			if out.Problem == nil {
+				out.Problem = s.explain(nil, refused, "")
+			}
+			return out
+		}
+		session, err = s.o.Auth.Resume(ctx, as, saved.Account, tenant)
 	default:
 		session, err = s.o.Auth.FromCLI(ctx, tenant)
 		if err != nil && saved.SignIn == "" {
@@ -265,8 +277,12 @@ func (s *Service) Start(ctx context.Context) State {
 // SignIn opens the browser and waits for the user. To solve a problem, pass its
 // SignIn. To start afresh, in the account's own tenant, pass nothing.
 func (s *Service) SignIn(ctx context.Context, problem string) (State, error) {
-	wish := s.wish()
 	saved := s.o.Store.Get()
+	as, err := s.app(saved)
+	if err != nil {
+		return State{}, s.fail(nil, err)
+	}
+	wish := s.wish()
 	var last struct {
 		Username string `json:"username"`
 	}
@@ -282,7 +298,7 @@ func (s *Service) SignIn(ctx context.Context, problem string) (State, error) {
 		return State{}, s.fail(nil, errors.New("you have signed in again since, or changed the tenant"))
 	}
 
-	session, account, err := s.o.Auth.SignIn(ctx, app(saved), want.request, hint)
+	session, account, err := s.o.Auth.SignIn(ctx, as, want.request, hint)
 	if err != nil {
 		return s.refuse(wish, s.explain(nil, err, ""))
 	}
@@ -303,21 +319,40 @@ func (s *Service) SignIn(ctx context.Context, problem string) (State, error) {
 	return s.state(s.explain(c, err, "")), nil
 }
 
-// app is what to sign in as.
-func app(v store.Settings) auth.App {
-	a, _ := auth.ParseApp(v.AppID, v.AppTenant) // or the Azure CLI
-	return a
+// app is what the browser signs in as: the app in the settings, or the Azure
+// CLI if they have none that can be used. Where the organization's rules name
+// the app, it is that one or none: the Azure CLI's would be more than they
+// allow.
+func (s *Service) app(v store.Settings) (auth.App, error) {
+	a, err := auth.ParseApp(v.AppID, v.AppTenant)
+	if s.o.Store.Rules().App && (err != nil || a.ID == "") {
+		return auth.App{}, errors.New("your organization's rules name an app that Strongroom cannot use, so only the session of the Azure CLI works here")
+	}
+	return a, nil
+}
+
+// signedInAs tells whether a saved sign-in was made as an app. Microsoft's
+// library notes that with the account.
+func signedInAs(account json.RawMessage, as auth.App) bool {
+	var saved struct {
+		ClientID string `json:"clientId"`
+	}
+	_ = json.Unmarshal(account, &saved)
+	return strings.EqualFold(saved.ClientID, as.ID)
 }
 
 // SetApp changes what the browser sign-in introduces itself as, while nobody is
 // signed in. It tells whether it did, because a made-up app could be there to
 // get at somebody's vaults, so the user has to agree.
 func (s *Service) SetApp(ctx context.Context, id, tenant string) (bool, error) {
+	if s.o.Store.Rules().App {
+		return false, s.fail(nil, errors.New("your organization has set the app that Strongroom signs in as"))
+	}
 	to, err := auth.ParseApp(id, tenant)
 	if err != nil {
 		return false, s.fail(nil, err)
 	}
-	if to == app(s.o.Store.Get()) {
+	if now, _ := s.app(s.o.Store.Get()); to == now {
 		return true, nil
 	}
 	wish := s.wish()
@@ -428,7 +463,7 @@ type Settings struct {
 
 func (s *Service) Settings() Settings {
 	v := s.o.Store.Get()
-	app := app(v)
+	app, _ := s.app(v) // or none
 	return Settings{v.Theme, v.ClipboardSeconds, v.Pins, v.Columns, app.ID, string(app.Tenant), v.Updates, s.canInstall(), s.o.FromStore, s.o.Version, s.o.Demo, s.o.Notice, v.Folded}
 }
 
