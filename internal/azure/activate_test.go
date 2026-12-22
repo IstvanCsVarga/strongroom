@@ -1008,6 +1008,18 @@ func TestActivateNeedsAYesAboutTheRequest(t *testing.T) {
 		"as Microsoft writes it": {func(y *yes) {
 			y.id = strings.Replace(y.id, "/roleAssignmentScheduleRequests/", "/RoleAssignmentScheduleRequests/", 1)
 		}, ""},
+		// Microsoft's own example of this call writes a subscription so, in the ID and in the place.
+		"a subscription written the long way": {func(y *yes) {
+			if strings.HasPrefix(y.id, "/subscriptions/") {
+				y.id, y.scope = "/providers/Microsoft.Subscription"+y.id, "/PROVIDERS/microsoft.subscription"+y.scope
+			}
+		}, ""},
+		"another subscription written the long way": {func(y *yes) {
+			y.id = "/providers/Microsoft.Subscription/subscriptions/00000000-0000-0000-0000-00000000000b" + y.id[strings.Index(y.id, "/providers/Microsoft.Authorization/"):]
+		}, other},
+		"the long way before something else": {func(y *yes) {
+			y.id = "/providers/Microsoft.Subscription" + y.id[strings.Index(y.id, "/providers/Microsoft.Authorization/"):]
+		}, other},
 		"neither whose, nor of which role, nor where": {func(y *yes) { y.who, y.role, y.scope = "", "", "" }, ""},
 		"another request":             {func(y *yes) { y.id = y.id[:strings.LastIndex(y.id, "/")+1] + uuid.NewV4().String() }, other},
 		"a name that begins the same": {func(y *yes) { y.id += "2" }, other},

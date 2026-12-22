@@ -115,7 +115,18 @@ func (c *Client) GrantReading(ctx context.Context, v Vault, who auth.Account) er
 // went to. Azure writes the same ID in other letters at times.
 func answers(id, path string) bool {
 	sent, err := url.PathUnescape(path)
-	return err == nil && strings.EqualFold(id, sent)
+	return err == nil && strings.EqualFold(short(id), short(sent))
+}
+
+// short is a path of the management API with its subscription written the
+// short way. Microsoft's examples of some calls write the same subscription
+// as /providers/Microsoft.Subscription/subscriptions/ID.
+func short(path string) string {
+	const long, next = "/providers/microsoft.subscription", "/subscriptions/"
+	if lower := strings.ToLower(path); strings.HasPrefix(lower, long+next) {
+		return path[len(long):]
+	}
+	return path
 }
 
 // said tells whether what a yes says about the change is what was sent, in
