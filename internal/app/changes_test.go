@@ -1137,6 +1137,54 @@ func TestAChangeThatSomethingElseAnswers(t *testing.T) {
 	}
 }
 
+// Azure can refuse a change for its token, and want a new sign-in before it
+// takes the change. The window hears that, with the way to sign in that it gets
+// for anything that is read, and not that the change may have been made.
+func TestAChangeThatAzureWantsANewSignInFor(t *testing.T) {
+	for name, change := range map[string]func(*testing.T, *fixture) error{
+		"access": func(t *testing.T, f *fixture) error {
+			_, err := f.GrantAccess(t.Context(), "payments-prod")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := signedIn(t)
+			f.azure.Change(func() {
+				f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+					if r.Method != http.MethodPut {
+						return false
+					}
+					f.login.mu.Lock()
+					f.login.needs[string(home)] = true
+					f.login.mu.Unlock()
+					w.Header().Set("WWW-Authenticate", `Bearer realm="", error="insufficient_claims", claims="eyJhY2Nlc3NfdG9rZW4iOnsiYWNycyI6eyJlc3NlbnRpYWwiOnRydWUsInZhbHVlIjoiYzEifX19"`)
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = w.Write([]byte(`{"error":{"code":"InvalidAuthenticationToken","message":"The token does not say enough."}}`))
+					return true
+				}
+			})
+			p := problem(t, change(t, f))
+			if p.Reason != azure.SignIn || p.SignIn == "" || p.Message != "Azure wants to check that it is still you" {
+				t.Fatalf("got %+v", p)
+			}
+			if sent := f.changes(); len(sent) != 1 || len(f.questions) != 1 || len(f.vaults[0].Roles) != 0 {
+				t.Errorf("sent %v after asking %+v", sent, f.questions)
+			}
+			// That sign-in asks for what Azure wanted, and the change can be made after it.
+			f.azure.Change(func() { f.azure.Intercept = nil })
+			if s, err := f.SignIn(t.Context(), p.SignIn); err != nil || s.Tenant != home {
+				t.Fatalf("got %+v, %v", s, err)
+			}
+			if got := f.login.asked[0]; !strings.Contains(got.Claims, `"acrs"`) || got.TenantID != string(home) || len(got.Scopes) != 1 || got.Scopes[0] != "https://management.core.windows.net//.default" {
+				t.Errorf("asked for %+v", got)
+			}
+			if err := change(t, f); err != nil || len(f.questions) != 2 || len(f.vaults[0].Roles) == 0 {
+				t.Errorf("after signing in: %v, after asking %+v", err, f.questions)
+			}
+		})
+	}
+}
+
 // The page could name any address, so the vault is asked.
 func TestAllowAddressAsksTheVault(t *testing.T) {
 	f := signedIn(t)
