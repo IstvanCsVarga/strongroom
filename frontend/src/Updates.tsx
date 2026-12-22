@@ -122,19 +122,21 @@ export function UpdateSettings({ save }: { save: (call: PromiseLike<void>) => vo
           <Icon.Chevron />
         </span>
       </dd>
-      <dd className="news">
-        {known?.problem && <p role="alert">The last try did not work. {capital(known.problem.message)}.</p>}
-        {known?.version ? (
-          <News key={app.settings.updates} {...known} />
-        ) : (
-          <>
-            {!known?.problem && <p role="status">{looked ? "This is the newest version." : `To find them, Strongroom asks GitHub ${app.settings.updates === "off" ? "when you look" : "when it starts, and once a day"}.`}</p>}
-            <button aria-disabled={busy} onClick={look}>
-              {busy ? "Looking…" : "Look now"}
-            </button>
-          </>
-        )}
-      </dd>
+      {rule !== "off" && (
+        <dd className="news">
+          {known?.problem && <p role="alert">The last try did not work. {capital(known.problem.message)}.</p>}
+          {known?.version ? (
+            <News key={app.settings.updates} {...known} />
+          ) : (
+            <>
+              {!known?.problem && <p role="status">{looked ? "This is the newest version." : `To find them, Strongroom asks GitHub ${app.settings.updates === "off" ? "when you look" : "when it starts, and once a day"}.`}</p>}
+              <button aria-disabled={busy} onClick={look}>
+                {busy ? "Looking…" : "Look now"}
+              </button>
+            </>
+          )}
+        </dd>
+      )}
     </>
   );
 }

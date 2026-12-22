@@ -145,3 +145,31 @@ test("without that rule, files with secrets are offered", async () => {
   await user.click(all);
   expect(go.ExportSecrets).toHaveBeenCalledOnce();
 });
+
+test("where the organization has switched updates off, nothing is offered or told about them", async () => {
+  go.Update.mockResolvedValue({ version: "2.1.0", ready: false, tried: false, problem: null }); // which Go would not say there
+  const { dialog } = await under({ updates: "off" }, { updates: "off", canInstall: false });
+  expect(within(dialog).queryByRole("button", { name: "Look now" })).toBeNull();
+  expect(document.body.textContent).not.toMatch(/GitHub|2\.1\.0/);
+  expect(document.querySelector(".news")).toBeNull();
+  expect(go.Update).not.toHaveBeenCalled();
+});
+
+test("where the organization lets Strongroom tell, it tells, and offers to look", async () => {
+  go.Update.mockResolvedValue({ version: "2.1.0", ready: false, tried: false, problem: null });
+  const { dialog } = await under({ updates: "tell" }, { updates: "tell", canInstall: false });
+  expect(await within(dialog).findByText("Strongroom 2.1.0 is out.")).toBeTruthy();
+  expect(within(dialog).getByRole("button", { name: "What is new" })).toBeTruthy();
+  expect(within(dialog).queryByRole("button", { name: "Install" })).toBeNull();
+});
+
+test("the page for signing in says whom Strongroom talks to", async () => {
+  go.Start.mockResolvedValue(nobody);
+  const said = async () => (await screen.findByText(/Microsoft's own sign-in page/)).textContent;
+  start();
+  expect(await said()).toMatch(/Strongroom talks to Azure, and asks GitHub whether there is a newer version\.$/);
+  document.body.innerHTML = "";
+  go.Settings.mockResolvedValue({ ...settings, updates: "off", canInstall: false, rules: { ...none, updates: "off" } });
+  start();
+  expect(await said()).toMatch(/Strongroom talks to Azure\.$/);
+});

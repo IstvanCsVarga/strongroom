@@ -29,7 +29,7 @@ export function Welcome({ notices }: { notices: ReactNode }) {
         </button>
         <small>
           The browser opens Microsoft's own sign-in page{appId && <>, for your company's app {appId}</>}. If you have run “az login” on this computer, the Azure CLI's session works as well. Strongroom talks to
-          Azure, and asks GitHub whether there is a newer version.
+          Azure{app.settings.rules.updates !== "off" && ", and asks GitHub whether there is a newer version"}.
         </small>
       </section>
       {choosing && <CompanyApp close={() => setChoosing(false)} />}
