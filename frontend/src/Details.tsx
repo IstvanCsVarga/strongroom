@@ -113,7 +113,12 @@ export function Details({ vault, item, version: wanted = "", again, made, write,
         <Fact name="Valid from">{moment(shown.notBefore)}</Fact>
         <Fact name="Created">{moment(shown.created)}</Fact>
         <Fact name="Updated">{moment(shown.updated)}</Fact>
-        <Fact name="Identifier" code>{`https://${vault}.vault.azure.net/${item.kind}s/${item.name}${version && `/${version}`}`}</Fact>
+        <Fact name="Identifier" code>
+          {/* A line may end after a slash, and so not in the middle of a word where the parts fit. */}
+          {`https://${vault}.vault.azure.net/${item.kind}s/${item.name}${version && `/${version}`}`
+            .match(/^https:\/\/[^/]*\/|[^/]+\/?/g)!
+            .flatMap((part, i) => (i ? [<wbr key={i} />, part] : [part]))}
+        </Fact>
       </dl>
       {/* Go makes the address by itself. The value has no part in it. */}
       <div className="buttons address">

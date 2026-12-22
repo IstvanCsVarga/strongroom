@@ -999,8 +999,15 @@ button.quiet:hover {
   gap: 12px;
   padding: 3px 0;
 }
+.details dd:has(> code) {
+  text-wrap: balance; /* a thumbprint in two halves, and not all of it but its last letter */
+}
 .details dd code {
   word-break: break-all;
+}
+.details dd code:has(wbr) {
+  word-break: normal; /* an address says where its lines may end, and only breaks in a word if nothing else fits */
+  overflow-wrap: anywhere;
 }
 .details dt {
   color: var(--muted);

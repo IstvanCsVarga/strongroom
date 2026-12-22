@@ -99,6 +99,16 @@ test("a secret that waits to be cleared keeps its note until an address has repl
   expect(bar.queryByRole("alert")).toBeNull();
 });
 
+// A line that ends in the middle of "secrets" reads as two words. The address is as it was, for the eye and for a copy.
+test("the address in the details says where a line may end, and that is after a slash", async () => {
+  const user = await open("payments-prod", "db-password");
+  const address = () => screen.getByText("Identifier").closest("div")!.querySelector("code")!;
+  expect(address().innerHTML).toBe("https://payments-prod.vault.azure.net/<wbr>secrets/<wbr>db-password");
+  expect(address().textContent).toBe("https://payments-prod.vault.azure.net/secrets/db-password");
+  await user.click(within(await screen.findByRole("group", { name: "Versions" })).getAllByRole("button")[1]);
+  expect(address().innerHTML).toBe(`https://payments-prod.vault.azure.net/<wbr>secrets/<wbr>db-password/<wbr>${"1".repeat(32)}`);
+});
+
 test("a secret is hidden until somebody asks, and again after 30 seconds", async () => {
   const user = await open("payments-prod", "db-password");
   expect(await screen.findByRole("button", { name: "Show value" })).toBeTruthy();
