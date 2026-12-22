@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -12,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -153,8 +155,19 @@ func read(file []byte, password string) (Importable, error) {
 	case len(certs) > mostCertificates:
 		return Importable{}, &finding{Other, "the file has more than 10 certificates, which no chain needs"}
 	}
-	switch key.(type) {
-	case *rsa.PrivateKey, *ecdsa.PrivateKey:
+	// Microsoft's page about keys names the ones that a vault keeps. Azure
+	// would refuse another one, and that after the question. Of the curves,
+	// Strongroom cannot read a key on P-256K.
+	const takes = ". Key Vault takes an RSA key of 2048, 3072 or 4096 bits, and an EC key on the curve P-256, P-384, P-521 or P-256K"
+	switch k := key.(type) {
+	case *rsa.PrivateKey:
+		if bits := k.N.BitLen(); bits < 2048 {
+			return Importable{}, &finding{Other, "the private key in the file is an RSA key of " + strconv.Itoa(bits) + " bits" + takes}
+		}
+	case *ecdsa.PrivateKey:
+		if !slices.Contains([]elliptic.Curve{elliptic.P256(), elliptic.P384(), elliptic.P521()}, k.Curve) {
+			return Importable{}, &finding{Other, "the private key in the file is an EC key on the curve " + k.Curve.Params().Name + takes}
+		}
 	default:
 		return Importable{}, &finding{Other, "the private key in the file is neither an RSA nor an EC key, and Key Vault imports no other"}
 	}

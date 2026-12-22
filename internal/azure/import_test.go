@@ -76,6 +76,8 @@ func TestOpenCertificate(t *testing.T) {
 	rsaKey := must(rsa.GenerateKey(rand.Reader, 2048))
 	rsaLeaf := issue(t, "shop.contoso.com", rsaKey, &intermediate)
 	chain := []*x509.Certificate{intermediate.cert, root.cert}
+	wide, wider := issue(t, "shop.contoso.com", ecKey(elliptic.P384()), &intermediate), issue(t, "shop.contoso.com", ecKey(elliptic.P521()), &intermediate)
+	long := issue(t, "shop.contoso.com", must(rsa.GenerateKey(rand.Reader, 3072)), &intermediate)
 	block := func(kind string, der []byte) string {
 		return string(pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der}))
 	}
@@ -113,6 +115,10 @@ func TestOpenCertificate(t *testing.T) {
 		// call a certificate an X509 certificate. Both are read all the same.
 		"PEM with a byte order mark":             {[]byte("\xef\xbb\xbf" + asPEM(nil, leaf.cert, intermediate.cert) + asPEM(leaf.key)), "", says(leaf.cert, true, 1)},
 		"PEM with a certificate by another name": {[]byte(asPEM(leaf.key, leaf.cert) + block("X509 CERTIFICATE", root.cert.Raw)), "", says(leaf.cert, true, 1)},
+		// The other keys that Key Vault takes and that Strongroom can read.
+		"PEM with a key on P-384":   {[]byte(asPEM(wide.key, wide.cert)), "", says(wide.cert, true, 0)},
+		"a PFX with a key on P-521": {must(pkcs12.Modern.Encode(wider.key, wider.cert, nil, "hunter2")), "hunter2", says(wider.cert, false, 0)},
+		"PEM with a long RSA key":   {[]byte(asPEM(long.key, long.cert)), "", says(long.cert, true, 0)},
 	} {
 		got, err := OpenCertificate(t.Context(), tt.file, tt.password)
 		if err != nil {
@@ -201,6 +207,9 @@ func TestOpenCertificateRefuses(t *testing.T) {
 	for range 10 {
 		many = append(many, signed(other, func(c *x509.Certificate) { c.Subject.CommonName = "hunter2.example" }))
 	}
+	short, small := must(rsa.GenerateKey(rand.Reader, 1024)), ecKey(elliptic.P224())
+	shortCert := signed(short, func(c *x509.Certificate) { c.Subject.CommonName = "hunter2.example" })
+	smallCert := signed(small, func(c *x509.Certificate) { c.Subject.CommonName = "hunter2.example" })
 	block := func(kind string, der []byte, headers map[string]string) string {
 		return string(pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der, Headers: headers}))
 	}
@@ -236,6 +245,13 @@ func TestOpenCertificateRefuses(t *testing.T) {
 		"PEM with two for the key":       {[]byte(asPEM(key, cert, again)), "more than one certificate in the file belongs"},
 		"PEM with eleven certificates":   {[]byte(asPEM(key, append([]*x509.Certificate{cert}, many...)...)), "more than 10 certificates"},
 		"PEM with a key of another kind": {[]byte(asPEM(edKey, edCert)), "neither an RSA nor an EC key"},
+		// Key Vault takes no RSA key of fewer than 2048 bits, and no EC key on
+		// a curve other than the ones that it names. Nobody is asked about a
+		// file that Azure would refuse, and the error says which keys it takes.
+		"PEM with a short RSA key":        {[]byte(asPEM(short, shortCert)), "an RSA key of 1024 bits. Key Vault takes an RSA key of 2048, 3072 or 4096 bits, and an EC key on the curve P-256, P-384, P-521 or P-256K"},
+		"a PFX with a short RSA key":      {must(pkcs12.Modern.Encode(short, shortCert, nil, "")), "an RSA key of 1024 bits. Key Vault takes"},
+		"PEM with a key on another curve": {[]byte(asPEM(small, smallCert)), "an EC key on the curve P-224. Key Vault takes an RSA key of 2048, 3072 or 4096 bits, and an EC key on the curve P-256, P-384, P-521 or P-256K"},
+		"a PFX with a key on that curve":  {must(pkcs12.Modern.Encode(small, smallCert, nil, "")), "an EC key on the curve P-224. Key Vault takes"},
 		// What looks like a part and cannot be read is not left out in silence,
 		// and neither is a part that is no certificate and no private key.
 		"PEM with a damaged certificate":    {[]byte(asPEM(key, cert) + strings.Replace(asPEM(nil, many[0]), "\nM", "\n!", 1)), "a part that Strongroom cannot read"},
