@@ -208,6 +208,22 @@ test("a line follows the pointer, and Go hears of the width at the end", async (
   expect(widths).toEqual({ tags: 320 });
 });
 
+test("a press on a line that does not move leaves its column as wide as it was", async () => {
+  keeps(["expires", "updated"], { expires: 100 });
+  await open("payments-prod");
+  const edge = await line("Expires");
+  press(edge, 600);
+  release(edge, 600);
+  expect(layout()).toBe("minmax(0px, 1fr) 100px 116px 42px");
+  press(edge, 600);
+  move(edge, 560);
+  expect(layout()).toBe("minmax(0px, 1fr) 140px 116px 42px");
+  move(edge, 600); // and back
+  release(edge, 600);
+  expect(layout()).toBe("minmax(0px, 1fr) 100px 116px 42px");
+  expect(go.SetColumnWidth).not.toHaveBeenCalled();
+});
+
 test("a double click on a line puts its column back", async () => {
   const widths = { tags: 320, expires: 100 };
   keeps(["expires", "updated", "tags"], widths);
