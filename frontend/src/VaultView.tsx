@@ -141,9 +141,11 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
   // news either: nothing else that the vault says takes a line away, and no line takes anything else away. Each
   // stays until the user turns to something in the vault, which they do with it in front of them, or presses
   // Escape, which works also where the vault has nothing to turn to. A thing has one line: what is said of it last
-  // takes the place of what was said before. The lines of several things are not joined into one sentence: each
-  // changes or goes by itself, and a joined one would be partly true in between. A vault whose tab was closed
-  // with something in doubt says so again when it is opened, since it is read then.
+  // takes the place of what was said before. A line that is not true any more goes before that: when its thing is
+  // deleted here, when a later list says otherwise, and when Go says what has become of the thing. The lines of
+  // several things are not joined into one sentence: each changes or goes by itself, and a joined one would be
+  // partly true in between. A vault whose tab was closed with something in doubt says so again when it is opened,
+  // since it is read then.
   const [lines, setLines] = useState<Line[]>(() => doubts.map(unsure));
   const tell = (these: Line[]) => setLines((old) => [...old.filter((t) => !these.some((now) => thing(now) === thing(t))), ...these]);
   // All three can come while another vault is in view, minutes after what they are about was asked for. Nobody sees
