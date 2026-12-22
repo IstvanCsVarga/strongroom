@@ -437,7 +437,8 @@ func page(w http.ResponseWriter, r *http.Request, items []map[string]any) {
 	from, _ := strconv.Atoi(r.URL.Query().Get("$skiptoken"))
 	from = min(from, len(items)) // items can be gone by now
 	to := min(from+pageSize, len(items))
-	answer := map[string]any{"value": items[from:to], "nextLink": nil}
+	// An empty list is [] as Azure writes it, and not null.
+	answer := map[string]any{"value": append([]map[string]any{}, items[from:to]...), "nextLink": nil}
 	if to < len(items) {
 		answer["nextLink"] = fmt.Sprintf("https://%s:443%s?api-version=%s&$skiptoken=%d&maxresults=%d", r.URL.Hostname(), r.URL.Path, r.URL.Query().Get("api-version"), to, pageSize)
 	}
