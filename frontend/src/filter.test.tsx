@@ -84,6 +84,20 @@ test("the filter offers what the vaults have, each with the number of its vaults
   expect(lines("Region")).toEqual(["eastus 1 vault", "northeurope 2 vaults", "westeurope 3 vaults"]);
 });
 
+// Azure keeps the names of some subscriptions to itself. Those are called by their IDs, which start with a
+// digit as often as not, and would come before all the others.
+test("a subscription without a name comes after those that have one, as in the list", async () => {
+  const unnamed = "0b1f6471-1bf0-4dda-aec3-cb9272f09590";
+  const user = await begin([
+    { ...at("a-one", "Production", "rg-a", "westeurope"), subscriptionId: "9f3c2a10-5d4e-4b6a-8c7d-1e2f3a4b5c6d" },
+    { ...at("b-two", unnamed, "rg-b", "westeurope"), subscriptionId: unnamed },
+    { ...at("c-three", "Zone", "rg-c", "westeurope"), subscriptionId: "5a6b7c8d-0000-4000-8000-123456789abc" },
+  ]);
+  await user.click(button());
+  expect(lines("Subscription")).toEqual(["Production 1 vault", "Zone 1 vault", `${unnamed} 1 vault`]);
+  expect(listed().map(([name]) => name)).toEqual(["Production", "Zone", unnamed]);
+});
+
 // One subscription, one resource group and one region are still a list each: it tells what there is.
 test("a group with one choice is shown", async () => {
   const user = await begin([company[0]]);
@@ -181,6 +195,21 @@ test("a resource group goes out of the filter with its subscription", async () =
   expect(button().getAttribute("aria-label")).toBe("Filter the vaults");
 });
 
+test("a subscription that is taken off leaves the resource groups of the others chosen", async () => {
+  const user = await begin();
+  await user.click(button());
+  for (const name of ["Production", "Partner", "rg-web", "rg-partner"]) await user.click(line(name));
+  expect(listed()).toEqual([["Partner", ["partner-keys"]], ["Production", ["web-prod"]]]);
+  await user.click(line("Production"));
+  expect(lines("Resource group")).toEqual(["x rg-partner 1 vault"]);
+  expect(listed()).toEqual([["Partner", ["partner-keys"]]]);
+  // Under the field it is the same.
+  await user.click(line("Production"));
+  await user.click(line("rg-web"));
+  await user.click(within(chosen()!).getByRole("button", { name: "Remove the filter Production" }));
+  expect(labels()).toEqual(["Remove the filter Partner", "Remove the filter rg-partner", "Clear"]);
+});
+
 // It cannot be taken off in the panel any more, and with the subscription it would leave no vault.
 test("a resource group that is not on offer any more does not count", async () => {
   const user = await begin();
@@ -273,6 +302,16 @@ test("the pinned vaults follow the filter", async () => {
   expect(listed()).toEqual([["Pinned", ["web-prod"]], ["Development", ["people-dev"]], ["Production", ["payments-prod", "web-prod"]]]);
   await choose(user, "westeurope", "eastus");
   expect(listed()).toEqual([["Partner", ["partner-keys"]]]);
+});
+
+// Azure takes a name of a vault in any capitals, and a pin keeps it as it was typed.
+test("a pinned vault that is written with other capitals follows the filter as well", async () => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["Web-PROD", "SandBox"] });
+  const user = await begin();
+  const pinned = () => within(nav().getByRole("group", { name: "Pinned" })).getAllByRole("button", { name: /^[a-z-]+$/i }).map((b) => b.textContent);
+  expect(pinned()).toEqual(["SandBox", "Web-PROD"]);
+  await choose(user, "westeurope");
+  expect(pinned()).toEqual(["Web-PROD"]);
 });
 
 test("a subscription has no heading when the filter leaves none of its vaults, and a folded one counts what is left", async () => {
@@ -434,6 +473,17 @@ test("a click outside the filter closes it and gives the keyboard back to its bu
   expect(listed()).toEqual([["Development", ["people-dev", "sandbox"]]]);
 });
 
+// A right click opens a menu where there is one, and takes the keyboard from nothing where there is none.
+test("a right click outside the filter closes it, and one inside does not", async () => {
+  const user = await begin();
+  await user.click(button());
+  fireEvent.contextMenu(within(panel()!).getByText("Region"));
+  expect(panel()).toBeTruthy();
+  fireEvent.contextMenu(screen.getByRole("heading", { name: "Open a vault" }));
+  expect(panel()).toBeNull();
+  expect(document.activeElement).toBe(button());
+});
+
 test("the filter closes when the keyboard goes elsewhere, and leaves it there", async () => {
   const user = await begin();
   await user.click(button());
@@ -490,6 +540,22 @@ test("a subscription that is taken off under the field takes its resource groups
   await user.click(within(chosen()!).getByRole("button", { name: "Remove the filter Development" }));
   expect(chosen()).toBeNull();
   expect(listed()).toEqual(everything);
+});
+
+// A long name is cut in the narrow panel and in its label. The pointer still gets all of it.
+test("the lines of the filter and its labels say in a tooltip what is cut, and a subscription its ID", async () => {
+  const id = "0b1f6471-1bf0-4dda-aec3-cb9272f09590";
+  const user = await begin(company.map((v) => (v.subscription === "Development" ? { ...v, subscriptionId: id } : v)));
+  await user.click(button());
+  const tip = (name: string) => line(name).closest("label")!.title;
+  expect(tip("Development")).toBe(`Development, subscription ${id}`);
+  expect(tip("rg-web")).toBe("rg-web");
+  expect(tip("rg-people Development")).toBe("rg-people in Development");
+  expect(tip("eastus")).toBe("eastus");
+  for (const name of ["rg-people Development", "eastus"]) await user.click(line(name));
+  const tips = () => [...chosen()!.querySelectorAll<HTMLElement>("span[title]")].map((label) => label.title);
+  expect(tips()).toEqual(["rg-people in Development", "eastus"]);
+  expect(within(chosen()!).getAllByRole("button").map((b) => b.title)).toEqual(["Remove the filter rg-people in Development", "Remove the filter eastus", ""]);
 });
 
 // The two would read the same there.
@@ -555,6 +621,26 @@ test("a search that finds vaults, but none that fits the filter, says which of t
   await user.type(search(), "web");
   await user.click(await nav().findByRole("button", { name: "Clear the filter" }));
   expect(listed()).toEqual([["Production", ["web-prod"]]]);
+});
+
+// An address names its vault. The list shows no vault then, which is not the filter's doing, and the pinned
+// vaults that it leaves out are not what the filter has hidden.
+test("the address of a secret leads to it whatever the filter is set to, and nothing says that no vault fits", async () => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["build-agents", "sandbox"] });
+  const user = await begin();
+  await screen.findByRole("button", { name: "build-agents" });
+  await choose(user, "eastus");
+  await user.click(search());
+  await user.paste("https://payments-prod.vault.azure.net/secrets/db-password");
+  expect(nav().getByRole("button", { name: "Open db-password in payments-prod" })).toBeTruthy();
+  expect(listed()).toEqual([]);
+  expect(status().textContent).toBe("");
+  expect(nav().queryByRole("button", { name: "Clear the filter" })).toBeNull();
+  await user.keyboard("{Enter}");
+  expect(await screen.findByRole("region", { name: "db-password" })).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "payments-prod", selected: true })).toBeTruthy();
+  // The filter is as it was.
+  expect(listed()).toEqual([["Partner", ["partner-keys"]]]);
 });
 
 test("a screen reader hears how many vaults fit the filter, each time it changes", async () => {
