@@ -184,6 +184,10 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   // Kinds that wait for different changes have more than one thing said about them.
   const each = (says: (wait: Wait) => string | undefined) => [...new Set(missing.flatMap((k) => says(waits[k]!) ?? []))];
   const shut = missing.length === wanted.length;
+  // Go's words about a role that is active are also said where the window does not wait for what the role opens:
+  // the vault keeps that back for another reason then, and nothing else would say that the role is active.
+  const stuck = awaited.filter((k) => lists[k].problem && !late(k));
+  const words = [...new Set(stuck.flatMap((k) => waits[k]!.says ?? []))].filter((says) => !each((wait) => wait.says).includes(says));
   const broken = wanted.filter((k) => lists[k].problem && !late(k));
   const reasons = new Set(broken.map((k) => lists[k].problem!.reason));
   // Nothing to show, for one reason: say that instead of an empty table.
@@ -531,6 +535,11 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
               </span>
             </p>
           )}
+          {words.map((says) => (
+            <p key={says} className="partly done">
+              <span>{says}</span>
+            </p>
+          ))}
           {missing.length > 0 && !shut && (
             <p className="partly">
               <Icon.Warning />

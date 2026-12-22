@@ -782,6 +782,32 @@ test("a role that is active for one kind does not end the wait for the firewall'
   expect(rows()).toHaveLength(5);
 });
 
+// The role is active all the same, and nothing else would say so.
+test("when a role is active and the vault refuses for another reason, the window still says Go's words", async () => {
+  const user = await asked();
+  go.ActivateRole.mockResolvedValueOnce(became(Outcome.Active, active));
+  await user.click(pick("Key Vault Administrator"));
+  go.Items.mockRejectedValue(trouble(Reason.Firewall, { address: "203.0.113.7", public: true }));
+  await user.click(send());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await later(1000);
+  expect(screen.queryByText(/Waiting for Azure to let you in/)).toBeNull();
+  expect(panel().getByRole("status").textContent).toBe(active);
+  expect(ways()).toEqual(["Let this address through", "Try again"]);
+  // It is said once: not again with what is still missing.
+  keeps({ [Kind.Secret]: Reason.NoRole, [Kind.Key]: Reason.Firewall, [Kind.Certificate]: Reason.Firewall });
+  await user.keyboard("{F5}");
+  await later(1000);
+  expect(panel().getByRole("status").textContent).toBe(
+    `${active} Secrets are still missing. They come by themselves, as soon as Azure lets you see them.Keys and certificates are missing. The vault's firewall keeps you out.Details`,
+  );
+  // Once the vault is open, there is nothing left to say about the role.
+  keeps({});
+  await later(10_100);
+  expect(rows()).toHaveLength(5);
+  expect(panel().getByRole("status").textContent).toBe("payments-prod is open now");
+});
+
 // A look without an answer says nothing about the role: the network was away for a moment, or Azure was busy.
 test.each([Reason.Unreachable, Reason.Throttled, Reason.Intercepted])("a look that Azure does not answer does not end the wait for a role: %s", async (reason) => {
   const user = await asked();
