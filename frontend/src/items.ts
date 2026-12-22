@@ -3,6 +3,8 @@ import { Kind, problem, service, until, type Item, type Problem } from "./api";
 
 export const kinds = [Kind.Secret, Kind.Key, Kind.Certificate];
 export const plural = { [Kind.$zero]: "All", [Kind.Secret]: "Secrets", [Kind.Key]: "Keys", [Kind.Certificate]: "Certificates" };
+/** named names kinds within a sentence. */
+export const named = (these: Kind[]) => these.map((k) => plural[k].toLowerCase()).join(" and ");
 
 /** An item's name is only unique within its kind. Go's searches return this, too. */
 export const id = (i: Item) => `${i.kind}/${i.name}`;

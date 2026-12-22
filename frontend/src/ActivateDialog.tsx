@@ -5,6 +5,7 @@ import { Dialog } from "./Dialog";
 import { date } from "./format";
 import type { Loaded } from "./hooks";
 import * as Icon from "./icons";
+import { kinds, named } from "./items";
 import { Field } from "./SecretDialog";
 import { typed } from "./Sidebar";
 import { capital, Trouble } from "./Trouble";
@@ -29,6 +30,9 @@ type Props = {
 // The times that a role can be asked for. Go takes 30 minutes to 8 hours.
 const times = [30, 60, 120, 240, 480];
 const span = (minutes: number) => (minutes < 60 ? `${minutes} minutes` : minutes === 60 ? "1 hour" : `${minutes / 60} hours`);
+
+/** opens is what of a vault a role lets somebody see. */
+const opens = (r: EligibleRole) => r.reads ?? [];
 
 /** unknown tells Go's no to a role that it has not read for this vault, or not in this session. Go has no reason of its own for that, so its sentence has to tell. */
 const unknown = (p: Problem) => p.message.includes("has not found this role");
@@ -140,7 +144,8 @@ export function ActivateDialog({ vault, found, hold, active, close }: Props) {
                 <bdi>{r.name}</bdi>{" "}
                 <small>
                   Active on <bdi>{r.where}</bdi>
-                  {r.place !== Place.InVault && ", not only on this vault"}.{date(r.until) && ` You can activate it until ${date(r.until)}.`}
+                  {r.place !== Place.InVault && ", not only on this vault"}.{opens(r).length < kinds.length && ` Opens ${named(opens(r))} only.`}
+                  {date(r.until) && ` You can activate it until ${date(r.until)}.`}
                 </small>
               </label>
             ))}

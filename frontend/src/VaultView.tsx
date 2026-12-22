@@ -11,10 +11,10 @@ import { CopyDialog, type Copying } from "./CopyDialog";
 import { DeletedDialog } from "./DeletedDialog";
 import { Details, type Removal, type Restoring } from "./Details";
 import { moment } from "./format";
-import { enter, shortcut, useKeys, useLoad, useSearch, useWhen } from "./hooks";
+import { enter, shortcut, useKeys, useLoad, useSearch, useWhen, type Loaded } from "./hooks";
 import * as Icon from "./icons";
 import { ImportDialog, some } from "./ImportDialog";
-import { id, kinds, plural, sorted, together, useItems, type Column, type Order } from "./items";
+import { id, kinds, named, plural, sorted, together, useItems, type Column, type Order } from "./items";
 import type { At } from "./Menu";
 import { ProtectionDialog } from "./ProtectionDialog";
 import { SecretDialog, type Writing } from "./SecretDialog";
@@ -24,7 +24,7 @@ import { Table, type TableHandle } from "./Table";
 import { capital, help, roleFor, Trouble } from "./Trouble";
 
 /** listed names kinds at the start of a sentence. */
-const listed = (these: Kind[]) => capital(these.map((k) => plural[k].toLowerCase()).join(" and "));
+const listed = (these: Kind[]) => capital(named(these));
 
 const none: ReadonlySet<string> = new Set();
 
@@ -216,13 +216,21 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   useEffect(() => {
     if (activating === "choosing" && !busy && !lacking) activate("");
   }, [activating, busy, lacking]);
-  // What it offers is what Go has found for the vault as it was read last. While the vault is read again, nobody
-  // knows what that will be. A look at a vault that waits for Azure is no such read, and where the vault does not
-  // refuse for lack of a role, there is nothing to activate.
+  // Go says of each role which kinds it opens. Only those are offered that open something of what is refused in
+  // view: any other one would be activated for nothing that the user looks at.
+  const opening = (eligible.value?.roles ?? []).filter((r) => r.reads?.some((k) => wanted.includes(k)));
+  // What the dialog offers is what Go has found for the vault as it was read last. While the vault is read again,
+  // nobody knows what that will be. A look at a vault that waits for Azure is no such read, and where the vault
+  // does not refuse for lack of a role, there is nothing to activate.
   const rereading = busy && !waiting;
-  const roles = vault && lacking ? eligible : { busy: rereading, value: rereading ? undefined : noRoles, reload: eligible.reload };
-  const first = eligible.value?.roles?.length
-    ? { label: "Activate a role…", text: "Your company gives you a role for this vault for a time, once you activate it.", run: () => activate("choosing") }
+  const roles: Loaded<Eligibility> =
+    vault && lacking
+      ? { ...eligible, value: eligible.value && { ...eligible.value, roles: opening } }
+      : { busy: rereading, value: rereading ? undefined : noRoles, reload: eligible.reload };
+  // The offer says what the role opens that opens the most of it.
+  const most = opening.map((r) => wanted.filter((k) => r.reads!.includes(k))).reduce((a, b) => (b.length > a.length ? b : a), []);
+  const first = opening.length
+    ? { label: "Activate a role…", text: `You can activate a role that opens ${most.length === kinds.length ? "this vault" : `its ${named(most)}`} for a time.`, run: () => activate("choosing") }
     : undefined;
   // A role that is active takes Azure a while as well, and Go has said so in its own words. Without them, only the
   // vault knows whether a role is active.
