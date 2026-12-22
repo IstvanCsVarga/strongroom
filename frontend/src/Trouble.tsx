@@ -10,8 +10,8 @@ type Help = { title: string; text: string; action?: Action };
 /** roleFor is what it takes to see things of a kind. */
 export const roleFor = (kind: Kind) => (kind === Kind.Key || kind === Kind.Certificate ? "Key Vault Reader" : "Key Vault Secrets User, or Key Vault Reader if you only need the names");
 
-/** Change is what was to happen to a secret, or to one of several. */
-type Change = "save" | "import" | "copy" | "delete" | "delete several" | "switch several" | "recover" | "purge" | "restore";
+/** Change is what was to happen to a secret, or to one of several, or the making of a key. */
+type Change = "save" | "import" | "copy" | "delete" | "delete several" | "switch several" | "recover" | "purge" | "restore" | "make";
 
 /** officer is the role that it takes to change, bring back and purge things of a kind. */
 const officer = (kind: Kind) => (kind === Kind.Key ? "Key Vault Crypto Officer" : kind === Kind.Certificate ? "Key Vault Certificates Officer" : "Key Vault Secrets Officer");
@@ -46,7 +46,7 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
       if (change)
         return {
           title: change === "purge" ? "You may not purge here" : `You may not change ${plural(kind)} here`,
-          text: `The vault uses access policies, and they do not allow you this. Ask someone who manages it for the ${{ save: "permission Set", import: "permission Set", delete: "permission Delete", "delete several": "permission Delete", "switch several": "permission Set", recover: "permission Recover", purge: "permission Purge", restore: "permissions Get and Set" }[change]}${what === "secret" ? "" : ` for ${plural(kind)}`}.`,
+          text: `The vault uses access policies, and they do not allow you this. Ask someone who manages it for the ${{ save: "permission Set", import: "permission Set", delete: "permission Delete", "delete several": "permission Delete", "switch several": "permission Set", recover: "permission Recover", purge: "permission Purge", restore: "permissions Get and Set", make: "permission Create" }[change]}${what === "secret" ? "" : ` for ${plural(kind)}`}.`,
         };
       return {
         title: "You don't have access to this",
@@ -89,6 +89,7 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
                 recover: `The ${what} may be back. Close this to see what the vault has now, or try again.`,
                 purge: `The ${what} may be purged. If it is still in the list in a minute, try again.`,
                 restore: "A copy of this version may be the current one by now. Look at the versions before you try again.",
+                make: "The key may have been created. Strongroom reads the vault again to see whether it is there.",
               }[change]
             : "Azure may have made the change, or a part of it. You can safely try again."),
       };
@@ -115,6 +116,8 @@ export function help(p: Problem, vault: string, app: App, change?: Change, role 
               : "Somebody may have deleted it. Refresh the vault to see what is left.",
       };
     case Reason.Exists:
+      // Go says which key has the name, and what to do about that one. It can be the key of a certificate.
+      if (kind === Kind.Key) return { title: "There is a key with this name already", text: `${capital(p.message)}.` };
       return {
         title: "There is a secret with this name already",
         text: "Choose another name. To change the one that is there, open it and add a version.",

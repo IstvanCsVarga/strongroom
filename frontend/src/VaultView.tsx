@@ -14,7 +14,9 @@ import { enter, shortcut, useKeys, useSearch, useWhen } from "./hooks";
 import * as Icon from "./icons";
 import { ImportDialog, some } from "./ImportDialog";
 import { id, kinds, plural, sorted, together, useItems, type Column, type Order } from "./items";
+import { KeyDialog } from "./KeyDialog";
 import type { At } from "./Menu";
+import { NewMenu } from "./NewMenu";
 import { ProtectionDialog } from "./ProtectionDialog";
 import { SecretDialog, type Writing } from "./SecretDialog";
 import { Selection } from "./Selection";
@@ -75,6 +77,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const [more, setMore] = useState(none); // all the selected ones, if they are several
   const [sought, seek] = useState(goal); // until the user turns to something else
   const [writing, write] = useState<Writing | null>(null);
+  const [forging, forge] = useState(false); // a new key
   const [saved, setSaved] = useState<Item>();
   const [removal, setRemoval] = useState<Removal | null>(null);
   const [restoring, setRestoring] = useState<Restoring | null>(null);
@@ -245,6 +248,11 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     if (!secret || item) return;
     present(secret.name);
   };
+  const forged = (key: Item) => {
+    changed(key);
+    present(key.name, Kind.Key);
+    setNews({ text: `The key ${key.name} was created.` });
+  };
   // Go asks the user before it deletes anything.
   const remove = (secret: string) => {
     if (removal && !removal.problem) return;
@@ -384,6 +392,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
               New secret
             </button>
           )}
+          {!nothing && <NewMenu entries={[{ label: "New key…", run: () => forge(true) }]} />}
           {!nothing && (
             <button className="quiet" aria-label="Save secrets to a file" title={forbidden || "Save the secrets in the list to a file"} aria-disabled={!canExport} onClick={() => canExport && toFile(own)}>
               <Icon.Download />
@@ -557,6 +566,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
         <DeletedDialog vault={name} shown={active && looking} back={back} tell={(text, wrong) => say(text ? { text, wrong } : null)} close={() => look(false)} />
         {active && guarded && <ProtectionDialog vault={name} close={() => guard(false)} />}
         {active && writing && <SecretDialog vault={name} {...writing} saved={save} many={many} close={() => write(null)} />}
+        {active && forging && <KeyDialog vault={name} made={forged} refresh={refresh} close={() => forge(false)} />}
       </section>
       {/* While Go creates secrets, only these two can stop it and say what it has done. They are not in what is hidden with the tab, so they stay whatever becomes of that. The workspace keeps a vault that opens late from taking over meanwhile. */}
       {importing && <ImportDialog vault={name} changed={refresh} close={() => setImporting(false)} />}

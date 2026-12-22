@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+
+	"github.com/IstvanCsVarga/strongroom/internal/azure"
 )
 
 // The server tag makes Wails serve the app to everyone who can reach the port.
@@ -62,6 +64,21 @@ func TestTheWindowStartsInItsOwnColour(t *testing.T) {
 		if !strings.Contains(string(css), colour) {
 			t.Errorf("the page has no %q", colour)
 		}
+	}
+}
+
+// The dialog for a new key says what such a key can be used for, before Go's
+// question says it. Both have to say what Azure is asked for.
+func TestThePageSaysWhatANewKeyCanBeUsedFor(t *testing.T) {
+	page, err := os.ReadFile("frontend/src/KeyDialog.tsx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := func(kind string) string { return `"` + strings.Join(azure.Operations(kind), `", "`) + `"` }
+	want := "const uses = {\n  RSA: [" + list("RSA") + "],\n  EC: [" + list("EC") + "],\n};\n"
+	// Windows checks files out with its own line breaks.
+	if !strings.Contains(strings.ReplaceAll(string(page), "\r\n", "\n"), want) {
+		t.Errorf("the page does not say\n%s", want)
 	}
 }
 

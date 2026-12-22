@@ -58,19 +58,18 @@ export function useItems(vault: string, connection: number) {
   const [tries, setTries] = useState(0);
   const again = `${connection} ${tries}`;
   const [secrets, setSecrets] = useList(vault, Kind.Secret, again);
-  const lists: Record<string, List> = {
-    [Kind.Secret]: secrets,
-    [Kind.Key]: useList(vault, Kind.Key, again)[0],
-    [Kind.Certificate]: useList(vault, Kind.Certificate, again)[0],
-  };
+  const [keys, setKeys] = useList(vault, Kind.Key, again);
+  const [certificates, setCertificates] = useList(vault, Kind.Certificate, again);
+  const lists: Record<string, List> = { [Kind.Secret]: secrets, [Kind.Key]: keys, [Kind.Certificate]: certificates };
+  const set: Record<string, typeof setSecrets> = { [Kind.Secret]: setSecrets, [Kind.Key]: setKeys, [Kind.Certificate]: setCertificates };
   const refresh = useCallback(() => setTries((n) => n + 1), []);
   return {
     lists,
     again,
     refresh,
-    /** changed shows a secret as Azure has just saved it, if that is known, and reads everything again. */
-    changed: (secret?: Item) => {
-      if (secret) setSecrets((old) => ({ ...old, items: [...old.items.filter((i) => i.name !== secret.name), secret] }));
+    /** changed shows a secret or a key as Azure has just saved it, if that is known, and reads everything again. */
+    changed: (item?: Item) => {
+      if (item) set[item.kind]((old) => ({ ...old, items: [...old.items.filter((i) => i.name !== item.name), item] }));
       refresh();
     },
     /** removed takes secrets out of the list that Azure has just deleted, and reads everything again. */

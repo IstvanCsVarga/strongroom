@@ -329,6 +329,9 @@ button.quiet:hover {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
+.segments input:disabled + span {
+  opacity: 0.55;
+}
 .badge {
   flex: none;
   padding: 0 6px;
@@ -1355,7 +1358,8 @@ legend {
   align-items: center;
   gap: 4px;
 }
-fieldset > button {
+fieldset > button,
+fieldset > .segments {
   align-self: flex-start;
 }
 /* The buttons stay in view while the fields scroll. */
