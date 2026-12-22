@@ -13,6 +13,8 @@ export function Welcome({ notices }: { notices: ReactNode }) {
   const app = useContext(AppContext);
   const [choosing, setChoosing] = useState(false);
   const { appId, rules } = app.settings;
+  // The organization's rules name an app that cannot be used, so Go refuses the browser. The page puts first what works.
+  const shut = rules.app && !appId;
   return (
     <main className="welcome">
       <div className="notices">{notices}</div>
@@ -20,15 +22,23 @@ export function Welcome({ notices }: { notices: ReactNode }) {
         <Icon.Mark />
         <h1>Strongroom</h1>
         <p>Find, read and copy what your Azure key vaults hold.</p>
-        <button className="primary" autoFocus onClick={() => app.signIn()}>
+        <button
+          className={shut ? undefined : "primary"}
+          autoFocus={!shut}
+          aria-disabled={shut || undefined}
+          title={shut ? "Your organization's rules name an app that Strongroom cannot use." : undefined}
+          onClick={() => shut || app.signIn()}
+        >
           Sign in with your browser
         </button>
-        <button onClick={app.takeCLI}>{app.askingCLI ? "Asking the Azure CLI…" : "Use the Azure CLI"}</button>
+        <button className={shut ? "primary" : undefined} autoFocus={shut} onClick={app.takeCLI}>
+          {app.askingCLI ? "Asking the Azure CLI…" : "Use the Azure CLI"}
+        </button>
         <button className="quiet" onClick={() => setChoosing(true)}>
           Use an app of your company
         </button>
         <small>
-          {rules.app && !appId ? (
+          {shut ? (
             // Go refuses the browser then, in these words.
             "Your organization's rules name an app that Strongroom cannot use, so only the session of the Azure CLI works here. For that, run “az login” on this computer first."
           ) : (

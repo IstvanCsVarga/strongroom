@@ -237,11 +237,19 @@ test("the page for signing in says what Strongroom did not understand of the rul
 test("where the organization's app cannot be used, the page for signing in does not promise the browser", async () => {
   go.Start.mockResolvedValue(nobody);
   go.Settings.mockResolvedValue({ ...settings, rules: { ...none, app: true } });
-  start();
+  const user = start();
   // As Go says it to whoever tries.
   const said = await screen.findByText(/^Your organization's rules name an app that Strongroom cannot use, so only the session of the Azure CLI works here\. /);
   expect(said.textContent).toMatch(/ For that, run “az login” on this computer first\. Strongroom talks to Azure, and asks GitHub whether there is a newer version\.$/);
   expect(document.body.textContent).not.toMatch(/sign-in page|works as well/);
+  // What cannot work is not what the page puts first: the Azure CLI is, and the browser is off and says why.
+  const browser = screen.getByRole("button", { name: "Sign in with your browser" });
+  expect(browser.getAttribute("aria-disabled")).toBe("true");
+  expect(browser.title).toBe("Your organization's rules name an app that Strongroom cannot use.");
+  expect(browser.className).not.toContain("primary");
+  expect(screen.getByRole("button", { name: "Use the Azure CLI" }).className).toContain("primary");
+  await user.click(browser);
+  expect(go.SignIn).not.toHaveBeenCalled();
 });
 
 test("where the organization's app can be used, the page for signing in names it", async () => {
@@ -250,6 +258,8 @@ test("where the organization's app can be used, the page for signing in names it
   start();
   expect((await screen.findByText(/Microsoft's own sign-in page/)).textContent).toContain(`The browser opens Microsoft's own sign-in page, for your company's app ${theirs.appId}. If you have run “az login”`);
   expect(document.body.textContent).not.toMatch(/cannot use/);
+  expect(screen.getByRole("button", { name: "Sign in with your browser" }).className).toContain("primary");
+  expect(screen.getByRole("button", { name: "Sign in with your browser" }).getAttribute("aria-disabled")).toBeNull();
   // An ID that breaks in the middle is hard to compare, so it stays in one piece.
   expect(screen.getByText(theirs.appId).className).toBe("whole");
 });
