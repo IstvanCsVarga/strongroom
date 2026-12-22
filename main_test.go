@@ -95,3 +95,19 @@ func TestEverySignalAsksToQuit(t *testing.T) {
 		t.Errorf("asked to quit %d times after 3 signals", asked)
 	}
 }
+
+// What the app does last is asked for when Wails quits, and again when the loop
+// of the window has ended. It happens once: a new version is not to be
+// installed twice.
+func TestTheEndComesOnce(t *testing.T) {
+	ended := 0
+	end := once(func() { ended++ })
+	if ended != 0 {
+		t.Error("it has ended before anybody asked")
+	}
+	end()
+	end()
+	if ended != 1 {
+		t.Errorf("it has ended %d times", ended)
+	}
+}

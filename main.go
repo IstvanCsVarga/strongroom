@@ -62,6 +62,7 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 	}
 	o.ShowTheme = func() { showTheme() }
 	service := app.New(o)
+	last := once(o.Close)
 
 	wails = application.New(application.Options{
 		Name:        "Strongroom",
@@ -87,7 +88,7 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 		DisableDefaultSignalHandler: true,
 		// Quitting would cut off a secret that is on its way to Azure.
 		ShouldQuit: func() bool { return app.MayQuit(service) },
-		OnShutdown: o.Close,
+		OnShutdown: last,
 		Mac:        application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
 		Linux:      application.LinuxOptions{ApplicationID: id}, // also the name of its icon
 		Windows: application.WindowsOptions{
@@ -126,7 +127,9 @@ func run(o app.Options, page fs.FS, board clipboard.Board) error {
 		})
 	})
 	wails.Event.OnApplicationEvent(events.Common.ThemeChanged, func(*application.ApplicationEvent) { showTheme() })
-	return wails.Run()
+	err := wails.Run()
+	last()
+	return err
 }
 
 // quitOn asks to quit for each signal that comes, as the menu does. Strongroom
@@ -136,6 +139,13 @@ func quitOn(signals <-chan os.Signal, quit func()) {
 		quit()
 	}
 }
+
+// once makes it safe to ask twice for what the app does last. Wails asks for
+// it when it quits, and run asks when the loop of the window has ended. On
+// Windows that loop ends by itself when the last window has closed, and Wails
+// does not ask then. Elsewhere both ask, and a new version is not to be
+// installed twice.
+func once(last func()) func() { return sync.OnceFunc(last) }
 
 // withoutWebView says what to do if Windows has no WebView2. Our installer
 // brings it, the package of the Microsoft Store does not.
