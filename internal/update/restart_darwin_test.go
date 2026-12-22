@@ -59,7 +59,7 @@ func (p played) play(program string) {
 		var r *Release
 		if r, err = u.Newer(context.Background(), p.Version); err == nil && r != nil {
 			if err = u.Prepare(context.Background(), r); err == nil {
-				u.StartAgain()
+				u.StartAgain(true)
 				u.Finish()
 			}
 		}

@@ -36,6 +36,7 @@ type connection struct {
 	look     Look                           // into all vaults: the last one, or the one that runs
 	found    []Found                        // what that has found
 	far      Progress                       // of a copy or an import of secrets: how far that has come
+	doing    string                         // what happens to those secrets, in a word: copied or imported
 	stop     bool                           // the user wants that to end
 	read     Progress                       // of a comparison of values: how far that has come
 }

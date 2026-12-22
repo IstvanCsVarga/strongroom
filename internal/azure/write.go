@@ -34,13 +34,15 @@ func (c *Client) CreateSecret(ctx context.Context, vault, name, value string, p 
 	if err != nil {
 		return Item{}, err
 	}
+	reading, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
 	for versions.More() {
-		page, err := versions.Next(ctx)
+		page, err := versions.Next(reading)
 		if p := Explain(err); p != nil && p.Reason == NotFound {
 			break
 		}
 		if err != nil {
-			return Item{}, err
+			return Item{}, late(reading, err)
 		}
 		if len(page) > 0 {
 			return Item{}, &finding{Exists, fmt.Sprintf("%s already has a secret named %s", vault, name)}
@@ -182,9 +184,11 @@ func (c *Client) CopySecret(ctx context.Context, from, name, to, as string) (Ite
 	if err := cmp.Or(CheckItem(name, ""), CheckVault(to), CheckItem(as, "")); err != nil {
 		return Item{}, err
 	}
-	secret, now, err := v.read(ctx, name, "")
+	reading, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	secret, now, err := v.read(reading, name, "")
 	if err != nil {
-		return Item{}, &NotRead{Err: err}
+		return Item{}, &NotRead{Err: late(reading, err)}
 	}
 	if now.Managed {
 		return Item{}, &NotRead{fmt.Errorf("%s belongs to a certificate, and Strongroom does not copy those", name), true}
@@ -196,6 +200,24 @@ func gone(vault, name string) error {
 	return &finding{NotFound, name + " is not in " + vault + " any more"}
 }
 
+// patience is how long Azure has for a secret that is saved, and for each
+// thing that CreateSecret and CopySecret read before that. It answers within
+// seconds, and the connection gives up if no answer begins within a minute. But
+// an answer that has begun can stall, and nothing else would end that: a copy
+// and an import do not give up on a secret that is on its way, and they end
+// between two secrets only.
+const patience = 2 * time.Minute
+
+// late is for the error of something that was read before a change, and the
+// context that has given it patience. If that is over, Azure has not answered.
+// Nothing was sent that changes anything, so this is not for unsure.
+func late(ctx context.Context, err error) error {
+	if err != nil && ctx.Err() == context.DeadlineExceeded {
+		return &finding{Unreachable, "Azure did not answer in time, so the change was not sent"}
+	}
+	return err
+}
+
 // set adds a version, and the secret if there is none with that name.
 func (c *Client) set(ctx context.Context, vault, name, value string, p Properties, tags map[string]*string) (Item, error) {
 	v, err := c.open(vault)
@@ -205,7 +227,8 @@ func (c *Client) set(ctx context.Context, vault, name, value string, p Propertie
 	if err := CheckItem(name, ""); err != nil {
 		return Item{}, err
 	}
-	change := once(ctx)
+	change, cancel := context.WithTimeout(once(ctx), patience)
+	defer cancel()
 	made, err := v.secrets.SetSecret(change, name, azsecrets.SetSecretParameters{
 		Value: &value, ContentType: &p.ContentType, Tags: tags,
 		SecretAttributes: &azsecrets.SecretAttributes{Enabled: &p.Enabled, Expires: p.Expires, NotBefore: p.NotBefore},
@@ -351,6 +374,8 @@ func unsure(ctx context.Context, err error) error {
 	message, network := "the change was sent, but no answer to it could be read", false
 	var answer *azcore.ResponseError
 	switch {
+	case ctx.Err() == context.DeadlineExceeded: // the end that set gives a change
+		message = "the change was sent, but the answer to it did not end in time"
 	case errors.Is(err, egress.ErrWebPage):
 		message, network = p.Message, true
 	case errors.As(err, &answer) && errorCode(err) == "":

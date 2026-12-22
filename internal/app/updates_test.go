@@ -42,8 +42,8 @@ func (p *page) Prepare(ctx context.Context, r *update.Release) error {
 	return p.broken
 }
 
-func (p *page) Discard()    { p.ready = ""; p.discarded++ }
-func (p *page) StartAgain() { p.again = true }
+func (p *page) Discard()              { p.ready = ""; p.discarded++ }
+func (p *page) StartAgain(again bool) { p.again = again }
 
 func (p *page) Finish() string {
 	version := p.ready

@@ -21,8 +21,8 @@ type Updates interface {
 	// Prepare gets a release ready, and Discard drops it.
 	Prepare(ctx context.Context, r *update.Release) error
 	Discard()
-	// StartAgain has Finish start the app once more.
-	StartAgain()
+	// StartAgain tells whether Finish is to start the app once more.
+	StartAgain(again bool)
 	// Finish installs what is ready, and returns the version of that.
 	Finish() string
 }
@@ -161,7 +161,7 @@ func (s *Service) Restart() error {
 	if !s.known.Ready {
 		return s.fail(nil, errors.New("there is nothing to install"))
 	}
-	s.o.Updates.StartAgain()
+	s.o.Updates.StartAgain(true)
 	s.o.Quit()
 	return nil
 }
