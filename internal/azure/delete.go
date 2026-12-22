@@ -2,6 +2,7 @@ package azure
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -252,16 +253,45 @@ func deletedCertificate(p *azcertificates.DeletedCertificateProperties) (Deleted
 	return deletedItem((*string)(p.ID), nil, p.DeletedDate, p.ScheduledPurgeDate, value(p.Attributes).RecoveryLevel)
 }
 
+// Azure sends 25 deleted things to a page, as it does with secrets, so this
+// many pages are a million of them, which no vault keeps. The number only
+// keeps a list that goes on and on from keeping whoever reads it, and a
+// change that waits for it.
+const maxDeletedPages = 40000
+
+// noEnd is the error of a list of deleted things that went on after the last
+// page that it may have.
+type noEnd struct{ said string }
+
+func (e *noEnd) Error() string { return e.said }
+
+// Endless tells whether an error is that a list of deleted things did not
+// end. Whoever goes on without a list that a vault does not have can tell
+// that from a vault whose list goes on and on, as from one that says nothing.
+func Endless(err error) bool {
+	var endless *noEnd
+	return errors.As(err, &endless)
+}
+
 // deleted reads every page of what is deleted. With a context from ForChange
-// each page has two minutes. Azure's answer is a list, an empty one where
+// each page has two minutes. The list has maxDeletedPages pages at most: of
+// names it in the error of one that goes on, as in "the deleted secrets of
+// myvault". Azure's answer is a list, an empty one where
 // nothing is deleted, and each entry says what it is about. The SDK also takes
 // an answer without a list, and an entry that says nothing: unread tells that
 // there was one, so that what came back does not say what is deleted. What
 // belonged to a certificate is left out, which is no such entry.
-func deleted[P, T any](ctx context.Context, path string, pages *runtime.Pager[P], items func(P) []*T, item func(*T) (DeletedItem, bool)) (all []DeletedItem, unread bool, err error) {
+func deleted[P, T any](ctx context.Context, path, of string, pages *runtime.Pager[P], items func(P) []*T, item func(*T) (DeletedItem, bool)) (all []DeletedItem, unread bool, err error) {
 	all = []DeletedItem{}
 	ctx = context.WithValue(ctx, pathKey{}, path)
-	for pages.More() {
+	for n := 0; pages.More(); n++ {
+		if n == maxDeletedPages {
+			said := "the list of " + of + " did not end"
+			if ctx.Value(forChangeKey{}) != nil {
+				said += ", so nothing was changed"
+			}
+			return nil, false, &noEnd{said}
+		}
 		page, err := inTime(ctx, pages.NextPage)
 		if err != nil {
 			return nil, false, err
@@ -300,16 +330,16 @@ func (c *Client) deletedItems(ctx context.Context, vault string, kind Kind) (all
 	if err != nil {
 		return nil, false, err
 	}
-	path := "/deleted" + string(kind) + "s"
+	path, of := "/deleted"+string(kind)+"s", "the deleted "+string(kind)+"s of "+vault
 	switch kind {
 	case Secret:
-		return deleted(ctx, path, v.secrets.NewListDeletedSecretPropertiesPager(nil), func(p azsecrets.ListDeletedSecretPropertiesResponse) []*azsecrets.DeletedSecretProperties {
+		return deleted(ctx, path, of, v.secrets.NewListDeletedSecretPropertiesPager(nil), func(p azsecrets.ListDeletedSecretPropertiesResponse) []*azsecrets.DeletedSecretProperties {
 			return p.Value
 		}, deletedSecret)
 	case Key:
-		return deleted(ctx, path, v.keys.NewListDeletedKeyPropertiesPager(nil), func(p azkeys.ListDeletedKeyPropertiesResponse) []*azkeys.DeletedKeyProperties { return p.Value }, deletedKey)
+		return deleted(ctx, path, of, v.keys.NewListDeletedKeyPropertiesPager(nil), func(p azkeys.ListDeletedKeyPropertiesResponse) []*azkeys.DeletedKeyProperties { return p.Value }, deletedKey)
 	case Certificate:
-		return deleted(ctx, path, v.certificates.NewListDeletedCertificatePropertiesPager(nil), func(p azcertificates.ListDeletedCertificatePropertiesResponse) []*azcertificates.DeletedCertificateProperties {
+		return deleted(ctx, path, of, v.certificates.NewListDeletedCertificatePropertiesPager(nil), func(p azcertificates.ListDeletedCertificatePropertiesResponse) []*azcertificates.DeletedCertificateProperties {
 			return p.Value
 		}, deletedCertificate)
 	}

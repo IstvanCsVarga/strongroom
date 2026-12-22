@@ -1157,6 +1157,163 @@ func TestAStopWhileTheFirstListOfVaultsIsRead(t *testing.T) {
 	}
 }
 
+// The list of what is deleted in a vault has an end as well. A copy and an
+// import go on without that list where a vault has none for the user, because
+// Azure refuses a name that is taken there anyway. A list that goes on and on
+// is another matter, as one that does not come in time is: it ends them before
+// anybody is asked, and a bring-back or a purge with them.
+func TestAChangeAfterAListOfDeletedSecretsThatDoesNotEnd(t *testing.T) {
+	const noEnd = "the list of the deleted secrets of %s did not end, so nothing was changed"
+	for what, tt := range map[string]struct {
+		vault string
+		run   func(*fixture, context.Context) (*Problem, error)
+	}{
+		"a copy": {"payments-dev", func(f *fixture, ctx context.Context) (*Problem, error) {
+			got, err := f.CopySecrets(ctx, "payments-prod", []string{"api-key-00"}, "payments-dev", "")
+			if err != nil || got == nil || got.Problem == nil || !reflect.DeepEqual(got, &Copied{Vault: "payments-dev", Problem: got.Problem}) {
+				return nil, fmt.Errorf("got %+v, %v", got, err)
+			}
+			return got.Problem, nil
+		}},
+		"an import": {"payments-prod", func(f *fixture, ctx context.Context) (*Problem, error) {
+			f.opens(t, "name,value\nnew-one,hunter2\n")
+			got, err := f.ImportSecrets(ctx, "payments-prod")
+			if told := (failure{}); got == nil && errors.As(err, &told) {
+				return told.Problem, nil
+			}
+			return nil, fmt.Errorf("got %+v, %v", got, err)
+		}},
+		"a bring-back": {"payments-prod", func(f *fixture, ctx context.Context) (*Problem, error) {
+			done, err := f.RecoverSecret(ctx, "payments-prod", "old-key")
+			if told := (failure{}); !done && errors.As(err, &told) {
+				return told.Problem, nil
+			}
+			return nil, fmt.Errorf("got %v, %v", done, err)
+		}},
+		"a purge": {"payments-prod", func(f *fixture, ctx context.Context) (*Problem, error) {
+			done, err := f.PurgeSecret(ctx, "payments-prod", "old-key")
+			if told := (failure{}); !done && errors.As(err, &told) {
+				return told.Problem, nil
+			}
+			return nil, fmt.Errorf("got %v, %v", done, err)
+		}},
+	} {
+		t.Run(what, func(t *testing.T) {
+			f := signedIn(t)
+			ctx, giveUp := context.WithCancel(t.Context())
+			defer giveUp()
+			pages := 0
+			f.azure.Change(func() {
+				f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+					if r.URL.Path != "/deletedsecrets" || r.Header.Get("Authorization") == "" {
+						return false
+					}
+					if pages++; pages > 45000 {
+						giveUp() // or the test would not end either
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"value":[],"nextLink":"https://` + r.Host + `/deletedsecrets?api-version=7.5&$skiptoken=1"}`))
+					return true
+				}
+			})
+			p, err := tt.run(f, ctx)
+			if err != nil || p.Reason != azure.Other || p.Message != fmt.Sprintf(noEnd, tt.vault) {
+				t.Errorf("got %+v, %v after %d pages", p, err, pages)
+			}
+			if len(f.questions) != 0 || len(f.changes()) != 0 {
+				t.Errorf("asked %+v, sent %v", f.questions, f.changes())
+			}
+		})
+	}
+}
+
+// A copy and an import read several lists before they ask, one after the
+// other, and a copy reads them once more after the yes. A stop is looked at
+// between two of them: whoever has asked for an end waits for the list that
+// is on its way, and for no other. Before the question that ends it without
+// one, and after the yes no secret was tried.
+func TestAStopBetweenTwoLists(t *testing.T) {
+	names := []string{"api-key-00", "api-key-01"}
+	nothing := func(got any, err error) error {
+		if !reflect.ValueOf(got).IsNil() || err != nil {
+			return fmt.Errorf("got %+v, %v", got, err)
+		}
+		return nil
+	}
+	copied := func(f *fixture, ctx context.Context) (*Copied, error) {
+		return f.CopySecrets(ctx, "payments-prod", names, "payments-dev", "")
+	}
+	const vaults, prod, dev = "management /providers/Microsoft.ResourceGraph/resources", "payments-prod /secrets", "payments-dev /secrets"
+	for what, tt := range map[string]struct {
+		run   func(*fixture, context.Context) error
+		at    string // the list during which the stop comes
+		nth   int    // and which time it is read
+		asked int    // questions before that
+	}{
+		"a copy, whether the window may reach the vault": {func(f *fixture, ctx context.Context) error { return nothing(copied(f, ctx)) }, vaults, 1, 0},
+		"a copy, the vaults that Azure lists":            {func(f *fixture, ctx context.Context) error { return nothing(copied(f, ctx)) }, vaults, 2, 0},
+		"a copy, where they are":                         {func(f *fixture, ctx context.Context) error { return nothing(copied(f, ctx)) }, prod, 1, 0},
+		"a copy, where they go":                          {func(f *fixture, ctx context.Context) error { return nothing(copied(f, ctx)) }, dev, 1, 0},
+		"a copy after the yes, where they are": {func(f *fixture, ctx context.Context) error {
+			if got, err := copied(f, ctx); err != nil || !reflect.DeepEqual(got, &Copied{Rest: names}) {
+				return fmt.Errorf("got %+v, %v", got, err)
+			}
+			return nil
+		}, prod, 2, 1},
+		"a copy after the yes, where they go": {func(f *fixture, ctx context.Context) error {
+			if got, err := copied(f, ctx); err != nil || !reflect.DeepEqual(got, &Copied{Rest: names}) {
+				return fmt.Errorf("got %+v, %v", got, err)
+			}
+			return nil
+		}, dev, 2, 1},
+		"an import, the list": {func(f *fixture, ctx context.Context) error {
+			return nothing(f.ImportSecrets(ctx, "payments-prod"))
+		}, prod, 1, 0},
+		"a deletion, whether the window may reach the vault": {func(f *fixture, ctx context.Context) error {
+			return nothing(f.DeleteSecrets(ctx, "payments-prod", names))
+		}, vaults, 1, 0},
+	} {
+		t.Run(what, func(t *testing.T) {
+			f := signedIn(t)
+			f.opens(t, "name,value\nnew-one,hunter2\n")
+			times, stopped := 0, false
+			var after []string // what was asked of Azure once the stop had come
+			f.azure.Change(func() {
+				f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+					if r.Header.Get("Authorization") == "" {
+						return false
+					}
+					list := strings.SplitN(r.Host, ".", 2)[0] + " " + r.URL.Path
+					first := r.URL.Query().Get("$skiptoken") == "" && r.URL.Query().Get("$skipToken") == ""
+					switch {
+					case list == tt.at && !first: // the rest of the list that was on its way is read
+					case list != tt.at && stopped:
+						after = append(after, list)
+					case list != tt.at:
+					case times+1 == tt.nth:
+						f.StopCreating()
+						times, stopped = times+1, true
+					case stopped:
+						after = append(after, list+", once more")
+					default:
+						times++
+					}
+					return false
+				}
+			})
+			if err := tt.run(f, t.Context()); err != nil {
+				t.Error(err)
+			}
+			if !stopped || len(after) != 0 {
+				t.Errorf("the stop came %t, and Azure was still asked for %q", stopped, after)
+			}
+			if len(f.questions) != tt.asked || len(f.changes()) != 0 {
+				t.Errorf("asked %+v, sent %v", f.questions, f.changes())
+			}
+		})
+	}
+}
+
 // Azure is asked for its list of vaults by one call at a time, and a call
 // that needs the list meanwhile waits for that one. A call that the window
 // gives up on while it waits ends then, and not when Azure answers the other

@@ -291,15 +291,63 @@ func TestAListOfSecretsThatDoesNotEnd(t *testing.T) {
 	}
 }
 
+// The list of what is deleted in a vault has pages as well, and an end in the
+// same way: after more pages than any vault keeps deleted things for, it is
+// an error for whoever reads it, which says that the list did not end and, to
+// what is about to change something, that nothing was changed.
+func TestAListOfDeletedThingsThatDoesNotEnd(t *testing.T) {
+	for name, tt := range map[string]struct {
+		kind Kind
+		read func(context.Context) context.Context
+		says string
+	}{
+		"secrets, for the window":  {Secret, func(ctx context.Context) context.Context { return ctx }, "the list of the deleted secrets of myvault did not end"},
+		"secrets, for a change":    {Secret, ForChange, "the list of the deleted secrets of myvault did not end, so nothing was changed"},
+		"keys, for a change":       {Key, ForChange, "the list of the deleted keys of myvault did not end, so nothing was changed"},
+		"certificates, for a look": {Certificate, func(ctx context.Context) context.Context { return ctx }, "the list of the deleted certificates of myvault did not end"},
+	} {
+		az := fakeazure.New(vault("myvault"))
+		ctx, giveUp := context.WithCancel(t.Context())
+		pages, path := 0, "/deleted"+string(tt.kind)+"s"
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" || r.URL.Path != path {
+				return false
+			}
+			if pages++; pages > maxDeletedPages+10 {
+				giveUp() // or the test would not end either
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"value":[],"nextLink":"https://myvault.vault.azure.net` + path + `?api-version=7.5&$skiptoken=1"}`))
+			return true
+		}
+		client, _ := connect(az)
+		got, err := client.DeletedItems(tt.read(ctx), "myvault", tt.kind)
+		if p := Explain(err); got != nil || p == nil || p.Reason != Other || p.Message != tt.says || !Endless(err) || pages != maxDeletedPages {
+			t.Errorf("%s: got %d things and %+v after %d pages", name, len(got), p, pages)
+		}
+		giveUp()
+	}
+	// No other error is that of a list without an end.
+	if Endless(errLate) || Endless(nil) || Endless(context.Canceled) {
+		t.Error("another error passes for it")
+	}
+}
+
 // The end of those lists is for one that goes on and on. A list that has as
 // many pages as it may have, and says with the last one that none follows, is
 // read as a whole: the limit takes no page away from it.
 func TestAListThatEndsOnItsLastPageIsRead(t *testing.T) {
 	az := fakeazure.New(vault("myvault"))
-	vaults, secrets := 0, 0
+	vaults, secrets, deleted := 0, 0, 0
 	az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case r.Header.Get("Authorization") != "" && r.URL.Path == "/deletedsecrets":
+			more := `,"nextLink":"https://myvault.vault.azure.net/deletedsecrets?api-version=7.5&$skiptoken=1"`
+			if deleted++; deleted == maxDeletedPages {
+				more = ""
+			}
+			_, _ = w.Write([]byte(`{"value":[{"id":"https://myvault.vault.azure.net/secrets/d` + strconv.Itoa(deleted) + `","recoveryId":"https://myvault.vault.azure.net/deletedsecrets/d` + strconv.Itoa(deleted) + `"}]` + more + `}`))
 		case strings.Contains(r.URL.Path, "ResourceGraph"):
 			more := `,"$skipToken":"more"`
 			if vaults++; vaults == maxVaultPages {
@@ -326,6 +374,9 @@ func TestAListThatEndsOnItsLastPageIsRead(t *testing.T) {
 	}
 	if got, err := client.Secrets(t.Context(), "myvault"); err != nil || len(got) != maxSecretPages || secrets != maxSecretPages {
 		t.Errorf("got %d secrets and %v after %d pages", len(got), err, secrets)
+	}
+	if got, err := client.DeletedItems(ForChange(t.Context()), "myvault", Secret); err != nil || len(got) != maxDeletedPages || deleted != maxDeletedPages {
+		t.Errorf("got %d deleted secrets and %v after %d pages", len(got), err, deleted)
 	}
 }
 
