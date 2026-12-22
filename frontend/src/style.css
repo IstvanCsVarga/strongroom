@@ -407,6 +407,35 @@ button.quiet:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The name of a subscription folds its vaults away. The button is as high as
+   a line of text, so nothing moves when a search puts the plain name there. */
+.vaults h3 button {
+  display: flex;
+  width: 100%;
+  height: auto;
+  padding: 0;
+  gap: 4px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+}
+.vaults h3 button:hover {
+  color: var(--text);
+}
+.vaults h3 button span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+.vaults h3 button .icon {
+  margin-right: 0;
+  transition: transform 150ms;
+}
+.vaults h3 button[aria-expanded="false"] .icon {
+  transform: rotate(-90deg);
+}
 .vault {
   display: flex;
   align-items: center;

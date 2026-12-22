@@ -290,3 +290,37 @@ func TestAComparisonInTheDemo(t *testing.T) {
 		t.Errorf("after the copy: %+v, %v", values, err)
 	}
 }
+
+// "My list of vaults is too long." Whoever tries the demo can fold subscriptions
+// away: three of them have more than one vault, and Go keeps each one.
+func TestFoldingInTheDemo(t *testing.T) {
+	settings, err := store.Open(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := demo.Azure()
+	made.Delay = 0
+	s := app.New(app.Options{Auth: &demo.Auth{}, HTTP: egress.New(made), Store: settings, Demo: true})
+	state := s.Start(t.Context())
+	vaults, err := s.Vaults(t.Context())
+	if err != nil {
+		t.Fatalf("no vaults for %+v: %v", state, err)
+	}
+	in := map[string]int{}
+	for _, v := range vaults {
+		in[v.SubscriptionID]++
+	}
+	several := 0
+	for subscription, vaults := range in {
+		if vaults < 2 {
+			continue
+		}
+		several++
+		if err := s.SetFolded(subscription, true); err != nil {
+			t.Errorf("a subscription with %d vaults stays open: %v", vaults, err)
+		}
+	}
+	if folded := s.Settings().Folded[string(state.Tenant)]; several < 3 || len(folded) != several {
+		t.Errorf("%d subscriptions have more than one vault, and %d are folded away: %v", several, len(folded), in)
+	}
+}

@@ -1,10 +1,13 @@
 package store
 
 import (
+	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -99,10 +102,72 @@ func TestPinsIgnoreCaseAndDuplicates(t *testing.T) {
 	}
 }
 
+// What is folded away in one tenant says nothing about another one, and a
+// subscription is there once.
+func TestFoldedSubscriptions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s, _ := Open(path)
+	same := func(got, want map[string][]string) bool {
+		return got != nil && maps.EqualFunc(got, want, slices.Equal[[]string])
+	}
+	if got := s.Get().Folded; !same(got, map[string][]string{}) {
+		t.Errorf("starts with %v", got)
+	}
+	for _, fold := range [][2]string{{"contoso", "production"}, {"contoso", "staging"}, {"contoso", "PRODUCTION"}, {"fabrikam", "production"}} {
+		if err := s.SetFolded(fold[0], fold[1], true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := map[string][]string{"contoso": {"staging", "PRODUCTION"}, "fabrikam": {"production"}}
+	if got := s.Get().Folded; !same(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	if again, err := Open(path); err != nil || !same(again.Get().Folded, want) {
+		t.Errorf("got %v, %v after a restart, want %v", again.Get().Folded, err, want)
+	}
+
+	got := s.Get().Folded
+	got["contoso"][0], got["lab"] = "changed", []string{"production"}
+	if got := s.Get().Folded; !same(got, want) {
+		t.Errorf("caller changed the stored settings to %v", got)
+	}
+
+	// A tenant with nothing folded leaves nothing behind.
+	if err := errors.Join(s.SetFolded("contoso", "Staging", false), s.SetFolded("fabrikam", "production", false), s.SetFolded("lab", "production", false)); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := s.Get().Folded, map[string][]string{"contoso": {"PRODUCTION"}}; !same(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// However many subscriptions somebody folds away, the file stays small. The
+// ones that were folded longest ago are shown again.
+func TestFoldedSubscriptionsAreFew(t *testing.T) {
+	s, _ := Open(filepath.Join(t.TempDir(), "settings.json"))
+	var many []string
+	for i := range MaxFolded {
+		many = append(many, strconv.Itoa(i))
+	}
+	if err := s.Update(func(v *Settings) { v.Folded["contoso"] = many }); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(s.SetFolded("contoso", "one more", true), s.SetFolded("fabrikam", "another", true)); err != nil {
+		t.Fatal(err)
+	}
+	got := s.Get().Folded
+	if kept := got["contoso"]; len(kept) != 500 || kept[0] != "1" || kept[499] != "one more" {
+		t.Errorf("kept %d of %d, want the newest 500", len(kept), MaxFolded+1)
+	}
+	if len(got["fabrikam"]) != 1 {
+		t.Errorf("the other tenant has %v", got["fabrikam"])
+	}
+}
+
 // People edit this file by hand, and old versions may have written it.
 func TestOddValuesBecomeDefaults(t *testing.T) {
 	for _, content := range []string{
-		`{"theme":"purple","clipboardSeconds":-5,"pins":null,"signIn":"carrier pigeon","updates":"sometimes"}`,
+		`{"theme":"purple","clipboardSeconds":-5,"pins":null,"folded":null,"signIn":"carrier pigeon","updates":"sometimes"}`,
 		`{"clipboardSeconds":99999999999}`, `{}`, `null`,
 	} {
 		path := filepath.Join(t.TempDir(), "settings.json")
@@ -113,7 +178,7 @@ func TestOddValuesBecomeDefaults(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := s.Get(); got.Theme != "system" || got.ClipboardSeconds != 30 || got.Pins == nil || got.SignIn != "" || got.Updates != "tell" {
+		if got := s.Get(); got.Theme != "system" || got.ClipboardSeconds != 30 || got.Pins == nil || got.Folded == nil || got.SignIn != "" || got.Updates != "tell" {
 			t.Errorf("%s gave %+v", content, got)
 		}
 	}

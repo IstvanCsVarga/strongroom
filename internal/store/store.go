@@ -22,6 +22,9 @@ type Settings struct {
 	ClipboardSeconds int    `json:"clipboardSeconds"` // 0 means never clear it
 	// Pins are vault names. Azure makes sure a name exists only once.
 	Pins []string `json:"pins"`
+	// Folded are the subscriptions whose vaults the list of vaults leaves out,
+	// by the ID of their tenant.
+	Folded map[string][]string `json:"folded"`
 	// Columns are those of a vault's list after the name, in their order.
 	Columns []string `json:"columns"`
 	// Opened are vaults that Azure does not list and that the user still wanted
@@ -43,6 +46,10 @@ const SignedOut = "none"
 // MaxClipboardSeconds is the longest a secret can be set to stay, other than
 // forever.
 const MaxClipboardSeconds = 3600
+
+// MaxFolded is how many folded subscriptions are kept for a tenant. Each one
+// takes a click, so nobody gets there by hand.
+const MaxFolded = 500
 
 var Themes = []string{"system", "light", "dark"}
 
@@ -179,10 +186,31 @@ func (st *Store) SetPinned(vault string, pinned bool) error {
 	})
 }
 
+// SetFolded adds or removes a subscription of a tenant. Of more than MaxFolded,
+// it drops the ones that were added first.
+func (st *Store) SetFolded(tenant, subscription string, folded bool) error {
+	return st.Update(func(s *Settings) {
+		list := slices.DeleteFunc(s.Folded[tenant], func(f string) bool { return strings.EqualFold(f, subscription) })
+		if folded {
+			list = append(list, subscription)
+		}
+		if len(list) == 0 {
+			delete(s.Folded, tenant)
+			return
+		}
+		s.Folded[tenant] = list[max(0, len(list)-MaxFolded):]
+	})
+}
+
 func clone(s Settings) Settings {
 	s.Pins = append([]string{}, s.Pins...)
 	s.Columns = append([]string{}, s.Columns...)
 	s.Opened = append([]string{}, s.Opened...)
+	folded := make(map[string][]string, len(s.Folded))
+	for tenant, subscriptions := range s.Folded {
+		folded[tenant] = slices.Clone(subscriptions)
+	}
+	s.Folded = folded
 	s.Account = slices.Clone(s.Account)
 	return s
 }
