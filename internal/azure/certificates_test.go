@@ -200,7 +200,7 @@ func TestCreateCertificateChecksWhatIsAskedFor(t *testing.T) {
 	}
 	for _, cn := range []string{
 		"", " ", " a", "a ", "a,O=Evil", "a, b", "a+b", `a"b`, `a\b`, "a;b", "a=b", "a<b", "a>b", "#a", "a/b", strings.Repeat("a", 65),
-		"a\nb", "a\tb", "a\x00b", "a\u202eb", "a\u200bb", "a\ufe0fb", "a\u2800b", "a\xffb",
+		"a\nb", "a\tb", "a\x00b", "a\u202eb", "a\u200bb", "a\ufe0fb", "a\u2800b", "a\xffb", "\U00013441",
 	} {
 		bad["common name"] = append(bad["common name"], wanted(func(s *CertificateSpec) { s.CommonName = cn }))
 	}

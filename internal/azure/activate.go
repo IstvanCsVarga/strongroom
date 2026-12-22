@@ -124,9 +124,10 @@ var (
 // itself. That is what Go does not call printable, such as a line break or a
 // mark that turns the text around. Go calls some printable that nobody sees
 // either: the fillers that Unicode lists as ignorable, the marks that only
-// say how the character before them is drawn, and the blank of Braille.
+// say how the character before them is drawn, the blank of Braille, and the
+// two blanks among the Egyptian hieroglyphs, which count as letters.
 func hidden(r rune) bool {
-	return !unicode.IsPrint(r) || r == '\u2800' || unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+	return !unicode.IsPrint(r) || r == '\u2800' || r == '\U00013441' || r == '\U00013442' || unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
 }
 
 // Shown tells whether a text that somebody else has written can be in a

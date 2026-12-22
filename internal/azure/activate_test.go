@@ -597,6 +597,8 @@ func TestShown(t *testing.T) {
 		"and another":               "\u1160",
 		"a filler of half width":    "\uffa0",
 		"the blank of Braille":      "\u2800",
+		"a blank hieroglyph":        "\U00013441",
+		"half a blank one":          "Reader\U00013442",
 		"a joiner of graphemes":     "a\u034f",
 		"a variation selector":      "a\ufe0f",
 		"a later one":               "\U000e0100",
