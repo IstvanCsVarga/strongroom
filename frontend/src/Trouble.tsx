@@ -183,6 +183,9 @@ type TroubleProps = {
   says?: Pick<Help, "title" | "text">;
 };
 
+/** Closed is what a vault has for a value that it refuses for lack of a role: a role to activate, or what the refusal means while one is on its way. */
+export type Closed = Pick<TroubleProps, "first" | "says">;
+
 export function Trouble({ problem, vault = "", change, role, kind, name, fix, first, retry, says }: TroubleProps) {
   const { title, text, action = fix } = { ...help(problem, vault, useContext(AppContext), change, role, kind, name), ...says };
   return (

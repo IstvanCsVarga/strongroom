@@ -12,7 +12,7 @@ import { asks, Menu, pointer, under, type At } from "./Menu";
 import { SettingsDialog } from "./SettingsDialog";
 import { Sidebar } from "./Sidebar";
 import { TenantDialog } from "./TenantDialog";
-import { VaultView, type Goal } from "./VaultView";
+import { soon, VaultView, type Goal } from "./VaultView";
 
 const scrollTo = (tab: HTMLElement | null) => tab?.scrollIntoView({ block: "nearest", inline: "nearest" });
 
@@ -33,6 +33,19 @@ export function Workspace({ notices }: { notices: ReactNode }) {
   const [copied, setCopied] = useState({ to: "", times: 0 }); // the vault that secrets were copied to last
   const [compared, compare] = useState(""); // the vault that is compared from the list of vaults
   const [menu, setMenu] = useState<{ tab: string; at: At } | null>(null); // of a tab
+  // Until when Azure can take to act on a role that reads values, which the user has got for a vault. The role is
+  // theirs whether the vault's tab is open or not, so this is kept here. It goes with all of the workspace when
+  // somebody signs out, or when the session changes to another account or tenant.
+  const [due, setDue] = useState<Record<string, number>>({});
+  // A copy that Azure has refused in that time is refused for that, as far as anybody knows. The bar with the
+  // clipboard is told so here, and not by the vault: it is true whichever vault is in view, and when the tab of
+  // this one is closed.
+  const awaited = app.uncopied && app.uncopied.at < (due[app.uncopied.vault] ?? 0) ? app.uncopied.vault : "";
+  useEffect(() => {
+    if (!awaited) return;
+    app.explain(awaited, { says: soon });
+    return () => app.explain(awaited);
+  }, [awaited]);
   const search = useRef<HTMLInputElement>(null);
   const inView = useRef(active); // for what is called long after it was made
   inView.current = active;
@@ -159,6 +172,8 @@ export function Workspace({ notices }: { notices: ReactNode }) {
               room={wide - width}
               visits={visits}
               goal={goal?.vault === tab ? goal : null}
+              due={due[tab] ?? 0}
+              delay={(until) => setDue((old) => ({ ...old, [tab]: until }))}
             />
           ))}
           {/* The dialog that an open vault has a button for. It is a vault's dialog as that one is, so it is in main with it. */}
