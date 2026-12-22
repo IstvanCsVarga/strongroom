@@ -67,6 +67,13 @@ type OwnPolicy struct {
 	send   map[string][]string // what it had and what is new, by kind
 }
 
+// policyEntry is what Azure says about one entry of a vault's access policies.
+type policyEntry struct {
+	ObjectID    string              `json:"objectId"`
+	Application string              `json:"applicationId"`
+	Permissions map[string][]string `json:"permissions"`
+}
+
 // checked returns the ticks in wants, each once and in the order of the table.
 func checked(wants []Want) ([]Want, error) {
 	if len(wants) == 0 {
@@ -116,11 +123,7 @@ func (c *Client) OwnPolicy(ctx context.Context, v Vault, who auth.Account, wants
 		return OwnPolicy{}, late(looking, err)
 	}
 	p := is.Properties
-	var entries []struct {
-		ObjectID    string              `json:"objectId"`
-		Application string              `json:"applicationId"`
-		Permissions map[string][]string `json:"permissions"`
-	}
+	var entries []policyEntry
 	switch {
 	// As in Protection: without the name the answer is not Azure's or not all of
 	// it, and would read as a vault that nobody has a policy for.
