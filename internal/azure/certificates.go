@@ -166,10 +166,11 @@ func (c *Client) CreateCertificate(ctx context.Context, vault string, spec Certi
 	if err := v.free(ctx, vault, spec.Name, "made"); err != nil {
 		return Creation{}, err
 	}
-	if err := c.begin(ctx, vault, spec.Name, policyFor(spec)); err != nil {
+	request, err := c.begin(ctx, vault, spec.Name, policyFor(spec))
+	if err != nil {
 		return Creation{}, err
 	}
-	return v.follow(ctx, vault, spec.Name)
+	return v.follow(ctx, vault, spec.Name, request)
 }
 
 // free has an error if the vault has a certificate of that name, and if Azure
@@ -207,22 +208,23 @@ func (v *vaultClient) free(ctx context.Context, vault, name, done string) error 
 }
 
 // begin sends the request for a new certificate, once. Azure's yes names the
-// request that it has taken, as pending says.
-func (c *Client) begin(ctx context.Context, vault, name string, p azcertificates.CreateCertificateParameters) error {
+// request that it has taken, as pending says, and has a number for it, which
+// begin returns.
+func (c *Client) begin(ctx context.Context, vault, name string, p azcertificates.CreateCertificateParameters) (string, error) {
 	v, err := c.open(vault)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := CheckItem(name, ""); err != nil {
-		return err
+		return "", err
 	}
 	change, cancel := context.WithTimeout(once(ctx), patience)
 	defer cancel()
 	taken, err := v.certificates.CreateCertificate(change, name, p, nil)
 	if err != nil {
-		return unsure(change, err)
+		return "", unsure(change, err)
 	}
-	return pending(vault, name, string(value(taken.ID)))
+	return value(taken.RequestID), pending(vault, name, string(value(taken.ID)))
 }
 
 // pending is for the ID in what Azure says about a certificate that it makes.
@@ -246,9 +248,11 @@ func pending(vault, name, id string) error {
 //
 // A busy Azure is asked again, and so is one that does not know the request
 // yet. A look that names another certificate, or none, is not Azure's word
-// about this one. After any other answer nobody looks again: it would stay
-// the same.
-func (v *vaultClient) follow(ctx context.Context, vault, name string) (Creation, error) {
+// about this one. Neither is a look that has another number than request,
+// which is the one of Azure's yes: it is about a request that somebody else
+// has made for a certificate of this name, before or after. After any other
+// answer nobody looks again: it would stay the same.
+func (v *vaultClient) follow(ctx context.Context, vault, name, request string) (Creation, error) {
 	waiting, stop := context.WithTimeout(ctx, patience)
 	defer stop()
 	now := Creation{State: InProgress}
@@ -257,7 +261,7 @@ func (v *vaultClient) follow(ctx context.Context, vault, name string) (Creation,
 		if p := Explain(err); p != nil {
 			return p.Reason != NotFound && !busy(err)
 		}
-		if pending(vault, name, string(value(op.ID))) != nil {
+		if pending(vault, name, string(value(op.ID))) != nil || value(op.RequestID) != request {
 			return false
 		}
 		// Microsoft writes the state of one that was stopped in both ways.

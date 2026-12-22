@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net/http"
 	"slices"
@@ -29,10 +30,16 @@ const (
 	Stalls  = "inProgress"
 )
 
+// RequestID is what the fake calls the nth request for a certificate that a
+// vault has taken, from 1 on. The real one makes up a number of that length
+// for each.
+func RequestID(n int) string { return fmt.Sprintf("%032x", n) }
+
 // making is a certificate that a vault was asked to make. It stays after the
 // certificate is there, as in the real one: whoever asks hears how it ended.
 type making struct {
 	name   string
+	id     string // of the request, as RequestID has it
 	policy wish
 	raw    map[string]any // the policy as it was asked for
 	looks  int
@@ -122,6 +129,8 @@ func (a *Azure) createCertificate(w http.ResponseWriter, r *http.Request) {
 	case p.Key.Kind == "EC" && slices.Contains(p.X509.Usage, "keyEncipherment"):
 		fail(w, http.StatusBadRequest, "BadParameter", "An EC key cannot be used for keyEncipherment.", "")
 	default:
+		v.asked++
+		m.id = RequestID(v.asked)
 		v.making = append(slices.DeleteFunc(v.making, func(old *making) bool { return strings.EqualFold(old.name, name) }), m)
 		reply(w, http.StatusAccepted, m.describe(v))
 	}
@@ -132,7 +141,7 @@ func (a *Azure) createCertificate(w http.ResponseWriter, r *http.Request) {
 // What a failed one and a stopped one say is a guess.
 func (m *making) describe(v *Vault) map[string]any {
 	at := "https://" + v.Name + ".vault.azure.net/certificates/" + m.name
-	answer := map[string]any{"id": at + "/pending", "issuer": map[string]any{"name": "Self"}, "cancellation_requested": m.status == Stopped, "status": m.status, "request_id": "9b1b1b8f1b0a4f0e8d2c5a6b7c8d9e0f"}
+	answer := map[string]any{"id": at + "/pending", "issuer": map[string]any{"name": "Self"}, "cancellation_requested": m.status == Stopped, "status": m.status, "request_id": m.id}
 	switch m.status {
 	case Stalls:
 		answer["status_details"] = "Pending certificate created. Certificate request is in progress. This may take some time based on the issuer provider. Please check again later."

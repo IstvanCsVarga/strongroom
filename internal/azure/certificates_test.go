@@ -393,7 +393,7 @@ func TestACertificateIsMadeInTheBackground(t *testing.T) {
 // its place can write anything there, so they are told as a text on one line
 // that has an end, without what nobody can see or what turns a text around.
 func TestWhyACertificateWasNotMade(t *testing.T) {
-	const id = `"id":"https://myvault.vault.azure.net/certificates/new/pending"`
+	id := `"id":"https://myvault.vault.azure.net/certificates/new/pending","request_id":"` + fakeazure.RequestID(1) + `"`
 	for name, tt := range map[string]struct {
 		answer string
 		want   string
@@ -427,29 +427,34 @@ func TestWhyACertificateWasNotMade(t *testing.T) {
 // A look can go wrong without saying anything about the certificate. A busy
 // Azure is asked again, and so is one that does not know of the request yet.
 // A look that says something about another certificate, or does not say what
-// it is about, is not Azure's word about this one. After a no that will stay
+// it is about, is not Azure's word about this one. Neither is a look at
+// another request for a certificate of this name: Azure numbers each request,
+// and its yes has said the number of this one. After a no that will stay
 // the same nobody looks again. Whatever the looks say, Azure has taken the
 // request, so the outcome is that it is making the certificate.
 func TestLooksAtACertificateThatIsBeingMade(t *testing.T) {
 	no := func(status int, code string) string {
 		return fmt.Sprintf(`%d {"error":{"code":%q,"message":"not now"}}`, status, code)
 	}
+	mine, theirs := `"request_id":"`+fakeazure.RequestID(1)+`"`, `"request_id":"`+fakeazure.RequestID(2)+`"`
 	for name, tt := range map[string]struct {
 		first []string // what the first looks get: a status and a body
 		want  Making
 		asked int
 	}{
-		"a busy Azure":                {[]string{no(http.StatusServiceUnavailable, "ServiceUnavailable"), no(http.StatusTooManyRequests, "Throttled")}, Made, 3},
-		"not known yet":               {[]string{no(http.StatusNotFound, "PendingCertificateNotFound")}, Made, 2},
-		"about another certificate":   {[]string{`200 {"id":"https://myvault.vault.azure.net/certificates/other/pending","status":"failed","status_details":"no"}`}, Made, 2},
-		"about another vault":         {[]string{`200 {"id":"https://other.vault.azure.net/certificates/new/pending","status":"cancelled"}`}, Made, 2},
-		"about the certificate":       {[]string{`200 {"id":"https://myvault.vault.azure.net/certificates/new","status":"completed"}`}, Made, 2},
-		"about nothing":               {[]string{`200 {"status":"completed"}`, `200 {}`, `200 null`}, Made, 4},
-		"a state that nobody knows":   {[]string{`200 {"id":"https://myvault.vault.azure.net/certificates/new/pending","status":"waiting"}`}, Made, 2},
-		"no state":                    {[]string{`200 {"id":"https://myvault.vault.azure.net/certificates/new/pending"}`}, Made, 2},
-		"stopped, with one l":         {[]string{`200 {"id":"https://myvault.vault.azure.net/certificates/new/pending","status":"canceled"}`}, Cancelled, 1},
-		"a no to who asks":            {[]string{no(http.StatusForbidden, "Forbidden")}, InProgress, 1},
-		"a page in place of the look": {[]string{`200 <html>hunter2</html>`}, InProgress, 1},
+		"a busy Azure":                 {[]string{no(http.StatusServiceUnavailable, "ServiceUnavailable"), no(http.StatusTooManyRequests, "Throttled")}, Made, 3},
+		"not known yet":                {[]string{no(http.StatusNotFound, "PendingCertificateNotFound")}, Made, 2},
+		"about another certificate":    {[]string{`200 {"id":"https://myvault.vault.azure.net/certificates/other/pending","status":"failed","status_details":"no"}`}, Made, 2},
+		"about another vault":          {[]string{`200 {"id":"https://other.vault.azure.net/certificates/new/pending","status":"cancelled"}`}, Made, 2},
+		"about the certificate":        {[]string{`200 {"id":"https://myvault.vault.azure.net/certificates/new","status":"completed"}`}, Made, 2},
+		"about nothing":                {[]string{`200 {"status":"completed"}`, `200 {}`, `200 null`}, Made, 4},
+		"a state that nobody knows":    {[]string{`200 {"id":"https://myvault.vault.azure.net/certificates/new/pending","status":"waiting"}`}, Made, 2},
+		"no state":                     {[]string{`200 {"id":"https://myvault.vault.azure.net/certificates/new/pending"}`}, Made, 2},
+		"stopped, with one l":          {[]string{`200 {"id":"https://myvault.vault.azure.net/certificates/new/pending","status":"canceled",` + mine + `}`}, Cancelled, 1},
+		"about another request":        {[]string{`200 {"id":"https://myvault.vault.azure.net/certificates/new/pending","status":"failed","status_details":"from before",` + theirs + `}`}, Made, 2},
+		"about a request of no number": {[]string{`200 {"id":"https://myvault.vault.azure.net/certificates/new/pending","status":"cancelled"}`, `200 {"id":"https://myvault.vault.azure.net/certificates/new/pending","status":"completed","request_id":""}`}, Made, 3},
+		"a no to who asks":             {[]string{no(http.StatusForbidden, "Forbidden")}, InProgress, 1},
+		"a page in place of the look":  {[]string{`200 <html>hunter2</html>`}, InProgress, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -629,7 +634,7 @@ func TestAzureRefusesACertificate(t *testing.T) {
 	} {
 		p := policyFor(wanted(nil))
 		change(p.CertificatePolicy)
-		err := client.begin(t.Context(), "myvault", "new", p)
+		_, err := client.begin(t.Context(), "myvault", "new", p)
 		var refused *azcore.ResponseError
 		if got := Explain(err); !errors.As(err, &refused) || refused.StatusCode != http.StatusBadRequest || refused.ErrorCode != "BadParameter" || got.Reason != Other {
 			t.Errorf("%s: got %v", name, err)

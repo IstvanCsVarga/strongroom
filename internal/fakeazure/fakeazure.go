@@ -119,6 +119,7 @@ type Vault struct {
 
 	changed time.Time // when its roles or its firewall changed
 	making  []*making // the certificates that it was asked to make
+	asked   int       // how many such requests it has taken
 }
 
 // Deleted is a secret that a vault still keeps.

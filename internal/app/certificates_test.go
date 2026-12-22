@@ -139,7 +139,7 @@ func TestCreateCertificateSaysWhatBecameOfIt(t *testing.T) {
 						if r.Header.Get("Authorization") == "" || !strings.HasSuffix(r.URL.Path, "/pending") {
 							return false
 						}
-						_ = json.NewEncoder(w).Encode(map[string]any{"id": "https://payments-prod.vault.azure.net/certificates/new-cert/pending", "status": "failed", "error": map[string]string{"code": "X", "message": tt.why}})
+						_ = json.NewEncoder(w).Encode(map[string]any{"id": "https://payments-prod.vault.azure.net/certificates/new-cert/pending", "request_id": fakeazure.RequestID(1), "status": "failed", "error": map[string]string{"code": "X", "message": tt.why}})
 						return true
 					}
 				}
