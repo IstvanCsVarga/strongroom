@@ -42,11 +42,12 @@ type Deletable struct {
 
 // NotChanged is the error for a secret that is there and stays as it is.
 // Nothing was sent for it. Managed says that it belongs to a certificate,
-// Already that it is as it was to become, and Meanwhile that it is not as the
-// list had it that the user was asked about.
+// Already that it is as it was to become, Meanwhile that it is not as the list
+// had it that the user was asked about, and Tied that nobody can tell which
+// of its versions is the current one.
 type NotChanged struct {
-	Err                         error
-	Managed, Already, Meanwhile bool
+	Err                               error
+	Managed, Already, Meanwhile, Tied bool
 }
 
 func (e *NotChanged) Error() string { return e.Err.Error() }

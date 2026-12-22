@@ -723,10 +723,10 @@ func TestEnable(t *testing.T) {
 }
 
 // Nothing is sent for a secret that is switched as wanted already, nor for
-// one that belongs to a certificate, and whoever switches several can tell
-// both from trouble. If the two newest versions are from the same second, only
-// a value would tell which of them is the current one, and switching the other
-// would look as if it had worked.
+// one that belongs to a certificate. If the two newest versions are from the
+// same second, only a value would tell which of them is the current one, and
+// switching the other would look as if it had worked. Whoever switches several
+// can tell each of the three from trouble, and goes on with the next secret.
 func TestEnableLeavesOthersAlone(t *testing.T) {
 	v := vault("myvault")
 	v.Secrets = []*fakeazure.Object{
@@ -737,21 +737,21 @@ func TestEnableLeavesOthersAlone(t *testing.T) {
 	az := fakeazure.New(v)
 	client, _ := connect(az)
 	for name, tt := range map[string]struct {
-		secret           string
-		on               bool
-		managed, already bool
+		secret string
+		on     bool
+		want   NotChanged
 	}{
-		"on already":      {"on", true, false, true},
-		"off already":     {"off", false, false, true},
-		"a certificate's": {"web", false, true, false},
+		"on already":          {"on", true, NotChanged{Already: true}},
+		"off already":         {"off", false, NotChanged{Already: true}},
+		"a certificate's":     {"web", false, NotChanged{Managed: true}},
+		"two newest versions": {"twins", false, NotChanged{Tied: true}},
 	} {
 		var stays *NotChanged
-		if err := client.Enable(t.Context(), "myvault", inList(tt.secret), tt.on); !errors.As(err, &stays) || stays.Managed != tt.managed || stays.Already != tt.already {
+		if err := client.Enable(t.Context(), "myvault", inList(tt.secret), tt.on); !errors.As(err, &stays) || *stays != (NotChanged{stays.Err, tt.want.Managed, tt.want.Already, tt.want.Meanwhile, tt.want.Tied}) {
 			t.Errorf("%s: got %v", name, err)
+		} else if tt.want.Tied && !strings.Contains(err.Error(), "same second") {
+			t.Errorf("%s: it says %q", name, err)
 		}
-	}
-	if err := client.Enable(t.Context(), "myvault", inList("twins"), false); err == nil || !strings.Contains(err.Error(), "same second") || errors.As(err, new(*NotChanged)) {
-		t.Errorf("two newest versions: got %v", err)
 	}
 	if p := Explain(client.Enable(t.Context(), "myvault", inList("nothing"), false)); p == nil || p.Reason != NotFound {
 		t.Errorf("got %+v", p)

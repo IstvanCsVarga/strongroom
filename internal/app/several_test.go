@@ -511,6 +511,32 @@ func TestSeveralSecretsThatChangeOnTheWay(t *testing.T) {
 	}
 }
 
+// If the two newest versions of a secret are from the same second, only a
+// value would tell which of them is the current one, so nothing is sent for
+// that secret. That is no trouble with Azure, and nothing about it is unclear:
+// the window says which secret it is, and the others are switched. A deletion
+// takes all versions, whichever is the current one.
+func TestSwitchesGoOnWhenNobodyCanTellTheCurrentVersion(t *testing.T) {
+	names := []string{"api-key-00", "api-key-01", "api-key-02"}
+	for name, want := range map[string]Changed{
+		"a deletion":    {Done: names},
+		"switching off": {Done: []string{"api-key-00", "api-key-02"}, Tied: names[1:2]},
+	} {
+		f := signedIn(t)
+		f.azure.Change(func() {
+			twins := f.vaults[0].Secrets[1].Versions
+			twins[0].Created = twins[1].Created
+		})
+		got, err := atOnce[name].do(f, t.Context(), names)
+		if err != nil || !reflect.DeepEqual(got, &want) || len(f.changes()) != len(want.Done) {
+			t.Errorf("%s: got %+v, %v, want %+v; sent %q", name, got, err, want, f.changes())
+		}
+		if text, err := json.Marshal(got); err != nil || len(want.Tied) > 0 && !strings.Contains(string(text), `"tied":["api-key-01"]`) {
+			t.Errorf("%s: the window gets %s, %v", name, text, err)
+		}
+	}
+}
+
 // It stops at the first trouble, and says which secret that is and which ones
 // were not tried. If Azure gave no clear answer, that one may have been
 // changed: nothing is sent for it again, and nothing for the next one. Whatever

@@ -17,6 +17,7 @@ type Changed struct {
 	Managed   []string `json:"managed"`   // a certificate's
 	Unkept    []string `json:"unkept"`    // not deleted, because they could not be brought back
 	Meanwhile []string `json:"meanwhile"` // not as the question had them any more, so left as they are
+	Tied      []string `json:"tied"`      // not switched: their two newest versions are from the same second, so nobody can tell which is the current one
 	Missing   []string `json:"missing"`   // not in the vault
 	Rest      []string `json:"rest"`      // not tried, because it has ended before
 	// Problem is why it has ended early, if it is not that the user wanted it
@@ -204,6 +205,8 @@ func (s *Service) several(ctx context.Context, vault string, names []string, how
 			done.Already = append(done.Already, name)
 		case stays != nil && stays.Meanwhile:
 			done.Meanwhile = append(done.Meanwhile, name)
+		case stays != nil && stays.Tied:
+			done.Tied = append(done.Tied, name)
 		case p.Reason == azure.NotFound:
 			done.Missing = append(done.Missing, name)
 		default:
