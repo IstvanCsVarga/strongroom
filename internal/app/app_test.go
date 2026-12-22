@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1478,6 +1479,49 @@ func TestSettings(t *testing.T) {
 	f = start(t, `{"pins":["not a vault"]}`)
 	if err := f.SetPinned("not a vault", false); err != nil || len(f.Settings().Pins) != 0 {
 		t.Errorf("cannot unpin: %v, %v", err, f.Settings().Pins)
+	}
+}
+
+// The window says how wide the user has made its panes. Go keeps a whole
+// number of pixels for a pane that there is, and only one that it can be.
+func TestWidths(t *testing.T) {
+	f := start(t, `{"paneWidths":{"details":360}}`)
+	type widths = map[string]int
+	same := func(panes widths) bool {
+		got := f.Settings()
+		return got.PaneWidths != nil && maps.Equal(got.PaneWidths, panes)
+	}
+	if !same(widths{"details": 360}) {
+		t.Errorf("starts with %+v", f.Settings())
+	}
+	if err := errors.Join(f.SetPaneWidth("sidebar", 320), f.SetPaneWidth("details", 0), f.SetPaneWidth("details", 0)); err != nil {
+		t.Fatal(err)
+	}
+	if !same(widths{"sidebar": 320}) || !strings.Contains(f.saved(t), `"sidebar": 320`) {
+		t.Errorf("got %+v, saved %s", f.Settings(), f.saved(t))
+	}
+	for name, limits := range store.PaneLimits {
+		if err := errors.Join(f.SetPaneWidth(name, limits[0]), f.SetPaneWidth(name, limits[1])); err != nil {
+			t.Errorf("%s cannot be as narrow or as wide as it can be: %v", name, err)
+		}
+		for _, bad := range []int{limits[0] - 1, limits[1] + 1, -limits[0], 1, math.MaxInt, math.MinInt} {
+			if err := f.SetPaneWidth(name, bad); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("between %d and %d pixels", limits[0], limits[1])) {
+				t.Errorf("%s of %d pixels: got %v", name, bad, err)
+			}
+		}
+	}
+	if len(store.PaneLimits) != 2 {
+		t.Errorf("there are limits for %d panes", len(store.PaneLimits))
+	}
+	for _, bad := range []string{"", "tabs", "Sidebar", "sidebar ", "tags", "paneWidths", "../sidebar", strings.Repeat("a", 4096)} {
+		for _, width := range []int{0, 300} {
+			if err := f.SetPaneWidth(bad, width); err == nil || !strings.Contains(err.Error(), "there is no pane") {
+				t.Errorf("took %.60q for a pane: %v", bad, err)
+			}
+		}
+	}
+	if want := (widths{"sidebar": 480, "details": 2000}); !same(want) {
+		t.Errorf("a refused value was kept: %+v, want %v", f.Settings(), want)
 	}
 }
 

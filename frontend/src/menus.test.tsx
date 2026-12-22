@@ -7,7 +7,7 @@ import { Menu } from "./Menu";
 import { ada, contents, days, go, item, next, trouble, vault as listed } from "./test/go";
 import { later, open, start } from "./test/setup";
 
-const settings = { theme: "system", clipboardSeconds: 30, pins: [] as string[], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {}, rules: { app: false, updates: "", clipboardSeconds: 0, noFiles: false, unclear: "" } };
+const settings = { theme: "system", clipboardSeconds: 30, pins: [] as string[], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {}, paneWidths: {}, rules: { app: false, updates: "", clipboardSeconds: 0, noFiles: false, unclear: "" } };
 
 /** rightClick presses the other button of the mouse, at a place in the window if one is given. */
 const rightClick = (user: UserEvent, target: Element, coords?: { clientX: number; clientY: number }) => user.pointer({ keys: "[MouseRight]", target, coords });

@@ -267,3 +267,73 @@ func TestColumns(t *testing.T) {
 		}
 	}
 }
+
+// How wide the user has made the panes of the window. What is not there is as
+// wide as it is by itself.
+func TestWidths(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s, _ := Open(path)
+	if got := s.Get(); got.PaneWidths == nil || len(got.PaneWidths) != 0 {
+		t.Errorf("starts with %v", got.PaneWidths)
+	}
+	if err := errors.Join(s.SetPaneWidth("sidebar", 300), s.SetPaneWidth("details", 400), s.SetPaneWidth("details", 0)); err != nil {
+		t.Fatal(err)
+	}
+	panes := map[string]int{"sidebar": 300}
+	same := func(got Settings) bool {
+		return maps.Equal(got.PaneWidths, panes)
+	}
+	if got := s.Get(); !same(got) {
+		t.Fatalf("got %v, want %v", got.PaneWidths, panes)
+	}
+	if again, err := Open(path); err != nil || !same(again.Get()) {
+		t.Errorf("got %+v, %v after a restart", again.Get(), err)
+	}
+	got := s.Get()
+	got.PaneWidths["details"] = 400
+	if got := s.Get(); !same(got) {
+		t.Errorf("caller changed the stored settings to %v", got.PaneWidths)
+	}
+}
+
+// An older Strongroom has written a file without them, and people edit it by
+// hand. What no pane can be is as if it was not there.
+func TestOddWidths(t *testing.T) {
+	type widths = map[string]int
+	for saved, want := range map[string]widths{
+		`{"theme":"dark","columns":["tags"]}`: {},
+		`{"paneWidths":null}`:                 {},
+		// Of nothing that there is, too narrow, and too wide.
+		`{"paneWidths":{"tabs":300,"":300}}`:                   {},
+		`{"paneWidths":{"sidebar":199,"details":299}}`:         {},
+		`{"paneWidths":{"sidebar":-200,"details":0}}`:          {},
+		`{"paneWidths":{"sidebar":481,"details":99999999999}}`: {},
+		`{"paneWidths":{"details":2001}}`:                      {},
+		// As narrow and as wide as each can be.
+		`{"paneWidths":{"sidebar":200,"details":300}}`:  {"sidebar": 200, "details": 300},
+		`{"paneWidths":{"sidebar":480,"details":2000}}`: {"sidebar": 480, "details": 2000},
+		`{"paneWidths":{"sidebar":480,"details":299}}`:  {"sidebar": 480},
+	} {
+		path := filepath.Join(t.TempDir(), "settings.json")
+		if err := os.WriteFile(path, []byte(saved), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(path)
+		got := s.Get()
+		if err != nil || got.PaneWidths == nil || !maps.Equal(got.PaneWidths, want) {
+			t.Errorf("%s: got %v, %v, want %v", saved, got.PaneWidths, err, want)
+		}
+	}
+	// The rest of an older file is as it was.
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(path, []byte(`{"theme":"dark","clipboardSeconds":60,"pins":["payments"],"columns":["tags"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if got := s.Get(); err != nil || got.Theme != "dark" || got.ClipboardSeconds != 60 || !slices.Equal(got.Pins, []string{"payments"}) || !slices.Equal(got.Columns, []string{"tags"}) {
+		t.Errorf("got %+v, %v", got, err)
+	}
+	if err := s.SetPaneWidth("sidebar", 240); err != nil || s.Get().PaneWidths["sidebar"] != 240 {
+		t.Errorf("got %v, %v", s.Get().PaneWidths, err)
+	}
+}

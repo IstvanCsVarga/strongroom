@@ -4,7 +4,7 @@ import { Reason } from "./api";
 import { go, nobody, trouble } from "./test/go";
 import { later, start } from "./test/setup";
 
-const settings = { theme: "system", clipboardSeconds: 30, pins: [], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {}, rules: { app: false, updates: "", clipboardSeconds: 0, noFiles: false, unclear: "" } };
+const settings = { theme: "system", clipboardSeconds: 30, pins: [], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {}, paneWidths: {}, rules: { app: false, updates: "", clipboardSeconds: 0, noFiles: false, unclear: "" } };
 const hour = 60 * 60 * 1000;
 const problem = trouble(Reason.Other, { message: "the signature does not match" }).cause as NonNullable<Awaited<ReturnType<typeof go.Update>>["problem"]>;
 
