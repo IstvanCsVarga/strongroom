@@ -8,11 +8,11 @@ import { Edge, sizes, useDragged } from "./Edge";
 import { enter, shortcut, useKeys, useLoad } from "./hooks";
 import * as Icon from "./icons";
 import { InsideDialog } from "./InsideDialog";
+import type { Doubt } from "./KeyDialog";
 import { asks, Menu, pointer, under, type At } from "./Menu";
 import { SettingsDialog } from "./SettingsDialog";
 import { Sidebar } from "./Sidebar";
 import { TenantDialog } from "./TenantDialog";
-import type { Doubt } from "./KeyDialog";
 import { soon, VaultView, type Goal } from "./VaultView";
 
 const scrollTo = (tab: HTMLElement | null) => tab?.scrollIntoView({ block: "nearest", inline: "nearest" });
