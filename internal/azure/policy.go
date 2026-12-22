@@ -180,6 +180,11 @@ func (c *Client) OwnPolicy(ctx context.Context, v Vault, who auth.Account, wants
 					own.send[kind] = append(own.send[kind], name)
 					own.had = append(own.had, strings.ToLower(kind+" "+name))
 				}
+				// Azure has 21 permissions for keys and fewer for the others. With
+				// far more of a kind, the question would be one that nobody reads.
+				if len(own.send[kind]) > 40 {
+					return OwnPolicy{}, unshown
+				}
 			}
 		}
 	}

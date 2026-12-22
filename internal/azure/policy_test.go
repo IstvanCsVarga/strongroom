@@ -603,10 +603,21 @@ func TestAnAccessPolicyNeedsAClearLook(t *testing.T) {
 
 // The question shows the user's entry as it is, and what is sent is that entry
 // with more in it. So an entry that is not as Microsoft describes one stays as
-// it is, and the window says that the Azure portal can change it.
+// it is, and the window says that the Azure portal can change it. That is also
+// so for an entry with far more permissions of a kind than Azure has, which
+// are 21 for keys and fewer for the others: nobody would read that question.
 func TestAnAccessPolicyThatCannotBeShown(t *testing.T) {
 	const says = "your access policy on oldvault has something in it that Strongroom cannot show you, so it leaves the policy as it is. The Azure portal can change it"
+	// made is so many permissions that Azure does not have, from the i-th on.
+	made := func(i, n int) (names []string) {
+		for ; n > 0; i, n = i+1, n-1 {
+			names = append(names, "p"+string(rune('a'+i/26))+string(rune('a'+i%26)))
+		}
+		return names
+	}
 	for name, mine := range map[string][]*fakeazure.Policy{
+		"41 permissions of a kind":   {{ObjectID: fakeazure.ObjectID, Permissions: map[string][]string{"secrets": {"get"}, "storage": made(0, 41)}}},
+		"41 in two entries together": {entry(fakeazure.ObjectID, made(0, 21)...), entry(strings.ToUpper(fakeazure.ObjectID), made(21, 20)...)},
 		"an entry of another tenant": {{Tenant: "22222222-2222-2222-2222-222222222222", ObjectID: fakeazure.ObjectID, Permissions: map[string][]string{"secrets": {"get"}}}},
 		"one of two is of another tenant": {
 			entry(fakeazure.ObjectID, "get"),
@@ -625,10 +636,19 @@ func TestAnAccessPolicyThatCannotBeShown(t *testing.T) {
 		}
 	}
 	// Somebody else's entry is not looked at, whatever it says.
-	v := withPolicies(&fakeazure.Policy{Tenant: "22222222-2222-2222-2222-222222222222", ObjectID: group, Permissions: map[string][]string{"secrets": {"get"}}})
+	v := withPolicies(&fakeazure.Policy{Tenant: "22222222-2222-2222-2222-222222222222", ObjectID: group, Permissions: map[string][]string{"secrets": append(made(0, 41), "get\u202e")}})
 	client, _, known := listed(t, v)
 	if err := allowMore(t.Context(), client, known, Want{Secret, Read}); err != nil || len(v.Policies) != 2 {
 		t.Errorf("got %v, now %s", err, must(json.Marshal(v.Policies)))
+	}
+	// 40 of a kind can be shown, and a permission counts once, however often
+	// and in whichever letters the entry has it.
+	twice := append(made(0, 40), strings.Split(strings.ToUpper(strings.Join(made(0, 40), " ")), " ")...)
+	v = withPolicies(entry(fakeazure.ObjectID, twice...), &fakeazure.Policy{ObjectID: fakeazure.ObjectID, Permissions: map[string][]string{"keys": made(0, 40)}})
+	client, _, known = listed(t, v)
+	seen, err := client.OwnPolicy(t.Context(), known, user, []Want{{Certificate, Read}})
+	if err != nil || len(seen.After) != 3 || !slices.Equal(seen.After[0].Others, made(0, 40)) || !slices.Equal(seen.After[1].Others, made(0, 40)) {
+		t.Errorf("got %+v, %v", seen, err)
 	}
 }
 
