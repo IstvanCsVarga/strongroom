@@ -83,13 +83,15 @@ If your company looks into encrypted traffic, its certificate has to be among th
 
 ## The terminal
 
-**Open a terminal** opens your system's own terminal, with the vault's name in `KEY_VAULT_NAME`, its subscription in `AZURE_SUBSCRIPTION_ID` and your tenant in `AZURE_TENANT_ID`. A vault that Azure does not list for you has no subscription there. `az` in that terminal is your own, with its own sign-in. Strongroom gives it none.
+**Open a terminal** opens your system's own terminal, with the vault's name in `KEY_VAULT_NAME`, its subscription in `AZURE_SUBSCRIPTION_ID` and your tenant in `AZURE_TENANT_ID`. The shortcut is ⌘T, on Windows and Linux Ctrl+T. A vault that Azure does not list for you has no subscription there, also if that name was set where you started Strongroom. `az` in that terminal is your own, with its own sign-in. Strongroom gives it none.
 
 **`az` is not found there.** Strongroom does not bring it. [Install the Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli), then open the terminal again.
 
 **`az` is signed in somewhere else, or not at all.** Run `az login --tenant "$AZURE_TENANT_ID"`. In PowerShell that is `az login --tenant $env:AZURE_TENANT_ID`.
 
 **One of the three names has another value.** The start-up files of your shell run after Strongroom has set the names. If they set one of them as well, theirs counts.
+
+**"Five terminals were opened within a minute."** Strongroom opens at most one terminal in a second and five in a minute, for all vaults together. It says how many seconds to wait.
 
 **"There is no terminal that Strongroom knows."** On Linux, Strongroom looks for `xdg-terminal-exec` and `x-terminal-emulator`, then for what the variable `TERMINAL` names, then for Ptyxis, GNOME Console, GNOME Terminal, Konsole, the terminal of Xfce, kitty, Alacritty, foot and xterm. It finds a program in the folders that `PATH` names by their full path, and in no other. If yours is another one, set `TERMINAL` to its name or its full path where your desktop reads it when you sign in, and start Strongroom again. Strongroom starts it with `-e` and a command, as xterm takes it.
 
