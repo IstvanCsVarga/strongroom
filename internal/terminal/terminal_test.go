@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -389,6 +390,42 @@ func TestNothingIsLeftOfATerminalThatDoesNotStart(t *testing.T) {
 	}
 	if left := folders(t, s.Temp); len(left) != 0 {
 		t.Errorf("left behind: %v", left)
+	}
+}
+
+// The window shows why no terminal opened. That names the program and no
+// folder: where a program or a temporary file is can say who the user is.
+func TestATerminalThatFailsNamesNoFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows says these errors in other words")
+	}
+	for name, tt := range map[string]struct {
+		system System
+		fails  func(Plan) error
+		want   string
+	}{
+		"a program that may not run": {on("linux", map[string]string{"kitty": "/home/ada/bin/kitty"}),
+			func(p Plan) error { return &os.PathError{Op: "fork/exec", Path: p.Program, Err: syscall.EACCES} },
+			"could not open a terminal with kitty: permission denied"},
+		"a program that ends with an error": {on("darwin", nil),
+			func(Plan) error { return errors.New("exit status 1") },
+			"could not open a terminal with open: exit status 1"},
+		"Windows refuses": {on("windows", map[string]string{"pwsh.exe": `C:\Users\ada\AppData\Local\Microsoft\WindowsApps\pwsh.exe`}),
+			func(Plan) error { return syscall.ENOENT },
+			"could not open a terminal with pwsh.exe: no such file or directory"},
+	} {
+		tt.system.Temp = t.TempDir()
+		names, err := open(tt.system, listed, tt.fails)
+		if names != nil || err == nil || err.Error() != tt.want {
+			t.Errorf("%s: got %v, %v\nwant %s", name, names, err, tt.want)
+		}
+	}
+	// No room, or no right, for the script.
+	s := on("darwin", nil)
+	s.Temp = filepath.Join(t.TempDir(), "gone")
+	names, err := open(s, listed, func(Plan) error { t.Error("something was started"); return nil })
+	if want := "could not make a folder for the terminal's script: no such file or directory"; names != nil || err == nil || err.Error() != want {
+		t.Errorf("without a folder for it: got %v, %v\nwant %s", names, err, want)
 	}
 }
 

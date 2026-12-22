@@ -2,8 +2,11 @@ package app
 
 import (
 	"errors"
+	"fmt"
+	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -103,6 +106,23 @@ func TestATerminalNeedsAVault(t *testing.T) {
 	f.SignOut(t.Context())
 	if _, err := f.OpenTerminal(t.Context(), "payments-prod"); reason(err) != azure.SignIn || len(f.terminals) != 0 {
 		t.Errorf("signed out: got %v, and a terminal for %+v", err, f.terminals)
+	}
+}
+
+// A terminal that does not start for a reason of this computer is not Azure
+// being out of reach, and the window is not told to check the connection.
+func TestATerminalThatFailsIsNotTheNetwork(t *testing.T) {
+	for name, err := range map[string]error{
+		"no room for the script":     fmt.Errorf("could not make a folder for the terminal's script: %w", syscall.ENOSPC),
+		"a program that may not run": fmt.Errorf("could not open a terminal with kitty: %w", syscall.EACCES),
+		"a program that is gone":     fmt.Errorf("could not open a terminal with kitty: %w", &os.PathError{Op: "fork/exec", Path: "/usr/bin/kitty", Err: syscall.ENOENT}),
+		"a program that ends badly":  fmt.Errorf("could not open a terminal with open: %w", errors.New("exit status 1")),
+	} {
+		f := signedIn(t)
+		f.noTerminal = err
+		if _, got := f.OpenTerminal(t.Context(), "payments-prod"); reason(got) != azure.Other || got.Error() != err.Error() {
+			t.Errorf("%s: the window is told %q, %v", name, reason(got), got)
+		}
 	}
 }
 

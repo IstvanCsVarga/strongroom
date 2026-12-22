@@ -8,6 +8,7 @@ package terminal
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -223,6 +224,21 @@ func block(env []string) []uint16 {
 	return utf16.Encode([]rune(strings.Join(env, "\x00") + "\x00\x00"))
 }
 
+// base is the name of a program without its folder, on any system.
+func base(program string) string {
+	return program[strings.LastIndexAny(program, `/\`)+1:]
+}
+
+// bare is an error without the path that it is about. The window shows what
+// went wrong, and where a program or a temporary file is can say who the user
+// is.
+func bare(err error) error {
+	if inPath := (*fs.PathError)(nil); errors.As(err, &inPath) {
+		return inPath.Err
+	}
+	return err
+}
+
 // open writes the script, if the system takes one, into a new folder that only
 // the user can enter, and has start run the plan. The script removes itself
 // and the folder when it runs. If the terminal does not start, open removes
@@ -232,7 +248,7 @@ func open(s System, v Values, start func(Plan) error) (set []string, err error) 
 	if s.OS != "windows" {
 		var dir string
 		if dir, err = os.MkdirTemp(s.Temp, "strongroom-terminal-"); err != nil {
-			return nil, fmt.Errorf("could not make a folder for the terminal's script: %w", err)
+			return nil, fmt.Errorf("could not make a folder for the terminal's script: %w", bare(err))
 		}
 		file = filepath.Join(dir, "strongroom.command") // macOS knows by this ending that it is for a terminal
 		defer func() {
@@ -248,11 +264,11 @@ func open(s System, v Values, start func(Plan) error) (set []string, err error) 
 	}
 	if p.Script != "" {
 		if err := os.WriteFile(file, []byte(p.Script), 0o700); err != nil {
-			return nil, fmt.Errorf("could not write the terminal's script: %w", err)
+			return nil, fmt.Errorf("could not write the terminal's script: %w", bare(err))
 		}
 	}
 	if err := start(p); err != nil {
-		return nil, fmt.Errorf("could not open a terminal with %s: %w", p.Program, err)
+		return nil, fmt.Errorf("could not open a terminal with %s: %w", base(p.Program), bare(err))
 	}
 	return p.Names, nil
 }
