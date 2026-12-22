@@ -8,6 +8,7 @@ import (
 	"context"
 	"embed"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"os"
@@ -179,20 +180,37 @@ func listen(t *testing.T) (address string, heard func() []string) {
 	t.Helper()
 	var tcp net.Listener
 	var udp net.PacketConn
-	// The system picks a port for TCP. Now and then UDP cannot have the same
-	// one, so this asks for another a few times.
+	// The system picks a port for one of the two, and the other has to get the
+	// same one. Windows keeps whole ranges of ports from UDP or from TCP, and
+	// hands out neighbours, so ten ports that TCP got in a row were once all
+	// refused for UDP. So the two take turns in asking first, and what was
+	// refused stays taken until a pair is found, which makes the system move on.
+	var refused []io.Closer
 	for try := 0; ; try++ {
 		var err error
-		if tcp, err = net.Listen("tcp4", "127.0.0.1:0"); err != nil {
+		if try%2 == 0 {
+			if tcp, err = net.Listen("tcp4", "127.0.0.1:0"); err != nil {
+				t.Fatal(err)
+			}
+			if udp, err = net.ListenPacket("udp4", tcp.Addr().String()); err == nil {
+				break
+			}
+			refused = append(refused, tcp)
+		} else {
+			if udp, err = net.ListenPacket("udp4", "127.0.0.1:0"); err != nil {
+				t.Fatal(err)
+			}
+			if tcp, err = net.Listen("tcp4", udp.LocalAddr().String()); err == nil {
+				break
+			}
+			refused = append(refused, udp)
+		}
+		if try == 19 {
 			t.Fatal(err)
 		}
-		if udp, err = net.ListenPacket("udp4", tcp.Addr().String()); err == nil {
-			break
-		}
-		tcp.Close()
-		if try == 9 {
-			t.Fatal(err)
-		}
+	}
+	for _, c := range refused {
+		c.Close()
 	}
 	t.Cleanup(func() { tcp.Close(); udp.Close() })
 	var mu sync.Mutex
