@@ -459,12 +459,27 @@ type Settings struct {
 	Notice           string   `json:"notice"`
 	// Folded are the subscriptions whose vaults the list leaves out, by tenant.
 	Folded map[string][]string `json:"folded"`
+	Rules  Rules               `json:"rules"`
+}
+
+// Rules are the settings that the organization holds on this computer, for the
+// window to say so. The settings above are already what counts under them, and
+// nothing that the window sends changes a rule.
+type Rules struct {
+	App              bool   `json:"app"`              // it has set the app to sign in as
+	Updates          string `json:"updates"`          // "off" or "tell" is the most that it allows, and nothing that it has no say
+	ClipboardSeconds int    `json:"clipboardSeconds"` // the longest that it lets a copied secret stay, or 0
+	NoFiles          bool   `json:"noFiles"`          // it allows no files with secrets
+	Unclear          string `json:"unclear"`          // a sentence about what Strongroom did not understand of them
 }
 
 func (s *Service) Settings() Settings {
-	v := s.o.Store.Get()
+	v, rules := s.o.Store.Get(), s.o.Store.Rules()
 	app, _ := s.app(v) // or none
-	return Settings{v.Theme, v.ClipboardSeconds, v.Pins, v.Columns, app.ID, string(app.Tenant), v.Updates, s.canInstall(), s.o.FromStore, s.o.Version, s.o.Demo, s.o.Notice, v.Folded}
+	return Settings{
+		v.Theme, v.ClipboardSeconds, v.Pins, v.Columns, app.ID, string(app.Tenant), v.Updates, s.canInstall(), s.o.FromStore, s.o.Version, s.o.Demo, s.o.Notice, v.Folded,
+		Rules{rules.App, rules.Updates, rules.ClipboardSeconds, rules.NoFiles, rules.Unclear},
+	}
 }
 
 func (s *Service) SetTheme(theme string) error {

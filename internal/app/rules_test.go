@@ -379,3 +379,47 @@ func TestNoFilesWithSecretsUnderARule(t *testing.T) {
 		t.Errorf("an import: got %+v, %v", got, err)
 	}
 }
+
+// The window is told which settings the organization holds, so that it can say
+// so, and of what Strongroom did not understand.
+func TestTheWindowIsToldOfTheRules(t *testing.T) {
+	if got := start(t, "").Settings().Rules; got != (Rules{}) {
+		t.Errorf("without rules: %+v", got)
+	}
+	f := ruled(t, "", policy.Rules{App: true, AppID: orgID, AppTenant: string(other), Updates: policy.Off, ClipboardSeconds: 60, NoFiles: true, Unclear: "A sentence."})
+	got := f.Settings()
+	if got.Rules != (Rules{App: true, Updates: "off", ClipboardSeconds: 60, NoFiles: true, Unclear: "A sentence."}) || got.AppID != orgID || got.Updates != "off" || got.ClipboardSeconds != 30 {
+		t.Errorf("got %+v", got)
+	}
+	if b, err := json.Marshal(got.Rules); err != nil || string(b) != `{"app":true,"updates":"off","clipboardSeconds":60,"noFiles":true,"unclear":"A sentence."}` {
+		t.Errorf("the page gets %s, %v", b, err)
+	}
+}
+
+// The window has no way to set a rule or to lift one: nothing that it can call
+// takes rules, and whatever it sets, what counts stays within them.
+func TestTheWindowCannotChangeARule(t *testing.T) {
+	rules := policy.Rules{App: true, AppID: orgID, AppTenant: string(other), Updates: policy.Off, ClipboardSeconds: 60, NoFiles: true}
+	f := ruled(t, `{"signIn":"none",`+asOwn+`,"updates":"install","clipboardSeconds":0}`, rules)
+	before := f.Settings()
+	_, _ = f.SetApp(t.Context(), "", "")
+	_, _ = f.SetApp(t.Context(), ownID, string(home))
+	for _, to := range store.Updates {
+		_ = f.SetUpdates(to)
+	}
+	for _, seconds := range []int{0, 3600, 61, 60} {
+		_ = f.SetClipboardSeconds(seconds)
+	}
+	if got := f.Settings(); !reflect.DeepEqual(got, before) || f.o.Store.Rules() != rules {
+		t.Errorf("got %+v under %+v, and before that %+v", got, f.o.Store.Rules(), before)
+	}
+
+	for i, all := 0, reflect.TypeFor[*Service](); i < all.NumMethod(); i++ {
+		m := all.Method(i)
+		for j := range m.Type.NumIn() {
+			if in := m.Type.In(j); in == reflect.TypeFor[Rules]() || in == reflect.TypeFor[policy.Rules]() || in == reflect.TypeFor[Settings]() {
+				t.Errorf("the window can send rules to %s", m.Name)
+			}
+		}
+	}
+}
