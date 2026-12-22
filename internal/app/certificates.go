@@ -205,7 +205,14 @@ func (s *Service) ChooseCertificateFile(ctx context.Context, vault string) (*Cer
 
 // readChosen reads a file for an import, and no more of it than such a file
 // can have. Its error does not say where the file is.
+//
+// What is called as a file is can be a pipe or a device, and nobody knows
+// when what comes out of one ends: opening a pipe waits already. So it reads
+// a file that the system keeps as one, and nothing else.
 func readChosen(path string) ([]byte, error) {
+	if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() {
+		return nil, errors.New("Strongroom reads a certificate from a file, and what was chosen is something else, such as a folder or a pipe")
+	}
 	f, err := os.Open(path)
 	var raw []byte
 	if err == nil {

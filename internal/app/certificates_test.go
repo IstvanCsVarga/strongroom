@@ -335,7 +335,7 @@ func TestChooseCertificateFile(t *testing.T) {
 		t.Errorf("got %+v, %v", got, err)
 	}
 	f.pick = f.folder
-	if got, err := f.ChooseCertificateFile(ctx, vault); got != nil || reason(err) != azure.Other || strings.Contains(err.Error(), f.folder) {
+	if got, err := f.ChooseCertificateFile(ctx, vault); got != nil || reason(err) != azure.Other || !strings.Contains(err.Error(), "such as a folder or a pipe") || strings.Contains(err.Error(), f.folder) {
 		t.Errorf("a folder: got %+v, %v", got, err)
 	}
 	// No more of a file is read than a file for an import can have.
