@@ -144,3 +144,95 @@ func TestAnAppOfTheOrganizationThatCannotBeUsed(t *testing.T) {
 		}
 	}
 }
+
+// "Get updates from us." Where the rules switch updates off, nobody asks GitHub
+// for anything, whatever the user has chosen and whatever the window calls.
+func TestNoUpdatesUnderARule(t *testing.T) {
+	for _, own := range store.Updates {
+		p := &page{latest: "2.1.0"}
+		f := ruled(t, `{"updates":"`+own+`"}`, policy.Rules{Updates: policy.Off})
+		f.o.Updates = p
+		if u := f.Update(t.Context()); u != (Update{}) {
+			t.Errorf("the user wants %q: told %+v", own, u)
+		}
+		if u := f.LookForUpdate(t.Context()); u != (Update{}) {
+			t.Errorf("the user wants %q: a look now told %+v", own, u)
+		}
+		if err := f.InstallUpdate(t.Context()); err == nil {
+			t.Errorf("the user wants %q: installed something", own)
+		}
+		if err := f.ShowUpdate(); err == nil || len(f.opened) > 0 {
+			t.Errorf("the user wants %q: showed %q, %v", own, f.opened, err)
+		}
+		for _, to := range []string{store.InstallUpdates, store.TellUpdates} {
+			if err := f.SetUpdates(to); err == nil || !strings.Contains(problem(t, err).Message, "organization") {
+				t.Errorf("the user wants %q: set to %q: %v", own, to, err)
+			}
+		}
+		if p.asked != 0 || len(p.prepared) != 0 || p.ready != "" {
+			t.Errorf("the user wants %q: asked GitHub %d times, and got %q ready", own, p.asked, p.prepared)
+		}
+		if v := f.Settings(); v.Updates != store.NoUpdates || v.CanInstall {
+			t.Errorf("the user wants %q: the window shows %q, and that it can install: %t", own, v.Updates, v.CanInstall)
+		}
+		// What the user had chosen is still theirs, for when the rule goes.
+		if got := start(t, f.saved(t)).Settings().Updates; got != own {
+			t.Errorf("without the rule: %q, want %q", got, own)
+		}
+		if err := f.SetUpdates(store.NoUpdates); err != nil {
+			t.Errorf("the user wants %q: cannot choose what the rule says: %v", own, err)
+		}
+	}
+}
+
+// Where the rules let Strongroom tell, it tells, and installs nothing: not by
+// itself, and not for a window that asks. The user can still switch it off.
+func TestUpdatesAreOnlyToldUnderARule(t *testing.T) {
+	p := &page{latest: "2.1.0"}
+	f := ruled(t, `{"updates":"install"}`, policy.Rules{Updates: policy.Tell})
+	f.o.Updates = p
+	f.o.Quit = func() { f.quits++ }
+	told := Update{Version: "2.1.0"}
+	if u := f.Update(t.Context()); u != told {
+		t.Errorf("told %+v", u)
+	}
+	if v := f.Settings(); v.Updates != store.TellUpdates || v.CanInstall {
+		t.Errorf("the window shows %q, and that it can install: %t", v.Updates, v.CanInstall)
+	}
+	if err := f.InstallUpdate(t.Context()); err == nil {
+		t.Error("installed for a window that asked")
+	}
+	if err := f.SetUpdates(store.InstallUpdates); err == nil || !strings.Contains(problem(t, err).Message, "organization") {
+		t.Errorf("set to install: %v", err)
+	}
+	if u := f.LookForUpdate(t.Context()); u != told {
+		t.Errorf("a look now told %+v", u)
+	}
+	if err := f.Restart(); err == nil || f.quits > 0 {
+		t.Errorf("quit to install: %v", err)
+	}
+	if len(p.prepared) != 0 || p.ready != "" || p.asked != 2 {
+		t.Errorf("got %q ready after asking GitHub %d times", p.prepared, p.asked)
+	}
+	if got := start(t, f.saved(t)).Settings().Updates; got != store.InstallUpdates {
+		t.Errorf("without the rule: %q", got)
+	}
+
+	if err := f.SetUpdates(store.NoUpdates); err != nil {
+		t.Fatal(err)
+	}
+	if u := f.Update(t.Context()); u != (Update{}) || p.asked != 2 || f.Settings().Updates != store.NoUpdates {
+		t.Errorf("switched off: told %+v after asking GitHub %d times", u, p.asked)
+	}
+	if err := f.SetUpdates(store.TellUpdates); err != nil || f.Settings().Updates != store.TellUpdates {
+		t.Errorf("switched on again: %v", err)
+	}
+
+	// A rule does not switch on what the user has switched off.
+	p = &page{latest: "2.1.0"}
+	f = ruled(t, `{"updates":"off"}`, policy.Rules{Updates: policy.Tell})
+	f.o.Updates = p
+	if u := f.Update(t.Context()); u != (Update{}) || p.asked != 0 {
+		t.Errorf("the user wants none: told %+v after asking GitHub %d times", u, p.asked)
+	}
+}

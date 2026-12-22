@@ -34,9 +34,13 @@ func TestRulesOnlyTakeAway(t *testing.T) {
 	}
 	for _, own := range Updates {
 		for rule, want := range map[string]string{"": own, policy.Tell: map[string]string{InstallUpdates: TellUpdates, TellUpdates: TellUpdates, NoUpdates: NoUpdates}[own], policy.Off: NoUpdates} {
-			got := under(t, fmt.Sprintf(`{"updates":%q}`, own), policy.Rules{Updates: rule}).Get().Updates
+			s := under(t, fmt.Sprintf(`{"updates":%q}`, own), policy.Rules{Updates: rule})
+			got := s.Get().Updates
 			if got != want || much(got) > much(own) {
 				t.Errorf("the user wants %q and the rule is %q: got %q, want %q", own, rule, got, want)
+			}
+			if s.Allows(own) != (want == own) {
+				t.Errorf("the rule %q allows %q: %t", rule, own, s.Allows(own))
 			}
 		}
 	}

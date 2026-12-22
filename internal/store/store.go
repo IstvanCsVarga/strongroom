@@ -158,6 +158,11 @@ func (st *Store) Get() Settings {
 // the start, and never change.
 func (st *Store) Rules() policy.Rules { return st.rules }
 
+// Allows tells whether the rules leave a choice about newer versions as it is.
+func (st *Store) Allows(updates string) bool {
+	return within(st.rules, Settings{Updates: updates}).Updates == updates
+}
+
 // within returns what is left of the user's settings under rules. A rule only
 // takes away: it never switches on what the user has switched off, and never
 // makes a time longer.
