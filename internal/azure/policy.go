@@ -251,11 +251,29 @@ func (c *Client) AllowMore(ctx context.Context, v Vault, who auth.Account, seen 
 	}}}}
 	change, cancel := context.WithTimeout(once(ctx), patience)
 	defer cancel()
-	err = c.change(change, http.MethodPut, v.Path()+"/accessPolicies/add", settingsVersion, body)
-	// If the time is over before the change has left, as when its token does
-	// not come, nothing was sent.
-	if left, _ := change.Value(leftKey{}).(*bool); left != nil && !*left {
-		return late(change, err)
+	var yes struct {
+		ID string `json:"id"`
 	}
-	return err
+	if err := c.manage(change, http.MethodPut, v.Path()+"/accessPolicies/add", settingsVersion, body, &yes); err != nil {
+		// If the time is over before the change has left, as when its token does
+		// not come, nothing was sent.
+		if left, _ := change.Value(leftKey{}).(*bool); left != nil && !*left {
+			return late(change, err)
+		}
+		return unsure(change, err)
+	}
+	// Azure's yes names the access policies of the vault. One that names
+	// something else is not Azure's, or not to this change.
+	if err := named(yes.ID); err != nil || v.holds(yes.ID) {
+		return err
+	}
+	return &finding{Unsure, "the answer was a yes about something else than " + v.Name}
+}
+
+// holds tells whether an ID from Azure is the vault's, or of something in it.
+// Azure writes the same ID in other letters at times.
+func (v Vault) holds(id string) bool {
+	own := []string{"", "subscriptions", v.SubscriptionID, "resourceGroups", v.ResourceGroup, "providers", "Microsoft.KeyVault", "vaults", v.Name}
+	parts := strings.Split(id, "/")
+	return len(parts) >= len(own) && slices.EqualFunc(parts[:len(own)], own, strings.EqualFold)
 }

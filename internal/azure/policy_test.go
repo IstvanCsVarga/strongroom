@@ -484,6 +484,48 @@ func TestAccessPoliciesThatAzureDoesNotTake(t *testing.T) {
 	}
 }
 
+// Azure's yes to the change names the access policies of the vault. A yes that
+// names another vault, or nothing, is not Azure's or not to this change. Then
+// the policy may have changed, and the change is not sent again.
+func TestAnAccessPolicyNeedsAYesAboutItsVault(t *testing.T) {
+	const in = "/subscriptions/00000000-0000-0000-0000-00000000000a/resourceGroups/"
+	const own = in + "RG-Shared/providers/Microsoft.KeyVault/vaults/oldvault"
+	for name, tt := range map[string]struct {
+		id    string
+		clear bool
+	}{
+		"its access policies":                {own + "/accessPolicies/", true},
+		"the same in other letters":          {strings.ToUpper(own + "/accessPolicies/"), true},
+		"the vault itself":                   {own, true},
+		"another vault":                      {in + "RG-Shared/providers/Microsoft.KeyVault/vaults/other/accessPolicies/", false},
+		"a vault whose name begins the same": {own + "2/accessPolicies/", false},
+		"a vault of that name elsewhere":     {in + "rg-other/providers/Microsoft.KeyVault/vaults/oldvault/accessPolicies/", false},
+		"something that is no vault":         {in + "RG-Shared", false},
+		"nothing":                            {"", false},
+	} {
+		v := withPolicies()
+		client, az, known := listed(t, v)
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method != http.MethodPut {
+				return false
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(must(json.Marshal(map[string]string{"id": tt.id})))
+			return true
+		}
+		err := allowMore(t.Context(), client, known, Want{Secret, Read})
+		switch p := Explain(err); {
+		case tt.clear && err != nil:
+			t.Errorf("%s: got %v", name, err)
+		case !tt.clear && (p == nil || p.Reason != Unsure || p.Intercepted || !strings.Contains(p.Message, "the answer was a yes")):
+			t.Errorf("%s: got %+v", name, p)
+		}
+		if c := changes(az); len(c) != 1 {
+			t.Errorf("%s: sent %v", name, c)
+		}
+	}
+}
+
 // What the vault says about itself decides what is sent, and the question shows
 // what the user's entry has. So an answer that is not all there, or that has
 // something in the entry that nobody could read in a question, changes nothing.
