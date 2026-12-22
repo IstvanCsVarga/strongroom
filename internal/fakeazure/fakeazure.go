@@ -254,9 +254,11 @@ func (a *Azure) authorize(w http.ResponseWriter, r *http.Request, v *Vault) {
 	}
 	caller := "appid=04b07795-8ddb-461a-bbee-02f9e1bf7b46;oid=" + ObjectID + ";iss=https://sts.windows.net/" + tenant + "/"
 	at := v.Name + ";location=" + v.Location
-	kind, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	kind, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	// A secret by its name, or one of its versions, comes with its value.
+	value := kind == "secrets" && r.Method == http.MethodGet && rest != "" && !strings.HasSuffix(rest, "/versions")
 	refuse := v.Refuse
-	if time.Since(v.changed) >= a.Propagation && (refuse == NoRole && (v.hasReadRoles() || a.reads(v, strings.TrimPrefix(kind, "deleted"))) || refuse == Firewall && v.lets(Address)) {
+	if time.Since(v.changed) >= a.Propagation && (refuse == NoRole && (v.hasReadRoles() || a.reads(v, strings.TrimPrefix(kind, "deleted"), value)) || refuse == Firewall && v.lets(Address)) {
 		refuse = ""
 	}
 	if refuse == "" && v.ReadOnly && r.Method != http.MethodGet {
@@ -277,7 +279,11 @@ func (a *Azure) authorize(w http.ResponseWriter, r *http.Request, v *Vault) {
 	case "":
 		a.data.ServeHTTP(w, r)
 	case NoRole:
-		fail(w, http.StatusForbidden, "Forbidden", "Caller is not authorized to perform action on resource.\r\nIf role assignments, deny assignments or role definitions were changed recently, please observe propagation time.\r\nCaller: "+caller+"\r\nAction: 'Microsoft.KeyVault/vaults/"+kind+"/readMetadata/action'\r\nResource: '"+strings.ToLower(v.ID())+"'\r\nAssignment: (not found)\r\nDenyAssignmentId: null\r\nDecisionReason: null \r\nVault: "+at+"\r\n", NoRole)
+		action := kind + "/readMetadata/action"
+		if value {
+			action = "secrets/getSecret/action"
+		}
+		fail(w, http.StatusForbidden, "Forbidden", "Caller is not authorized to perform action on resource.\r\nIf role assignments, deny assignments or role definitions were changed recently, please observe propagation time.\r\nCaller: "+caller+"\r\nAction: 'Microsoft.KeyVault/vaults/"+action+"'\r\nResource: '"+strings.ToLower(v.ID())+"'\r\nAssignment: (not found)\r\nDenyAssignmentId: null\r\nDecisionReason: null \r\nVault: "+at+"\r\n", NoRole)
 	case NoPolicy:
 		fail(w, http.StatusForbidden, "Forbidden", "The user, group or application '"+caller+"' does not have "+kind+" list permission on key vault '"+at+"'. For help resolving this issue, please see https://go.microsoft.com/fwlink/?linkid=2125287", NoPolicy)
 	case Firewall:

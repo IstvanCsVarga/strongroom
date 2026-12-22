@@ -81,11 +81,15 @@ func (r *Role) allows(action string) bool {
 
 // reads tells whether a role that the user has switched on opens what the
 // vault has of a kind: "secrets", "keys" or "certificates". A role opens what
-// it lets people list, and nothing else.
-func (a *Azure) reads(v *Vault, kind string) bool {
+// it lets people list, and nothing else. The value of a secret is not in a
+// list: a role gives that out only if it lets people read it.
+func (a *Azure) reads(v *Vault, kind string, value bool) bool {
 	action := "Microsoft.KeyVault/vaults/" + kind + "/read"
 	if kind == "secrets" {
 		action = "Microsoft.KeyVault/vaults/secrets/readMetadata/action"
+		if value {
+			action = "Microsoft.KeyVault/vaults/secrets/getSecret/action"
+		}
 	}
 	return slices.ContainsFunc(v.Eligible, func(e *Eligible) bool {
 		role := a.Roles[e.Role]

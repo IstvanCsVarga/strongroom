@@ -222,20 +222,22 @@ func TestActivateRoleAsksTheTruth(t *testing.T) {
 }
 
 // A role opens what it reads, and nothing else. What Go tells the window about
-// a role is what the made-up Azure does for it then, kind by kind.
+// a role is what the made-up Azure does for it then, kind by kind, and for the
+// values of secrets.
 func TestARoleOpensWhatItReads(t *testing.T) {
 	const custom, getter = "cccccccc-0000-0000-0000-000000000002", "cccccccc-0000-0000-0000-000000000003"
 	all := []azure.Kind{azure.Secret, azure.Key, azure.Certificate}
 	for name, tt := range map[string]struct {
-		role  string
-		opens []azure.Kind
+		role   string
+		opens  []azure.Kind
+		values bool
 	}{
-		"Key Vault Secrets User":     {fakeazure.SecretsUser, []azure.Kind{azure.Secret}},
-		"Key Vault Reader":           {fakeazure.Reader, all},
-		"Key Vault Administrator":    {fakeazure.Administrator, all},
-		"one that somebody has made": {custom, []azure.Kind{azure.Key, azure.Certificate}},
+		"Key Vault Secrets User":     {fakeazure.SecretsUser, []azure.Kind{azure.Secret}, true},
+		"Key Vault Reader":           {fakeazure.Reader, all, false}, // it shows the secrets by name
+		"Key Vault Administrator":    {fakeazure.Administrator, all, true},
+		"one that somebody has made": {custom, []azure.Kind{azure.Key, azure.Certificate}, false},
 		// Whoever may read a value and may not list sees no secret in Strongroom.
-		"one that reads values and lists nothing": {getter, nil},
+		"one that reads values and lists nothing": {getter, nil, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := signedIn(t)
@@ -264,7 +266,7 @@ func TestARoleOpensWhatItReads(t *testing.T) {
 				}
 				return
 			}
-			if len(offered) != 1 || !slices.Equal(offered[0].Reads, tt.opens) {
+			if len(offered) != 1 || !slices.Equal(offered[0].Reads, tt.opens) || offered[0].Values != tt.values {
 				t.Fatalf("got %+v", offered)
 			}
 			if got, err := f.ActivateRole(t.Context(), "payments-prod", offered[0].Handle, 60, "x"); err != nil || got == nil || got.Outcome != azure.Active {
@@ -272,6 +274,17 @@ func TestARoleOpensWhatItReads(t *testing.T) {
 			}
 			if got := open(); !slices.Equal(got, tt.opens) {
 				t.Errorf("%q are open, and Go has said %q", got, tt.opens)
+			}
+			if !slices.Contains(tt.opens, azure.Secret) {
+				return
+			}
+			// The versions of a secret are a list as well. Its value is not.
+			if versions, err := f.Versions(t.Context(), "payments-prod", azure.Secret, "api-key-00"); err != nil || len(versions) == 0 {
+				t.Errorf("the versions: got %v, %v", versions, err)
+			}
+			value, err := f.Reveal(t.Context(), "payments-prod", "api-key-00", "")
+			if tt.values && (err != nil || value == "") || !tt.values && (reason(err) != azure.NoRole || value != "") {
+				t.Errorf("the value: got %v, and Go has said %v", err, tt.values)
 			}
 		})
 	}
