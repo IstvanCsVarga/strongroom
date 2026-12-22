@@ -12,7 +12,7 @@ import { Trouble } from "./Trouble";
 export function Welcome({ notices }: { notices: ReactNode }) {
   const app = useContext(AppContext);
   const [choosing, setChoosing] = useState(false);
-  const { appId } = app.settings;
+  const { appId, rules } = app.settings;
   return (
     <main className="welcome">
       <div className="notices">{notices}</div>
@@ -28,9 +28,16 @@ export function Welcome({ notices }: { notices: ReactNode }) {
           Use an app of your company
         </button>
         <small>
-          The browser opens Microsoft's own sign-in page{appId && <>, for your company's app {appId}</>}. If you have run “az login” on this computer, the Azure CLI's session works as well. Strongroom talks to
-          Azure{app.settings.rules.updates !== "off" && ", and asks GitHub whether there is a newer version"}.
+          {rules.app && !appId ? (
+            // Go refuses the browser then, in these words.
+            "Your organization's rules name an app that Strongroom cannot use, so only the session of the Azure CLI works here. For that, run “az login” on this computer first."
+          ) : (
+            <>The browser opens Microsoft's own sign-in page{appId && <>, for your company's app {appId}</>}. If you have run “az login” on this computer, the Azure CLI's session works as well.</>
+          )}{" "}
+          Strongroom talks to Azure{rules.updates !== "off" && ", and asks GitHub whether there is a newer version"}.
         </small>
+        {/* Whoever cannot sign in for a rule never sees the settings, which say this as well. */}
+        {rules.unclear && <small>{rules.unclear}</small>}
       </section>
       {choosing && <CompanyApp close={() => setChoosing(false)} />}
     </main>

@@ -179,3 +179,32 @@ test("the page for signing in says whom Strongroom talks to", async () => {
   start();
   expect(await said()).toMatch(/Strongroom talks to Azure\.$/);
 });
+
+// Somebody whom a rule keeps from signing in never gets to the settings, so the page for signing in has to say why.
+test("the page for signing in says what Strongroom did not understand of the rules", async () => {
+  go.Start.mockResolvedValue(nobody);
+  const unclear = 'Your organization has set AppID in a way that Strongroom does not understand, so the strictest counts there. Strongroom does not know the name "<b>Update</b>" in your organization\'s rules, so it changes nothing.';
+  go.Settings.mockResolvedValue({ ...settings, rules: { ...none, app: true, unclear } });
+  start();
+  // In the same words as the settings, and as text.
+  expect((await screen.findByText(unclear)).closest(".welcome")).toBeTruthy();
+  expect(document.querySelector("b")).toBeNull();
+});
+
+test("where the organization's app cannot be used, the page for signing in does not promise the browser", async () => {
+  go.Start.mockResolvedValue(nobody);
+  go.Settings.mockResolvedValue({ ...settings, rules: { ...none, app: true } });
+  start();
+  // As Go says it to whoever tries.
+  const said = await screen.findByText(/^Your organization's rules name an app that Strongroom cannot use, so only the session of the Azure CLI works here\. /);
+  expect(said.textContent).toMatch(/ For that, run “az login” on this computer first\. Strongroom talks to Azure, and asks GitHub whether there is a newer version\.$/);
+  expect(document.body.textContent).not.toMatch(/sign-in page|works as well/);
+});
+
+test("where the organization's app can be used, the page for signing in names it", async () => {
+  go.Start.mockResolvedValue(nobody);
+  go.Settings.mockResolvedValue({ ...settings, ...theirs, rules: { ...none, app: true } });
+  start();
+  expect((await screen.findByText(/Microsoft's own sign-in page/)).textContent).toContain(`The browser opens Microsoft's own sign-in page, for your company's app ${theirs.appId}. If you have run “az login”`);
+  expect(document.body.textContent).not.toMatch(/cannot use/);
+});
