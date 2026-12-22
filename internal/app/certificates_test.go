@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -28,6 +29,7 @@ import (
 	"software.sslmate.com/src/go-pkcs12"
 
 	"github.com/IstvanCsVarga/strongroom/internal/azure"
+	"github.com/IstvanCsVarga/strongroom/internal/egress"
 	"github.com/IstvanCsVarga/strongroom/internal/fakeazure"
 	"github.com/IstvanCsVarga/strongroom/internal/search"
 )
@@ -1020,5 +1022,86 @@ func TestAzuresAnswerToAnImportDoesNotRepeatTheFile(t *testing.T) {
 		if sent := f.changes(); len(sent) != 1 {
 			t.Errorf("%d: sent %v", status, sent)
 		}
+	}
+}
+
+// Two requests for a certificate of one name, the second while the first is
+// on its way: both would find the name free, and the certificate would get
+// two versions. The page lets one run at a time, but it is not trusted. So Go
+// itself refuses the second one from before the question of the first until
+// its answer: it asks nobody, sends nothing and says what is on its way.
+// Another name is not held up. Once the first has ended, whatever came of it,
+// the name is free for the next try, which hears what is there now.
+func TestOneNewCertificateOfANameAtATime(t *testing.T) {
+	type call func(*fixture, context.Context, string) (bool, error)
+	create := func(f *fixture, ctx context.Context, name string) (bool, error) {
+		got, err := f.CreateCertificate(ctx, "payments-prod", azure.CertificateSpec{Name: name, CommonName: "shop.contoso.com", Months: 12, Kind: "EC", Curve: "P-256"})
+		return got != nil, err
+	}
+	bring := func(f *fixture, ctx context.Context, name string) (bool, error) {
+		got, err := f.ImportCertificate(ctx, "payments-prod", name, "hunter2")
+		return got != nil, err
+	}
+	for doing, first := range map[string]call{"created": create, "imported": bring} {
+		t.Run(doing, func(t *testing.T) {
+			f := start(t, "")
+			ctx := t.Context()
+			sent := 0
+			f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/certificates/") && r.Header.Get("Authorization") != "" {
+					sent++
+				}
+				return false
+			}
+			during := func() {
+				asked := len(f.questions)
+				for what, second := range map[string]call{"a new one": create, "an import": bring} {
+					for _, name := range []string{"new-one", "NEW-ONE"} { // which is the same name to Azure
+						want := "the certificate " + name + " is being " + doing + " already. Wait for what Azure says about it"
+						if ok, err := second(f, ctx, name); ok || err == nil || err.Error() != want || reason(err) != azure.Other {
+							t.Errorf("%s of %s meanwhile: got %v, %v", what, name, ok, err)
+						}
+					}
+				}
+				if len(f.questions) != asked || sent != 0 {
+					t.Errorf("asked %d times and sent %d for what is on its way already", len(f.questions)-asked, sent)
+				}
+				if ok, err := create(f, ctx, "other-one"); !ok || err != nil {
+					t.Errorf("another name meanwhile: got %v, %v", ok, err)
+				}
+			}
+			var out atomic.Bool
+			let := make(chan struct{})
+			close(let)
+			// Not while it looks whether the name is free: when it sends.
+			f.o.HTTP = egress.New(slow{f.azure, "/certificates/new-one/" + map[string]string{"created": "create", "imported": "import"}[doing], func() {
+				if out.CompareAndSwap(false, true) {
+					during()
+				}
+			}, let})
+			f.Start(ctx)
+			key, cert := signedFile(t, nil)
+			f.picks(t, "site.pfx", asPFX(t, key, cert, "hunter2"))
+			if _, err := f.ChooseCertificateFile(ctx, "payments-prod"); err != nil {
+				t.Fatal(err)
+			}
+			// A no ends it as well.
+			f.answer = func(Question) bool { return false }
+			if ok, err := first(f, ctx, "new-one"); ok || err != nil || sent != 0 {
+				t.Fatalf("after a no: got %v, %v and sent %d", ok, err, sent)
+			}
+			f.answer = nil
+			if ok, err := first(f, ctx, "new-one"); !ok || err != nil || !out.Load() {
+				t.Fatalf("got %v, %v", ok, err)
+			}
+			versions, err := f.Versions(ctx, "payments-prod", azure.Certificate, "new-one")
+			if err != nil || len(versions) != 1 || len(f.questions) != 3 || sent != 2 {
+				t.Errorf("it has %d versions, %v, after asking %d times and sending %d", len(versions), err, len(f.questions), sent)
+			}
+			// It has its answer, so the next one is about what is there now.
+			if ok, err := create(f, ctx, "new-one"); ok || reason(err) != azure.Exists || sent != 2 {
+				t.Errorf("afterwards: got %v, %v and sent %d", ok, err, sent)
+			}
+		})
 	}
 }

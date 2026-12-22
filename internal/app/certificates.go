@@ -42,6 +42,13 @@ func (s *Service) CreateCertificate(ctx context.Context, vault string, spec azur
 	if err := azure.CheckCertificate(spec); err != nil {
 		return nil, s.fail(c, err)
 	}
+	// A second one that is asked about while this one is on its way would
+	// find the name free as well, and the certificate would get two versions.
+	done, err := s.only(vault, azure.Certificate, spec.Name, "created")
+	if err != nil {
+		return nil, s.fail(c, err)
+	}
+	defer done()
 	// The common name is the only text here that the window can make up, so
 	// it stands in quotes. Its characters are checked, and none of them ends
 	// the quotes.
@@ -248,6 +255,12 @@ func (s *Service) ImportCertificate(ctx context.Context, vault, name, password s
 	if err := azure.CheckItem(name, ""); err != nil {
 		return nil, s.fail(c, err)
 	}
+	// As for a new certificate: a second one would find the name free as well.
+	done, err := s.only(vault, azure.Certificate, name, "imported")
+	if err != nil {
+		return nil, s.fail(c, err)
+	}
+	defer done()
 	f, q, err := s.asksToImport(ctx, c, vault, name, password)
 	if err != nil {
 		return nil, err

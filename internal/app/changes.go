@@ -346,14 +346,15 @@ func called(kind azure.Kind, name string) string {
 	return "the " + string(kind) + " " + name
 }
 
-// only lets one purge or bring-back of a thing run at a time. A second one
-// would ask about what the first is changing, and send it once more. The page
-// keeps to that as well, but it is not trusted, and it forgets what is on its
-// way when its vault is closed and opened again. Whoever signs in again or
-// changes the tenant leaves the first one behind, which goes on, so this
-// belongs to no session. doing is what happens to the thing, in the words of
-// the refusal: purged or brought back. Whoever gets no error calls done when
-// theirs has ended, whatever has come of it.
+// only lets one purge or bring-back of a thing run at a time, and one making
+// or import of a certificate. A second one would ask about what the first is
+// changing, and send it once more. The page keeps to that as well, but it is
+// not trusted, and it forgets what is on its way when its vault is closed and
+// opened again. Whoever signs in again or changes the tenant leaves the first
+// one behind, which goes on, so this belongs to no session. doing is what
+// happens to the thing, in the words of the refusal, such as purged or brought
+// back. Whoever gets no error calls done when theirs has ended, whatever has
+// come of it.
 func (s *Service) only(vault string, kind azure.Kind, name, doing string) (done func(), err error) {
 	key := strings.ToLower(vault + "/" + string(kind) + "/" + name) // as Azure reads names
 	s.mu.Lock()

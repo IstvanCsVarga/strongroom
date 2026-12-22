@@ -76,7 +76,7 @@ type Service struct {
 	changes int               // how often conn has changed
 	wishes  int               // how often the user wanted it to
 	asked   map[string]signIn // what Azure wants to be asked for, by Problem.SignIn
-	onWay   map[string]string // by vault, kind and name: what is being purged or brought back, of any session, and which of the two
+	onWay   map[string]string // by vault, kind and name: what is being purged, brought back, created or imported, of any session, and which of them
 	started []time.Time       // when a terminal was to open, within the last minute
 
 	copies  atomic.Int64 // how often something was to be copied
