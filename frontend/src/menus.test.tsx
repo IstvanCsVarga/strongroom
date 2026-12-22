@@ -1,8 +1,8 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { expect, onTestFinished, test, vi } from "vitest";
-import { Kind, Reason } from "./api";
-import { contents, days, go, item, trouble } from "./test/go";
+import { Kind, Reason, type State } from "./api";
+import { ada, contents, days, go, item, next, trouble, vault as listed } from "./test/go";
 import { later, open, start } from "./test/setup";
 
 const settings = { theme: "system", clipboardSeconds: 30, pins: [] as string[], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {} };
@@ -344,6 +344,43 @@ test("the menu of a tab goes with its tab", async () => {
   fireEvent.click(vault("web-prod"));
   expect(tabs()).toEqual(["payments-prod", "sandbox", "web-prod (open)"]);
   expect(menu()).toBeNull();
+});
+
+// Its entries would be about a vault that the list does not show, and the first one would open it.
+test("the menu of a vault goes with its vault, and does not come back with it", async () => {
+  // The list is read again after a sign-in, which can take long. A click on what asks for one would close the menu.
+  let arrive!: (s: State) => void;
+  go.Items.mockRejectedValue(trouble(Reason.OtherUser));
+  go.UseCLI.mockImplementation(() => new Promise((resolve) => (arrive = resolve)));
+  const user = await open("payments-prod");
+  await user.click(await screen.findByRole("button", { name: "Continue with that account" }));
+  await rightClick(user, vault("web-prod"));
+  expect(screen.getByRole("menu", { name: "web-prod" })).toBeTruthy();
+  go.Vaults.mockResolvedValue([listed("payments-prod", "Production"), listed("sandbox", "Development")]);
+  await act(async () => arrive(next(ada)));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "web-prod" })).toBeNull());
+  expect(vault("sandbox")).toBeTruthy();
+  expect(menu()).toBeNull();
+  expect(screen.getByRole("navigation", { name: "Vaults" }).contains(focused())).toBe(true); // the keyboard goes on nearby
+  // What a search finds can come after the menu of a vault that it leaves out. On a Mac a click gives the
+  // keyboard to no button, so it can be on nothing before the menu has it, and on nothing again afterwards.
+  let find!: (names: string[]) => void;
+  go.FindVaults.mockImplementationOnce(() => new Promise((resolve) => (find = resolve)));
+  const search = screen.getByRole("searchbox", { name: "Find a vault" });
+  await user.type(search, "pay");
+  await waitFor(() => expect(go.FindVaults).toHaveBeenCalled());
+  search.blur();
+  fireEvent.contextMenu(vault("sandbox"));
+  expect(focused()).toBe(entry("Open"));
+  await act(async () => find(["payments-prod"]));
+  expect(screen.queryByRole("button", { name: "sandbox" })).toBeNull();
+  expect(menu()).toBeNull();
+  // The vault is back when the search is over. Its menu is not.
+  fireEvent.change(search, { target: { value: "" } });
+  expect(vault("sandbox")).toBeTruthy();
+  await later(50);
+  expect(menu()).toBeNull();
+  expect(tabs()).toEqual(["payments-prod (open)"]);
 });
 
 test("a menu opens at the pointer, or at what has the keyboard, and stays inside the window", async () => {

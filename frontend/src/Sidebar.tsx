@@ -26,7 +26,7 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look }: Props
   const app = useContext(AppContext);
   const lists = useId();
   const [query, setQuery] = useState("");
-  const [menu, setMenu] = useState<{ vault: string; at: At } | null>(null); // of a vault
+  const [asked, setMenu] = useState<{ vault: string; at: At } | null>(null); // the menu of a vault
   const wanted = query.trim();
   const exact = address(query); // which is not a name to search for
   const { found, settled } = useSearch(exact ? "" : query, () => service.FindVaults(wanted), [vaults.value]);
@@ -84,6 +84,11 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look }: Props
       setMenu({ vault, at: under(e.currentTarget) });
     },
   });
+  // A vault that leaves the list takes its menu along, as a tab does, and the menu does not come back with it.
+  const menu = asked && names.includes(asked.vault) ? asked : null;
+  useEffect(() => {
+    if (!menu) setMenu(null);
+  }, [menu]);
   const fixed = pins.some((p) => p.toLowerCase() === menu?.vault.toLowerCase());
   // Go copies the name and the address of a vault that Azure lists here, or that
   // the user has opened. A pinned one can be neither: pins are kept for all tenants.
