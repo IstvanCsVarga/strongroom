@@ -134,6 +134,15 @@ func (c *Client) GrantReading(ctx context.Context, v Vault, who auth.Account) er
 		if need := (*auth.SignInRequiredError)(nil); errors.As(err, &need) {
 			return &auth.SignInRequiredError{Request: need.Request, Err: errors.New(said + need.Err.Error())}
 		}
+		// The window offers to go on with the account that the Azure CLI has by
+		// now, or the browser in place of an Azure CLI that is gone. It does so
+		// by the reason that it hears, so these two keep theirs.
+		if other := (*auth.OtherUserError)(nil); errors.As(err, &other) {
+			return &finding{OtherUser, said + other.Error()}
+		}
+		if errors.Is(err, auth.ErrNoCLI) {
+			return &finding{NoCLI, said + auth.ErrNoCLI.Error()}
+		}
 		err = &finding{Unsure, said + p.Message}
 		if p.Intercepted {
 			err = errors.Join(err, errNotAzure)

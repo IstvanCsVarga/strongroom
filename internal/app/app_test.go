@@ -479,6 +479,28 @@ func TestAnotherUserInTheAzureCLI(t *testing.T) {
 	}
 }
 
+// Somebody can do that between the two roles of "Give yourself access" as
+// well. The window hears it as what it is, so that it can offer to go on with
+// that account, and with it that the first role is there.
+func TestAnotherUserBetweenTheRoles(t *testing.T) {
+	f := signedIn(t)
+	f.azure.Intercept = func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodPut && strings.Contains(r.URL.Path, "roleAssignments") {
+			f.login.mu.Lock()
+			f.login.user = "bob@contoso.com"
+			f.login.mu.Unlock()
+		}
+		return false
+	}
+	_, err := f.GrantAccess(t.Context(), "payments-prod")
+	if p := problem(t, err); p.Reason != azure.OtherUser || p.Message != "You have the role Key Vault Secrets User now, but not Key Vault Reader: the Azure CLI is now signed in as bob@contoso.com" {
+		t.Errorf("got %+v", p)
+	}
+	if got := f.vaults[0].Roles; !slices.Equal(got, []string{fakeazure.SecretsUser}) {
+		t.Errorf("the user has the roles %v", got)
+	}
+}
+
 // Azure may ask for a new sign-in in the middle of work, for one vault or for
 // another tenant. The browser has to ask for exactly that, and the user has to
 // end up where they wanted to be.
