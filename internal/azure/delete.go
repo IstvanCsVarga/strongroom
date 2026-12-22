@@ -149,7 +149,8 @@ func (c *Client) remove(ctx context.Context, vault, name string) error {
 
 // Settled waits until Azure has finished deleting these secrets, but not
 // forever, and for all of them no longer than for one. Until then its lists
-// show what was before, as if nothing had worked.
+// show what was before, as if nothing had worked. An Azure that is busy is
+// asked again, as one that has not finished is.
 func (c *Client) Settled(ctx context.Context, vault string, names []string) {
 	v, err := c.open(vault)
 	if err != nil || slices.ContainsFunc(names, func(name string) bool { return CheckItem(name, "") != nil }) {
@@ -160,10 +161,14 @@ func (c *Client) Settled(ctx context.Context, vault string, names []string) {
 	settle(ctx, func() bool {
 		for len(names) > 0 {
 			_, err := v.secrets.GetDeletedSecret(ctx, names[0], nil)
-			if p := Explain(err); p != nil {
-				return p.Reason != NotFound // any other answer will stay the same
+			switch p := Explain(err); {
+			case p == nil:
+				names = names[1:]
+			case p.Reason == NotFound, busy(err):
+				return false // not yet, or Azure does not say now
+			default:
+				return true // any other answer will stay the same
 			}
-			names = names[1:]
 		}
 		return true
 	})

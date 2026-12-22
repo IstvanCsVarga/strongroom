@@ -389,6 +389,53 @@ func TestSeveralDeletionsAreWaitedForOnce(t *testing.T) {
 	})
 }
 
+// A busy Azure says nothing about a deletion, and neither does one that is in
+// trouble. If the wait ended there, the list would show secrets as if nothing
+// had worked. It goes on, but no longer than it would anyway.
+func TestTheWaitForDeletionsGoesOnWhileAzureIsBusy(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				v := vault("myvault")
+				v.Secrets = []*fakeazure.Object{secret("a"), secret("b"), secret("c")}
+				az := fakeazure.New(v)
+				az.Settling = 20 * time.Second
+				client, _ := connect(az)
+				for _, name := range []string{"a", "b"} {
+					if err := client.DeleteListed(t.Context(), "myvault", inList(name)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				from, until := time.Now(), 8*time.Second
+				az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+					if !strings.HasPrefix(r.URL.Path, "/deletedsecrets/") || time.Since(from) > until {
+						return false
+					}
+					w.WriteHeader(status)
+					return true
+				}
+				client.Settled(t.Context(), "myvault", []string{"a", "b"})
+				if took := time.Since(from); took < 20*time.Second || took > 25*time.Second {
+					t.Errorf("waited for %v", took)
+				}
+				if got := names(all(t, client, "myvault", Secret)); !slices.Equal(got, []string{"c"}) {
+					t.Errorf("the vault has %v", got)
+				}
+
+				// Nobody waits forever for an Azure that stays busy.
+				if err := client.DeleteListed(t.Context(), "myvault", inList("c")); err != nil {
+					t.Fatal(err)
+				}
+				az.Change(func() { from, until = time.Now(), 24*time.Hour })
+				client.Settled(t.Context(), "myvault", []string{"c"})
+				if took := time.Since(from); took < 30*time.Second || took > 2*time.Minute {
+					t.Errorf("for good: waited for %v", took)
+				}
+			})
+		})
+	}
+}
+
 // The look at what is deleted can stall like any other answer: its headers
 // come, and something on the way holds the rest. Whoever deletes several
 // secrets does not give up on it, so the wait has an end of its own.

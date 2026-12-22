@@ -110,6 +110,13 @@ func errorCode(err error) string {
 	return body.Error.Code
 }
 
+// busy tells whether the answer is that too much is asked of Azure, or that
+// Azure is in trouble. That says nothing about what was asked for.
+func busy(err error) bool {
+	var refused *azcore.ResponseError
+	return errors.As(err, &refused) && (refused.StatusCode == http.StatusTooManyRequests || refused.StatusCode >= 500)
+}
+
 func explainResponse(refused *azcore.ResponseError) *Problem {
 	var body struct {
 		Error struct {
