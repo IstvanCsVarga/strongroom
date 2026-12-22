@@ -153,41 +153,44 @@ func TestKeyChangesSayWhyNot(t *testing.T) {
 // yes that names another one, or one in another vault, is not a yes to what
 // was asked. Something on the way may have answered, and nobody knows what
 // Azure has done. A deletion is not waited for then either, and does not count
-// as done because the thing never shows up among the deleted ones.
+// as done because the thing never shows up among the deleted ones. The yes to a
+// change of one version names that version as well.
 func TestAYesAboutSomethingElse(t *testing.T) {
 	const version = "11111111111111111111111111111111"
 	const id = "/" + version
 	item := func(_ Item, err error) error { return err }
 	on := Properties{Enabled: true}
-	// asked is the kind and the name that the yes to a change has to name.
+	// asked is the kind and the name that the yes to a change has to name, and
+	// version says that the change is for the version of that ID.
 	type yesTo struct {
-		do    func(context.Context, *Client) error
-		asked string
+		do      func(context.Context, *Client) error
+		asked   string
+		version bool
 	}
 	all := map[string]yesTo{
 		"CreateSecret": {func(ctx context.Context, c *Client) error {
 			return item(c.CreateSecret(ctx, "myvault", "b", "hunter2", on))
-		}, "secrets/b"},
+		}, "secrets/b", false},
 		"AddVersion": {func(ctx context.Context, c *Client) error {
 			return item(c.AddVersion(ctx, "myvault", "a", "hunter2", on, on))
-		}, "secrets/a"},
+		}, "secrets/a", false},
 		"MakeCurrent": {func(ctx context.Context, c *Client) error {
 			seen, err := c.Older(ctx, "myvault", "two", version)
 			if err != nil {
 				return err
 			}
 			return item(c.MakeCurrent(ctx, "myvault", "two", seen))
-		}, "secrets/two"},
+		}, "secrets/two", false},
 		"CopySecret": {func(ctx context.Context, c *Client) error {
 			return item(c.CopySecret(ctx, "myvault", "a", "myvault", "b"))
-		}, "secrets/b"},
+		}, "secrets/b", false},
 		"UpdateSecret": {func(ctx context.Context, c *Client) error {
 			return item(c.UpdateSecret(ctx, "myvault", "a", version, on, Properties{}))
-		}, "secrets/a"},
-		"Enable": {func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", inList("a"), false) }, "secrets/a"},
+		}, "secrets/a", true},
+		"Enable": {func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", inList("a"), false) }, "secrets/a", true},
 	}
 	for name, asked := range map[string]string{"DeleteKey": "keys/k", "DeleteCertificate": "certificates/cert", "CreateKey": "keys/new", "NewKeyVersion": "keys/k"} {
-		all[name] = yesTo{keyChanges[name].do, asked}
+		all[name] = yesTo{keyChanges[name].do, asked, false}
 	}
 	for name, change := range all {
 		kind, called, _ := strings.Cut(change.asked, "/")
@@ -210,6 +213,8 @@ func TestAYesAboutSomethingElse(t *testing.T) {
 			"an address nobody reads": {"https://myvault.vault.azure.net/" + change.asked + "\n" + id, false},
 			"other capitals":          {"https://MyVault.vault.azure.net/" + kind + "/" + strings.ToUpper(called) + id, true},
 			"with the port of HTTPS":  {"https://myvault.vault.azure.net:443/" + change.asked + id, true},
+			"another version":         {"https://myvault.vault.azure.net/" + change.asked + "/22222222222222222222222222222222", !change.version},
+			"no version":              {"https://myvault.vault.azure.net/" + change.asked, !change.version},
 		} {
 			t.Run(name+", "+how, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
@@ -228,7 +233,7 @@ func TestAYesAboutSomethingElse(t *testing.T) {
 					client, _ := connect(az)
 					start := time.Now()
 					err := change.do(t.Context(), client)
-					if p := Explain(err); tt.yes != (p == nil) || p != nil && (p.Reason != Unsure || strings.Contains(err.Error(), "other") || time.Since(start) > time.Second) {
+					if p := Explain(err); tt.yes != (p == nil) || p != nil && (p.Reason != Unsure || strings.Contains(err.Error(), "other") || strings.Contains(err.Error(), "2222") || time.Since(start) > time.Second) {
 						t.Errorf("got %+v after %v", p, time.Since(start))
 					}
 					if sent != 1 {

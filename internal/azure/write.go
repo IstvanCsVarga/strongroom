@@ -338,6 +338,11 @@ func (c *Client) UpdateSecret(ctx context.Context, vault, name, version string, 
 	if err != nil {
 		return Item{}, err
 	}
+	// The change was for one version, and Azure's yes names the one that it
+	// has changed.
+	if i.Version != version {
+		return Item{}, &finding{Unsure, "the answer was a yes that is not about this version of " + name}
+	}
 	if azcore.IsNullValue(a.Expires) && i.Expires != nil || azcore.IsNullValue(a.NotBefore) && i.NotBefore != nil {
 		return Item{}, errors.New("Azure saved the change but kept a date that should go. A new version of the secret can do without it")
 	}
