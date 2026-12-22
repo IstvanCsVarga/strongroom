@@ -207,9 +207,10 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const first = eligible.value?.roles?.length
     ? { label: "Activate a role…", text: "Your company gives you a role for this vault for a time, once you activate it.", run: () => activate(again) }
     : undefined;
-  // A role that is active takes Azure a while as well, and Go has said so in its own words.
-  const activated = (says: string) => {
-    setAllowed({ reason: Reason.NoRole, until: Date.now() + patience, says });
+  // A role that is active takes Azure a while as well, and Go has said so in its own words. Without them, only the
+  // vault knows whether a role is active.
+  const activated = (says?: string) => {
+    if (says) setAllowed({ reason: Reason.NoRole, until: Date.now() + patience, says });
     refresh();
   };
 

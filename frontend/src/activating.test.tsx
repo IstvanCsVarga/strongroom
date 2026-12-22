@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { expect, test } from "vitest";
 import { Kind, Outcome, Place, Reason, Refusal, type Activation, type Eligibility, type EligibleRole, type Problem } from "./api";
 import { date } from "./format";
-import { cancelled, contents, days, go, role, trouble } from "./test/go";
+import { ada, cancelled, contents, days, go, next, role, trouble } from "./test/go";
 import { later, open, start } from "./test/setup";
 
 // Two roles as Go hands them out: what stands for each is made up there, and says nothing about the role.
@@ -484,4 +484,163 @@ test("a request that Go or Azure does not take is explained in the dialog, in th
   await user.click(send()); // and the next try starts without it
   await waitFor(() => expect(box().queryByRole("alert")).toBeNull());
   expect(go.ActivateRole).toHaveBeenCalledTimes(3);
+  // A no has changed nothing, so the vault is not asked again.
+  const tries = go.Items.mock.calls.length;
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await later(1000);
+  expect(go.Items.mock.calls.length).toBe(tries);
+});
+
+test("without a clear answer the dialog says that the role may be active, and only the vault is asked again", async () => {
+  const user = await asked();
+  const tries = go.Items.mock.calls.length;
+  go.ActivateRole.mockRejectedValueOnce(trouble(Reason.Unsure, { message: "the change was sent, but the answer to it did not end in time" }));
+  await user.type(reason(), "on call");
+  await user.click(send());
+  const alert = await box().findByRole("alert");
+  expect(alert.textContent).toBe("It is not clear whether that workedThe role may be active. Cancel to see whether the vault opens, which can take Azure some minutes.Detailsthe change was sent, but the answer to it did not end in time");
+  expect(within(alert).queryAllByRole("button")).toEqual([]);
+  // Nothing is sent again by itself, and the vault stays as it is behind the dialog.
+  await later(30_000);
+  expect(go.ActivateRole).toHaveBeenCalledOnce();
+  expect(go.Items.mock.calls.length).toBe(tries);
+  expect(reason().value).toBe("on call");
+  // The role may be active whatever the user does next.
+  await user.type(reason(), " tonight");
+  expect(box().queryByRole("alert")).toBeNull();
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(go.Items.mock.calls.length).toBeGreaterThan(tries); // only the vault knows
+  expect(screen.queryByText(/Waiting for Azure to let you in/)).toBeNull(); // and nobody knows that it will open
+  expect(await offer()).toBeTruthy();
+  expect(go.EligibleRoles).toHaveBeenCalledTimes(2); // for what the vault says now
+});
+
+test("an unclear answer that something on the network gave says so, and Escape asks the vault as well", async () => {
+  const user = await asked();
+  const tries = go.Items.mock.calls.length;
+  go.ActivateRole.mockRejectedValueOnce(trouble(Reason.Unsure, { message: "the answer was 502 Bad Gateway", intercepted: true }));
+  await user.click(send());
+  expect((await box().findByRole("alert")).textContent).toMatch(/^It is not clear whether that workedSomething on your network answered instead of Azure\. The role may be active\. Cancel to see whether the vault opens/);
+  const dialog = screen.getByRole<HTMLDialogElement>("dialog");
+  expect(fireEvent(dialog, new Event("cancel", { cancelable: true }))).toBe(true);
+  dialog.close();
+  fireEvent(dialog, new Event("close"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(go.Items.mock.calls.length).toBeGreaterThan(tries);
+});
+
+const unknown = "Strongroom has not found this role for payments-prod. Look for the roles again";
+const lookedAgain = "Strongroom has looked for the roles again, because it did not know this one any more. Check which one is chosen, then activate it.";
+
+/** forgotten has Go not know the role that the user asks for, and holds back what it finds when it looks again. */
+async function forgotten() {
+  const user = await asked();
+  await user.click(pick("Key Vault Administrator"));
+  await user.selectOptions(time(), "2 hours");
+  await user.type(reason(), "on call");
+  go.ActivateRole.mockRejectedValueOnce(trouble(Reason.Other, { message: unknown }));
+  let answer!: (found: Eligibility) => void;
+  let fail!: (e: Error) => void;
+  go.EligibleRoles.mockImplementationOnce(() => new Promise((resolve, reject) => ([answer, fail] = [resolve, reject])));
+  await user.click(send());
+  await waitFor(() => expect(said()).toBe("Looking for the roles again…"));
+  return { user, answer: (found: Eligibility) => act(async () => answer(found)), fail: (e: Error) => act(async () => fail(e)) };
+}
+
+test("a role that Go does not know any more has the roles read again, and the dialog says so", async () => {
+  const { user, answer } = await forgotten();
+  expect(go.EligibleRoles.mock.calls).toEqual([["payments-prod"], ["payments-prod"]]);
+  expect(box().queryByRole("alert")).toBeNull(); // the window does what Go's sentence asks for
+  // Until Go has looked, there is nothing to ask for.
+  expect(time().closest("fieldset")!.disabled).toBe(true);
+  expect(send().getAttribute("aria-disabled")).toBe("true");
+  await user.click(send());
+  expect(go.ActivateRole).toHaveBeenCalledOnce();
+  // Go has made up something new to stand for each role.
+  await answer({ roles: [{ ...narrow, handle: "Aa11Bb" }, { ...wide, handle: "Cc22Dd" }], problem: null });
+  expect(said()).toBe(lookedAgain);
+  expect(time().closest("fieldset")!.disabled).toBe(false);
+  expect([chosen(), time().value, reason().value]).toEqual([["Key Vault Administrator"], "120", "on call"]);
+  await user.click(send());
+  expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Cc22Dd", 120, "on call"]);
+  expect(go.EligibleRoles).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(said()).toBe(""));
+  // The refusal offers what Go knows now.
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  await user.click(await offer());
+  await user.click(send());
+  expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Aa11Bb", 60, ""]);
+});
+
+test("if the role is not among those that Go finds then, another one is chosen, and the dialog says to check", async () => {
+  const { user, answer } = await forgotten();
+  const reader = role("Key Vault Reader", { handle: "Ee33Ff" });
+  await answer({ roles: [reader, { ...narrow, handle: "Aa11Bb" }], problem: null });
+  expect(said()).toBe(lookedAgain);
+  expect(chosen()).toEqual(["Key Vault Reader"]);
+  await user.click(send());
+  expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Ee33Ff", 120, "on call"]);
+});
+
+test("if Go finds no role then, there is nothing to activate, and the refusal does not offer it any more", async () => {
+  const { user, answer } = await forgotten();
+  await answer({ roles: [], problem: null });
+  expect(said()).toBe("Strongroom has looked for the roles again, and there is none left that you can activate for payments-prod.");
+  expect(box().queryAllByRole("radio")).toEqual([]);
+  expect(time().closest("fieldset")!.disabled).toBe(true);
+  expect(send().getAttribute("aria-disabled")).toBe("true");
+  await user.click(send());
+  expect(go.ActivateRole).toHaveBeenCalledOnce();
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(ways()).toEqual(["Give yourself access", "Try again"]);
+});
+
+test("if Go cannot look for the roles then, the dialog says why and tries again", async () => {
+  const { user, fail } = await forgotten();
+  await fail(trouble(Reason.Unreachable));
+  const alert = box().getByRole("alert");
+  expect(alert.textContent).toMatch(/^No answer from AzureCheck your connection, then try again\./);
+  expect(said()).toBe("");
+  expect(send().getAttribute("aria-disabled")).toBe("true");
+  await user.click(within(alert).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(said()).toBe(lookedAgain));
+  expect(go.EligibleRoles).toHaveBeenCalledTimes(3);
+  expect(box().queryByRole("alert")).toBeNull();
+  expect([chosen(), time().value, reason().value]).toEqual([["Key Vault Administrator"], "120", "on call"]);
+  expect(send().getAttribute("aria-disabled")).toBe("false");
+});
+
+test("where Azure wants a new sign-in for the request, the dialog offers it, and nothing is sent by itself afterwards", async () => {
+  const user = await asked();
+  go.ActivateRole.mockRejectedValueOnce(trouble(Reason.SignIn, { message: "Azure asks for more proof that it is you", signIn: "what-go-made-up" }));
+  await user.click(send());
+  const alert = await box().findByRole("alert");
+  expect(alert.textContent).toBe("Azure wants you to sign inAzure asks for more proof that it is youSign in");
+  let enter!: () => void;
+  go.SignIn.mockImplementationOnce(() => new Promise((resolve) => (enter = () => resolve(next(ada)))));
+  await user.click(within(alert).getByRole("button", { name: "Sign in" }));
+  expect(go.SignIn).toHaveBeenCalledExactlyOnceWith("what-go-made-up");
+  expect(screen.getAllByRole("dialog")).toHaveLength(2);
+  // Go has forgotten the roles of the session before. The vault is read again, and its roles for what it says then.
+  await act(async () => enter());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(await offer()).toBeTruthy();
+  expect(go.EligibleRoles).toHaveBeenCalledTimes(2);
+  expect(go.ActivateRole).toHaveBeenCalledOnce();
+});
+
+// Azure's management answers a request, not the vault, so nothing is said that only a vault could say.
+test.each([
+  [Reason.NotAllowed, /^Azure does not let you activate this roleAsk whoever gave it to you\.Detailsazure says not-allowed$/],
+  [Reason.NotFound, /^It is not there any moreSomebody may have taken the role away, or removed what it is for\. Cancel, then try the vault again\.Detailsazure says not-found$/],
+  [Reason.Throttled, /^Azure asks you to slow downAzure is getting too many requests\. Wait a few seconds, then try again\.Detailsazure says throttled$/],
+  [Reason.Unreachable, /^No answer from AzureCheck your connection, then try again\.Detailsazure says unreachable$/],
+])("what stops a request is explained for a request, and not for a vault: %s", async (stopped, text) => {
+  const user = await asked();
+  go.ActivateRole.mockRejectedValueOnce(trouble(stopped));
+  await user.click(send());
+  expect((await box().findByRole("alert")).textContent).toMatch(text);
 });

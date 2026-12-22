@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { Outcome, Place, problem, Refusal, service, type Activation, type Eligibility, type EligibleRole, type Problem } from "./api";
+import { Outcome, Place, problem, Reason, Refusal, service, type Activation, type Eligibility, type EligibleRole, type Problem } from "./api";
 import { Dialog } from "./Dialog";
 import { date } from "./format";
 import type { Loaded } from "./hooks";
@@ -10,16 +10,31 @@ import { capital, Trouble } from "./Trouble";
 
 type Props = {
   vault: string;
-  /** found is what Go has read for the refusal that the vault shows. Go activates nothing else for it. */
+  /** found is what Go has read for the refusal that the vault shows, and reads again when asked. Go activates nothing else for it. */
   found: Loaded<Eligibility>;
-  /** active gets what Go says once a role is active. The vault can take some minutes to open then. */
-  active: (says: string) => void;
+  /** active gets what Go says once a role is active: the vault can take some minutes to open then. It gets nothing if the role only may be active. */
+  active: (says?: string) => void;
   close: () => void;
 };
 
 // The times that a role can be asked for. Go takes 30 minutes to 8 hours.
 const times = [30, 60, 120, 240, 480];
 const span = (minutes: number) => (minutes < 60 ? `${minutes} minutes` : minutes === 60 ? "1 hour" : `${minutes / 60} hours`);
+
+/** unknown tells Go's no to a role that it has not read for this vault, or not in this session. Go has no reason of its own for that, so its sentence has to tell. */
+const unknown = (p: Problem) => p.message.includes("has not found this role");
+
+/** says is what a problem means for a request. Azure's management answers it, not the vault, so nothing is said that only a vault could say. */
+const says = (p: Problem) =>
+  ({
+    [Reason.Unsure]: {
+      title: "It is not clear whether that worked",
+      text: `${p.intercepted ? "Something on your network answered instead of Azure. " : ""}The role may be active. Cancel to see whether the vault opens, which can take Azure some minutes.`,
+    },
+    [Reason.NotAllowed]: { title: "Azure does not let you activate this role", text: "Ask whoever gave it to you." },
+    [Reason.NotFound]: { title: "It is not there any more", text: "Somebody may have taken the role away, or removed what it is for. Cancel, then try the vault again." },
+    [Reason.Throttled]: { title: "Azure asks you to slow down", text: "Azure is getting too many requests. Wait a few seconds, then try again." },
+  })[p.reason as string];
 
 /**
  * ActivateDialog asks for a role that the user's company gives them for a time.
@@ -31,12 +46,15 @@ const span = (minutes: number) => (minutes < 60 ? `${minutes} minutes` : minutes
 export function ActivateDialog({ vault, found, active, close }: Props) {
   const roles = found.value?.roles ?? [];
   const [wanted, want] = useState<EligibleRole>(); // until the user chooses, it is the first one, which reaches the least
-  const role = roles.find((r) => r.handle === wanted?.handle) ?? roles[0];
+  // Roles that Go has read again are the same under other names.
+  const role = roles.find((r) => r.handle === wanted?.handle) ?? roles.find((r) => r.name === wanted?.name && r.where === wanted?.where) ?? roles[0];
   const [minutes, setMinutes] = useState(60);
   const [why, setWhy] = useState("");
   const [busy, setBusy] = useState(false);
   const [trouble, setTrouble] = useState<Problem | null>(null);
   const [said, setSaid] = useState<Activation | null>(null); // what has become of a request after which the dialog stays
+  const [again, setAgain] = useState(false); // whether the roles were read once more, because Go did not know the one that was asked for
+  const unsure = useRef(false); // whether a request has got no clear answer here, so that a role may be active
   const submit = useRef<HTMLButtonElement>(null);
   const time = useRef<HTMLSelectElement>(null);
   const reason = useRef<HTMLInputElement>(null);
@@ -53,12 +71,14 @@ export function ActivateDialog({ vault, found, active, close }: Props) {
   const forget = () => {
     setTrouble(null);
     setSaid(null);
+    setAgain(false);
   };
+  const ready = !busy && !found.busy && !!role;
 
   // Go asks the user before it sends anything, and checks all that it gets here.
   const activate = (e: FormEvent) => {
     e.preventDefault();
-    if (busy) return;
+    if (!ready) return;
     submit.current!.focus(); // the fields are about to let go of the keyboard
     setBusy(true);
     forget();
@@ -72,16 +92,26 @@ export function ActivateDialog({ vault, found, active, close }: Props) {
       },
       (e) => {
         setBusy(false);
-        setTrouble(problem(e));
+        const p = problem(e);
+        if (unknown(p)) {
+          setAgain(true);
+          return found.reload();
+        }
+        setTrouble(p);
+        if (p.reason === Reason.Unsure) unsure.current = true;
       },
     );
   };
-  const leave = () => busy || close();
+  const leave = () => {
+    if (busy) return;
+    if (unsure.current) active(); // only the vault knows
+    close();
+  };
   return (
     <Dialog title={`Activate a role for ${vault}`} close={leave} stay={busy}>
       <p>A role stays active for the time that you choose, and Strongroom cannot end it before then. It asks you once more before it asks Azure for the role.</p>
       <form onSubmit={activate}>
-        <fieldset disabled={busy}>
+        <fieldset disabled={!ready}>
           <fieldset role="radiogroup" aria-labelledby={label} className="roles">
             <legend id={label}>Role</legend>
             {roles.map((r) => (
@@ -142,8 +172,21 @@ export function ActivateDialog({ vault, found, active, close }: Props) {
           </Field>
         </fieldset>
         {found.value?.problem && <p className="hint">{capital(found.value.problem.message)}</p>}
-        {trouble && <Trouble problem={trouble} />}
+        {trouble && <Trouble problem={trouble} says={says(trouble)} />}
+        {found.problem && <Trouble problem={found.problem} retry={found.reload} />}
         <div role="status" className="outcome">
+          {again &&
+            (found.busy ? (
+              <p>Looking for the roles again…</p>
+            ) : (
+              found.value && (
+                <p>
+                  {role
+                    ? "Strongroom has looked for the roles again, because it did not know this one any more. Check which one is chosen, then activate it."
+                    : `Strongroom has looked for the roles again, and there is none left that you can activate for ${vault}.`}
+                </p>
+              )
+            ))}
           {said && !tooLong && !noReason && <p>{said.message}</p>}
         </div>
         <div className="buttons">
@@ -152,7 +195,7 @@ export function ActivateDialog({ vault, found, active, close }: Props) {
               Cancel
             </button>
           )}
-          <button ref={submit} className={sent ? undefined : "primary"} aria-disabled={busy}>
+          <button ref={submit} className={sent ? undefined : "primary"} aria-disabled={!ready}>
             {busy ? "Activating…" : "Activate…"}
           </button>
           {sent && (
