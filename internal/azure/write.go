@@ -147,7 +147,9 @@ func older(all []Item, vault, name, version string) (Restorable, error) {
 	switch {
 	case i < 0:
 		return Restorable{}, gone(vault, name)
-	case all[0].Managed || all[i].Managed:
+	// As before a deletion, see managed: any of the newest versions can be the
+	// current one, and so can one that does not say when it was made.
+	case managed(all) || all[i].Managed:
 		return Restorable{}, fmt.Errorf("%s belongs to a certificate, and Azure makes its versions", name)
 	// Azure only tells the second in which a version was made, and lists those
 	// from the same one in an order of its own.

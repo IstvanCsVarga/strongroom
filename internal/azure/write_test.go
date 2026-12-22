@@ -690,6 +690,57 @@ func TestOlder(t *testing.T) {
 	}
 }
 
+// Nobody knows when a version without a date was made, so it can be the
+// newest one. If it belongs to a certificate, the secret is taken for a
+// certificate's, as before a deletion and a new version, and no older version
+// of it becomes the current one: neither at the look before the question nor
+// at the one after the yes.
+func TestNoOlderVersionBesideACertificatesVersionWithoutADate(t *testing.T) {
+	const one, two, three = "11111111111111111111111111111111", "22222222222222222222222222222222", "33333333333333333333333333333333"
+	dated := func(seconds int64) map[string]any {
+		return map[string]any{"enabled": true, "created": t0.Unix() + seconds, "updated": t0.Unix() + seconds}
+	}
+	for _, first := range []bool{true, false} { // whether Azure lists the one without a date first
+		v := vault("myvault")
+		v.Secrets = []*fakeazure.Object{secret("a", &fakeazure.Version{ID: one, Value: "old", Created: t0, Updated: t0}, &fakeazure.Version{ID: two, Value: "new", Created: t0.Add(5 * time.Second), Updated: t0.Add(5 * time.Second)})}
+		az := fakeazure.New(v)
+		certificates := false // whether the version without a date says that it belongs to a certificate
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") == "" || r.URL.Path != "/secrets/a/versions" {
+				return false
+			}
+			const at = "https://myvault.vault.azure.net/secrets/a/"
+			undated := map[string]any{"id": at + three}
+			if certificates {
+				undated["managed"] = true
+			}
+			versions := []any{map[string]any{"id": at + one, "attributes": dated(0)}, map[string]any{"id": at + two, "attributes": dated(5)}, undated}
+			if first {
+				slices.Reverse(versions)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"value": versions})
+			return true
+		}
+		client, _ := connect(az)
+		// As long as it is an ordinary one, the older version can become the current one.
+		seen, err := client.Older(t.Context(), "myvault", "a", one)
+		if err != nil || seen.Old.Version != one || seen.Current.Version != two {
+			t.Fatalf("the one without a date first %t: got %+v, %v", first, seen, err)
+		}
+		az.Change(func() { certificates = true })
+		_, look := client.Older(t.Context(), "myvault", "a", one)
+		_, save := client.MakeCurrent(t.Context(), "myvault", "a", seen)
+		for what, err := range map[string]error{"the look before the question": look, "the look after the yes": save} {
+			if err == nil || !strings.Contains(err.Error(), "belongs to a certificate") {
+				t.Errorf("the one without a date first %t, %s: got %v", first, what, err)
+			}
+		}
+		if c := changes(az); len(c) != 0 {
+			t.Errorf("the one without a date first %t: sent %v", first, c)
+		}
+	}
+}
+
 // "The new region needs the same secrets." A copy is a new secret in another
 // vault, or under another name: the current value of the one that it is from,
 // with the content type, the tags and the dates that this has. Nothing else
