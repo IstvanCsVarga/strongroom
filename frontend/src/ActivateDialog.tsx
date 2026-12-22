@@ -17,8 +17,13 @@ type Props = {
    * is busy while the vault or its roles are read again, and has no roles where there is nothing to activate.
    */
   found: Loaded<Eligibility>;
-  /** hold keeps the dialog whatever becomes of the vault: a request is with Go, and only the dialog says what comes of it. */
-  hold: () => void;
+  /** unasked says why Go has not looked for roles, where it has not. Only Go knows that there is none. */
+  unasked?: string;
+  /**
+   * hold keeps the dialog whatever becomes of the vault: a request is with Go, and only the dialog says what comes
+   * of it. It lets go again if the user says no to Go's question: nothing was sent then.
+   */
+  hold: (on: boolean) => void;
   /**
    * active gets what Go says once a role is active, and what of the vault that role opens: that can take some
    * minutes then. It gets nothing if the role only may be active. Either way the vault is read again, and the
@@ -61,7 +66,7 @@ const says = (p: Problem) =>
  * what Azure has made of the request. Nor does the vault take it away then, if
  * something else reads it again meanwhile.
  */
-export function ActivateDialog({ vault, found, hold, active, close }: Props) {
+export function ActivateDialog({ vault, found, unasked, hold, active, close }: Props) {
   const { session } = useContext(AppContext);
   const roles = found.value?.roles ?? [];
   const [wanted, want] = useState<EligibleRole>(); // until the user chooses, it is the first one, which reaches the least
@@ -109,12 +114,12 @@ export function ActivateDialog({ vault, found, hold, active, close }: Props) {
     if (!ready) return;
     submit.current!.focus(); // the fields are about to let go of the keyboard
     setBusy(true);
-    hold();
+    hold(true);
     forget();
     service.ActivateRole(vault, role.handle, minutes, why).then(
       (got) => {
         setBusy(false);
-        if (!got) return; // the user has said no
+        if (!got) return hold(false); // the user has said no
         if (got.outcome !== Outcome.Active && got.refusal !== Refusal.AlreadyActive) return setSaid(got);
         active(got.message, opens(role));
       },
@@ -229,9 +234,9 @@ export function ActivateDialog({ vault, found, hold, active, close }: Props) {
               Looking for the roles again…
             </p>
           ) : found.value && !role ? (
-            // Go has found none, or the vault does not refuse for lack of a role any more, or Azure does not list it.
-            <p key="none" ref={reveal}>
-              There is no role to activate for {vault} any more.
+            // Go has found none, or Azure does not list the vault. Where Go has not looked, the dialog says why.
+            <p key={unasked ?? "none"} ref={reveal}>
+              {unasked ?? `There is no role to activate for ${vault} any more.`}
             </p>
           ) : (
             again &&

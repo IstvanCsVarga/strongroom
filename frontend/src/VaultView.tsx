@@ -233,7 +233,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   // The dialog for it stays while the vault is read again, and afterwards if the vault refuses as before. It goes
   // when the vault has opened or refuses for another reason: there is nothing to activate a role for then. Once the
   // user has sent a request, it stays whatever becomes of the vault, until they close it: nobody else would say what
-  // Azure has made of the request.
+  // Azure has made of the request. If they say no to Go's question, nothing was sent, and it goes as before.
   const [activating, activate] = useState<"" | "choosing" | "sent">("");
   useEffect(() => {
     if (activating === "choosing" && !busy && !lacking) activate("");
@@ -241,14 +241,24 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   // Go says of each role which kinds it opens. Only those are offered that open something of what is refused in
   // view: any other one would be activated for nothing that the user looks at.
   const opening = (eligible.value?.roles ?? []).filter((r) => r.reads?.some((k) => wanted.includes(k)));
-  // What the dialog offers is what Go has found for the vault as it was read last. While the vault is read again,
-  // nobody knows what that will be. A look at a vault that waits for Azure is no such read, and where the vault
-  // does not refuse for lack of a role, there is nothing to activate.
-  const rereading = busy && !waiting;
+  // What the dialog offers is what Go has found for the vault as it was read last. While what is in view is read
+  // again, nobody knows what that will be. A kind that waits for Azure is not read for that: nobody looks for a
+  // role for it until Azure has answered.
+  const rereading = wanted.some((k) => lists[k].busy && !late(k));
   const roles: Loaded<Eligibility> =
     vault && lacking
       ? { ...eligible, value: eligible.value && { ...eligible.value, roles: opening } }
       : { busy: rereading, value: rereading ? undefined : noRoles, reload: eligible.reload };
+  // Only Go knows that there is no role, and it is asked where a vault that Azure lists refuses for lack of one.
+  // For a vault that Azure does not list, it would find none. Elsewhere nobody has looked, and the dialog says why.
+  const unasked =
+    vault === undefined
+      ? "Strongroom could not read your list of vaults, so it has not looked for roles again."
+      : lacking
+        ? undefined
+        : missing.length
+          ? `Strongroom is waiting for Azure to let you into ${name}, and has not looked for roles again.`
+          : `${name} does not keep you out for lack of a role now, so Strongroom has not looked for roles again.`;
   // The offer says what the role opens that opens the most of it.
   const most = opening.map((r) => wanted.filter((k) => r.reads!.includes(k))).reduce((a, b) => (b.length > a.length ? b : a), []);
   const first = opening.length
@@ -637,7 +647,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
       {/* Nor is this one, which can have a copy on its way too, and values that somebody has agreed to have read. */}
       {comparing && <CompareDialog vault={name} vaults={vaults} changed={copied} close={() => compare(false)} />}
       {/* Nor this one, which waits for what Azure makes of a request. */}
-      {activating && <ActivateDialog vault={name} found={roles} hold={() => activate("sent")} active={activated} close={() => activate("")} />}
+      {activating && <ActivateDialog vault={name} found={roles} unasked={unasked} hold={(on) => activate(on ? "sent" : "choosing")} active={activated} close={() => activate("")} />}
     </>
   );
 }
