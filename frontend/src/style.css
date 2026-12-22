@@ -424,6 +424,83 @@ button.quiet:hover {
 .in-mac-window .sidebar > header {
   padding-top: 52px; /* below the window's own buttons */
 }
+/* The field for the vaults, with the filter beside it */
+.find {
+  position: relative; /* the panel of the filter hangs below it */
+  display: flex;
+  gap: 4px;
+}
+.find .search {
+  flex: 1;
+  min-width: 0;
+}
+.find .filter {
+  width: 28px; /* as high as the field */
+  height: 28px;
+}
+.find .filter[data-on="true"] {
+  background: var(--soft);
+  color: var(--accent);
+}
+.filters {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 3; /* above what sticks to the top and the bottom of the list */
+  max-height: calc(100vh - 48px); /* a small window has no room for all of it */
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  --wails-draggable: no-drag; /* a press on a name is for its checkbox, not for the window */
+}
+.in-mac-window .filters {
+  max-height: calc(100vh - 92px);
+}
+.filters fieldset + fieldset {
+  margin-top: 8px;
+}
+.filters legend {
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+/* A long group scrolls in itself. It shows half a line more than eight, so that it is seen to go on. */
+.filters fieldset div {
+  max-height: 204px;
+  overflow: auto;
+}
+.filters label {
+  position: relative; /* what only screen readers get of it scrolls along, and makes the panel no longer */
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0 4px;
+  border-radius: 4px;
+}
+.filters label:hover {
+  background: var(--hover);
+}
+.filters input {
+  flex: none;
+  margin: 0;
+}
+.filters bdi,
+.filters label small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.filters label small:last-child {
+  flex: none; /* the number of vaults is never cut */
+  margin-left: auto;
+}
 .vaults {
   flex: 1;
   min-height: 0;

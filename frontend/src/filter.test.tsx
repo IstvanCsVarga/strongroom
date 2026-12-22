@@ -1,0 +1,301 @@
+import { act, screen, waitFor, within } from "@testing-library/react";
+import { expect, test } from "vitest";
+import type { Vault } from "./api";
+import { contoso, go, vault } from "./test/go";
+import { later, start } from "./test/setup";
+
+const settings = { theme: "system", clipboardSeconds: 30, pins: [] as string[], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {}, paneWidths: {}, columnWidths: {}, rules: { app: false, updates: "", clipboardSeconds: 0, noFiles: false, unclear: "" } };
+
+const at = (name: string, subscription: string, resourceGroup: string, location: string): Vault => ({ ...vault(name, subscription), resourceGroup, location });
+// Three subscriptions and three regions. Two of the subscriptions have a resource group that is called rg-people.
+const company = [
+  at("payments-prod", "Production", "rg-payments", "westeurope"),
+  at("payroll-prod", "Production", "rg-people", "northeurope"),
+  at("web-prod", "Production", "rg-web", "westeurope"),
+  at("people-dev", "Development", "rg-people", "westeurope"),
+  at("sandbox", "Development", "rg-sandbox", "northeurope"),
+  at("partner-keys", "Partner", "rg-partner", "eastus"),
+];
+const everything = [
+  ["Development", ["people-dev", "sandbox"]],
+  ["Partner", ["partner-keys"]],
+  ["Production", ["payments-prod", "payroll-prod", "web-prod"]],
+];
+
+/** begin starts the app with these vaults in its list. */
+async function begin(vaults = company) {
+  go.Vaults.mockResolvedValue(vaults);
+  go.FindVaults.mockImplementation(async (query) => vaults.map((v) => v.name).filter((name) => name.includes(query.toLowerCase())));
+  const user = start();
+  await screen.findByRole("button", { name: vaults[0].name });
+  return user;
+}
+type User = ReturnType<typeof start>;
+
+const nav = () => within(screen.getByRole("navigation", { name: "Vaults" }));
+const search = () => nav().getByRole("searchbox", { name: "Find a vault" });
+const button = () => nav().getByRole("button", { name: /^Filter the vaults/ });
+const panel = () => screen.queryByRole("dialog", { name: "Filter the vaults" });
+/** line is the checkbox of a choice. Its name also says how many vaults it has, which is left out here. */
+const line = (name: string) => within(panel()!).getByRole<HTMLInputElement>("checkbox", { name: new RegExp(`^${name} \\d+ vaults?$`) });
+/** lines are the choices of a group as a screen reader says them, and "x" before those that are chosen. */
+const lines = (group: string) =>
+  within(within(panel()!).getByRole("group", { name: group }))
+    .getAllByRole<HTMLInputElement>("checkbox")
+    .map((box) => `${box.checked ? "x " : ""}${box.closest("label")!.textContent}`);
+/** listed is what the list shows: every heading with its vaults. */
+const listed = () =>
+  nav()
+    .queryAllByRole("group")
+    .filter((group) => group.matches("section"))
+    .map((group) => [group.getAttribute("aria-label"), within(group).queryAllByRole("button", { name: /^[a-z-]+$/ }).map((b) => b.textContent)]);
+
+/** choose opens the filter, ticks what is named, and closes it. */
+async function choose(user: User, ...names: string[]) {
+  await user.click(button());
+  for (const name of names) await user.click(line(name));
+  await user.keyboard("{Escape}");
+}
+
+test.each([
+  ["Subscription", "Development", [["Development", ["people-dev", "sandbox"]]]],
+  ["Resource group", "rg-web", [["Production", ["web-prod"]]]],
+  // A subscription without a vault there has no heading either.
+  ["Region", "northeurope", [["Development", ["sandbox"]], ["Production", ["payroll-prod"]]]],
+])("the list shows the vaults of a chosen %s, and all of them without it", async (group, name, left) => {
+  const user = await begin();
+  expect(listed()).toEqual(everything);
+  await user.click(button());
+  const box = within(within(panel()!).getByRole("group", { name: group })).getByRole<HTMLInputElement>("checkbox", { name: new RegExp(`^${name} `) });
+  expect(box.checked).toBe(false);
+  await user.click(box);
+  expect(box.checked).toBe(true);
+  expect(listed()).toEqual(left);
+  await user.click(box);
+  expect(listed()).toEqual(everything);
+});
+
+test("the filter offers what the vaults have, each with the number of its vaults", async () => {
+  const user = await begin();
+  await user.click(button());
+  expect(within(panel()!).getAllByRole("group").map((group) => group.querySelector("legend")!.textContent)).toEqual(["Subscription", "Resource group", "Region"]);
+  expect(lines("Subscription")).toEqual(["Development 2 vaults", "Partner 1 vault", "Production 3 vaults"]);
+  expect(lines("Region")).toEqual(["eastus 1 vault", "northeurope 2 vaults", "westeurope 3 vaults"]);
+});
+
+// One subscription, one resource group and one region are still a list each: it tells what there is.
+test("a group with one choice is shown", async () => {
+  const user = await begin([company[0]]);
+  await user.click(button());
+  expect(["Subscription", "Resource group", "Region"].map(lines)).toEqual([["Production 1 vault"], ["rg-payments 1 vault"], ["westeurope 1 vault"]]);
+});
+
+test("the filter takes any of what is chosen in a group, and something of every group", async () => {
+  const user = await begin();
+  await user.click(button());
+  await user.click(line("northeurope"));
+  await user.click(line("eastus"));
+  expect(listed()).toEqual([["Development", ["sandbox"]], ["Partner", ["partner-keys"]], ["Production", ["payroll-prod"]]]);
+  await user.click(line("Production"));
+  expect(listed()).toEqual([["Production", ["payroll-prod"]]]);
+  await user.click(line("Development"));
+  expect(listed()).toEqual([["Development", ["sandbox"]], ["Production", ["payroll-prod"]]]);
+  await user.click(line("rg-sandbox"));
+  expect(listed()).toEqual([["Development", ["sandbox"]]]);
+});
+
+test("a vault shows if it fits the filter and what is typed", async () => {
+  const user = await begin();
+  await choose(user, "westeurope");
+  await user.type(search(), "pay");
+  await waitFor(() => expect(listed()).toEqual([["Production", ["payments-prod"]]]));
+  // Enter opens what the list shows first, and never a vault that the filter has taken out of it.
+  await user.clear(search());
+  await user.type(search(), "payroll-prod{Enter}");
+  await later(500);
+  expect(listed()).toEqual([]);
+  expect(screen.queryByRole("tab")).toBeNull();
+  expect(go.AllowVault).not.toHaveBeenCalled();
+  await user.clear(search());
+  await user.type(search(), "pay{Enter}");
+  expect(await screen.findByRole("tab", { name: "payments-prod", selected: true })).toBeTruthy();
+  // The search is over then. The filter stays.
+  await waitFor(() => expect(listed()).toEqual([["Development", ["people-dev"]], ["Production", ["payments-prod", "web-prod"]]]));
+});
+
+test("resource groups are those of the chosen subscriptions", async () => {
+  const user = await begin();
+  await user.click(button());
+  expect(lines("Resource group")).toEqual(["rg-partner 1 vault", "rg-payments 1 vault", "rg-people Development 1 vault", "rg-people Production 1 vault", "rg-sandbox 1 vault", "rg-web 1 vault"]);
+  await user.click(line("Production"));
+  expect(lines("Resource group")).toEqual(["rg-payments 1 vault", "rg-people 1 vault", "rg-web 1 vault"]);
+  await user.click(line("rg-web"));
+  expect(listed()).toEqual([["Production", ["web-prod"]]]);
+  // Another subscription brings its own along, and what is chosen stays chosen.
+  await user.click(line("Partner"));
+  expect(lines("Resource group")).toEqual(["rg-partner 1 vault", "rg-payments 1 vault", "rg-people 1 vault", "x rg-web 1 vault"]);
+});
+
+test("a resource group goes out of the filter with its subscription", async () => {
+  const user = await begin();
+  await user.click(button());
+  await user.click(line("Production"));
+  await user.click(line("rg-web"));
+  await user.click(line("Partner"));
+  await user.click(line("Production"));
+  expect(lines("Resource group")).toEqual(["rg-partner 1 vault"]);
+  expect(listed()).toEqual([["Partner", ["partner-keys"]]]);
+  // Also with the last subscription, after which all resource groups are on offer again.
+  await user.click(line("rg-partner"));
+  await user.click(line("Partner"));
+  expect(lines("Resource group")).toEqual(["rg-partner 1 vault", "rg-payments 1 vault", "rg-people Development 1 vault", "rg-people Production 1 vault", "rg-sandbox 1 vault", "rg-web 1 vault"]);
+  expect(listed()).toEqual(everything);
+  expect(button().getAttribute("aria-label")).toBe("Filter the vaults");
+});
+
+// It cannot be taken off in the panel any more, and with the subscription it would leave no vault.
+test("a resource group that is not on offer any more does not count", async () => {
+  const user = await begin();
+  await user.click(button());
+  await user.click(line("rg-sandbox"));
+  expect(listed()).toEqual([["Development", ["sandbox"]]]);
+  await user.click(line("Production"));
+  expect(lines("Resource group")).toEqual(["rg-payments 1 vault", "rg-people 1 vault", "rg-web 1 vault"]);
+  expect(listed()).toEqual([["Production", ["payments-prod", "payroll-prod", "web-prod"]]]);
+  expect(button().getAttribute("aria-label")).toBe("Filter the vaults, 1 chosen");
+});
+
+test("a resource group whose name two subscriptions have is a choice in each, and says which one it is in", async () => {
+  const user = await begin();
+  await user.click(button());
+  await user.click(line("rg-people Development"));
+  expect(line("rg-people Production").checked).toBe(false);
+  expect(listed()).toEqual([["Development", ["people-dev"]]]);
+  await user.click(line("rg-people Production"));
+  expect(listed()).toEqual([["Development", ["people-dev"]], ["Production", ["payroll-prod"]]]);
+  // With one of the subscriptions chosen there is one such group, and nothing to tell apart.
+  await user.click(line("Production"));
+  expect(lines("Resource group")).toEqual(["rg-payments 1 vault", "x rg-people 1 vault", "rg-web 1 vault"]);
+  expect(listed()).toEqual([["Production", ["payroll-prod"]]]);
+});
+
+test("the pinned vaults follow the filter", async () => {
+  go.Settings.mockResolvedValue({ ...settings, pins: ["web-prod", "sandbox", "build-agents"] });
+  const user = await begin();
+  await screen.findByRole("button", { name: "build-agents" });
+  expect(listed()).toEqual([["Pinned", ["build-agents", "sandbox", "web-prod"]], ...everything]);
+  // Azure has not said where build-agents is, so it fits no filter.
+  await choose(user, "westeurope");
+  expect(listed()).toEqual([["Pinned", ["web-prod"]], ["Development", ["people-dev"]], ["Production", ["payments-prod", "web-prod"]]]);
+  await choose(user, "westeurope", "eastus");
+  expect(listed()).toEqual([["Partner", ["partner-keys"]]]);
+});
+
+test("a subscription has no heading when the filter leaves none of its vaults, and a folded one counts what is left", async () => {
+  go.Settings.mockResolvedValue({ ...settings, folded: { [contoso]: ["partner", "development"] } });
+  const user = await begin();
+  expect(nav().getByRole("button", { name: "Partner 1 vault", expanded: false })).toBeTruthy();
+  expect(nav().getByRole("button", { name: "Development 2 vaults", expanded: false })).toBeTruthy();
+  await choose(user, "westeurope");
+  expect(listed()).toEqual([["Development", []], ["Production", ["payments-prod", "web-prod"]]]);
+  expect(nav().getByRole("button", { name: "Development 1 vault", expanded: false })).toBeTruthy();
+  expect(nav().queryByText("Partner")).toBeNull();
+});
+
+test("the button of the filter says what it opens, and how much is chosen", async () => {
+  const user = await begin();
+  expect(button().getAttribute("aria-label")).toBe("Filter the vaults");
+  expect(button().title).toBe("Filter the vaults");
+  expect(button().getAttribute("aria-haspopup")).toBe("dialog");
+  expect(button().getAttribute("aria-expanded")).toBe("false");
+  expect(button().dataset.on).toBe("false");
+  // It is at the end of the row of the field.
+  expect(search().compareDocumentPosition(button()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await user.click(button());
+  expect(button().getAttribute("aria-expanded")).toBe("true");
+  await user.click(line("Development"));
+  await user.click(line("eastus"));
+  expect(button().getAttribute("aria-label")).toBe("Filter the vaults, 2 chosen");
+  expect(button().dataset.on).toBe("true");
+  // A click on it closes the panel again.
+  await user.click(button());
+  expect(panel()).toBeNull();
+  expect(button().getAttribute("aria-expanded")).toBe("false");
+  expect(button().getAttribute("aria-label")).toBe("Filter the vaults, 2 chosen");
+});
+
+test("without vaults there is nothing to filter", async () => {
+  go.Vaults.mockResolvedValue([]);
+  start();
+  await screen.findByText(/No vaults are listed/);
+  expect(nav().queryByRole("button", { name: /^Filter/ })).toBeNull();
+});
+
+test.each(["{Enter}", " "])("the filter takes only the keyboard, and the key %j opens it", async (key) => {
+  const user = await begin();
+  act(() => button().focus());
+  await user.keyboard(key);
+  const boxes = within(panel()!).getAllByRole<HTMLInputElement>("checkbox");
+  expect(boxes).toHaveLength(12);
+  expect(document.activeElement).toBe(boxes[0]);
+  await user.keyboard(" ");
+  expect(boxes[0].checked).toBe(true);
+  expect(listed()).toEqual([["Development", ["people-dev", "sandbox"]]]);
+  // Tab goes through what is on offer now, and around: not on to what is behind the panel.
+  const now = within(panel()!).getAllByRole("checkbox");
+  expect(now).toHaveLength(8);
+  for (const box of now.slice(1)) {
+    await user.tab();
+    expect(document.activeElement).toBe(box);
+  }
+  await user.tab();
+  expect(document.activeElement).toBe(now[0]);
+  await user.tab({ shift: true });
+  expect(document.activeElement).toBe(now.at(-1));
+  await user.keyboard("{Escape}");
+  expect(panel()).toBeNull();
+  expect(document.activeElement).toBe(button());
+  expect(listed()).toEqual([["Development", ["people-dev", "sandbox"]]]);
+});
+
+// Escape also closes the details of an item and clears a search. In the panel it is for the panel.
+test("Escape in the filter closes nothing else", async () => {
+  const user = await begin();
+  await user.click(nav().getByRole("button", { name: "payments-prod" }));
+  await user.click(await screen.findByRole("row", { name: /^db-password\b/ }));
+  expect(await screen.findByRole("region", { name: "db-password" })).toBeTruthy();
+  await user.click(button());
+  await user.keyboard("{Escape}");
+  expect(panel()).toBeNull();
+  expect(screen.getByRole("region", { name: "db-password" })).toBeTruthy();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("region", { name: "db-password" })).toBeNull();
+});
+
+test("a click outside the filter closes it and gives the keyboard back to its button", async () => {
+  const user = await begin();
+  await user.click(button());
+  await user.click(line("Development"));
+  // A click in the panel is not one outside of it, also not beside a checkbox.
+  await user.click(within(panel()!).getByText("Region"));
+  expect(panel()).toBeTruthy();
+  await user.click(screen.getByRole("heading", { name: "Open a vault" }));
+  expect(panel()).toBeNull();
+  expect(document.activeElement).toBe(button());
+  expect(listed()).toEqual([["Development", ["people-dev", "sandbox"]]]);
+});
+
+test("the filter closes when the keyboard goes elsewhere, and leaves it there", async () => {
+  const user = await begin();
+  await user.click(button());
+  await user.click(search());
+  expect(panel()).toBeNull();
+  expect(document.activeElement).toBe(search());
+  // The shortcut for the field is one way there.
+  await user.click(button());
+  expect(document.activeElement).toBe(within(panel()!).getAllByRole("checkbox")[0]);
+  await user.keyboard("{Control>}k{/Control}sand");
+  expect(panel()).toBeNull();
+  expect(document.activeElement).toBe(search());
+  await waitFor(() => expect(listed()).toEqual([["Development", ["sandbox"]]]));
+});

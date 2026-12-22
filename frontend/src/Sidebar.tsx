@@ -2,6 +2,7 @@ import { useContext, useEffect, useId, useRef, useState, type KeyboardEvent, typ
 import { address, possible, type Target } from "./address";
 import { Kind, service, type Vault } from "./api";
 import { AppContext, type App } from "./context";
+import { Filter, fits, key, offer } from "./Filter";
 import { tenantName } from "./format";
 import { mac, shortcut, useSearch, useWhen, type Loaded } from "./hooks";
 import * as Icon from "./icons";
@@ -29,6 +30,7 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare
   const lists = useId();
   const [query, setQuery] = useState("");
   const [asked, setMenu] = useState<{ vault: string; at: At } | null>(null); // the menu of a vault
+  const [chosen, setChosen] = useState<string[]>([]); // what the filter is set to, which nothing keeps
   const wanted = query.trim();
   const exact = address(query); // which is not a name to search for
   const { found, settled } = useSearch(exact ? "" : query, () => service.FindVaults(wanted), [vaults.value]);
@@ -44,8 +46,14 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare
     away.current = null;
   }, [folded.join(" ")]);
   const listed = (name: string) => all.some((v) => v.name.toLowerCase() === name.toLowerCase());
-  const matches = all.filter((v) => !exact && (!found || found.has(v.name)));
-  const pinned = exact ? [] : found ? pins.filter((p) => !listed(p) && p.toLowerCase().includes(wanted.toLowerCase())) : pins;
+  const filter = offer(all, chosen);
+  const choose = (on: typeof filter.on) => setChosen(on.map(key));
+  // A vault shows if it fits both what is typed and the filter. Azure has not said where a pinned vault is that
+  // it does not list, so that one fits no filter.
+  const named = all.filter((v) => !exact && (!found || found.has(v.name)));
+  const kept = exact ? [] : found ? pins.filter((p) => !listed(p) && p.toLowerCase().includes(wanted.toLowerCase())) : pins;
+  const matches = named.filter((v) => fits(v, filter.on));
+  const pinned = filter.on.length ? kept.filter((p) => matches.some((v) => v.name.toLowerCase() === p.toLowerCase())) : kept;
   // Azure keeps some subscriptions' names to itself. Those go last, with their ID.
   const subscriptions = [...new Map(matches.map((v) => [v.subscriptionId, v.subscription]))].sort(
     ([a, nameA], [b, nameB]) => Number(a === nameA) - Number(b === nameB) || nameA.localeCompare(nameB) || a.localeCompare(b),
@@ -101,11 +109,14 @@ export function Sidebar({ vaults, tabs, active, open, search, ask, look, compare
   return (
     <nav className="sidebar" aria-label="Vaults">
       <header>
-        <label className="search">
-          <Icon.Search />
-          <input ref={search} type="search" {...typed} maxLength={256} aria-label="Find a vault" placeholder="Find a vault" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={keys} />
-          {!query && <kbd>{shortcut("mod", "K")}</kbd>}
-        </label>
+        <div className="find">
+          <label className="search">
+            <Icon.Search />
+            <input ref={search} type="search" {...typed} maxLength={256} aria-label="Find a vault" placeholder="Find a vault" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={keys} />
+            {!query && <kbd>{shortcut("mod", "K")}</kbd>}
+          </label>
+          {all.length > 0 && <Filter {...filter} choose={choose} />}
+        </div>
       </header>
       <div className="vaults">
         {groups.map(({ id, name: group, vaults }, i) => {
