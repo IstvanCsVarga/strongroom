@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
@@ -377,6 +378,140 @@ func TestWhatTheWindowAsksForDoesNotChangeTheQuestion(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// lists has Azure answer the n-th question for its list of vaults, counted
+// from 1, as say does. What it returns tells how often Azure was asked.
+func (f *fixture) lists(say func(n int, w http.ResponseWriter)) (asked func() int) {
+	n := 0
+	f.azure.Change(func() {
+		f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if !strings.Contains(r.URL.Path, "ResourceGraph") {
+				return false
+			}
+			n++
+			w.Header().Set("Content-Type", "application/json")
+			say(n, w)
+			return true
+		}
+	})
+	return func() (now int) {
+		f.azure.Change(func() { now = n })
+		return now
+	}
+}
+
+// listOf is a whole list of vaults with these names, as Azure sends it.
+func listOf(w http.ResponseWriter, names ...string) {
+	rows := make([]string, len(names))
+	for i, name := range names {
+		rows[i] = fmt.Sprintf(`{"name":%q}`, name)
+	}
+	_, _ = fmt.Fprintf(w, `{"totalRecords":%d,"count":%d,"data":[%s]}`, len(rows), len(rows), strings.Join(rows, ","))
+}
+
+// noList is Azure's no to the question for its list of vaults. The SDK does
+// not ask again after it.
+func noList(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusForbidden)
+	_, _ = w.Write([]byte(`{"error":{"code":"AuthorizationFailed","message":"no list for you"}}`))
+}
+
+// A call that needs to know whether Azure lists a vault waits for the list
+// that is on its way, because a yes can come from it. A no is from a list
+// that Azure was asked for after the call came, and the list that the session
+// reads next is such a one: the call takes it, and asks for no other. So what
+// becomes of a list after that one is nothing to the call. Here the window
+// has asked for the list twice. Azure sends two whole lists and refuses a
+// third.
+func TestACallTakesTheListThatBeganAfterIt(t *testing.T) {
+	const doesNotList = "Azure does not list this vault among yours. Open it only if you know it: whoever runs a vault can see who asks it for what."
+	// asks has the window ask for the list, and once more while Azure answers.
+	asks := func(t *testing.T, f *fixture) {
+		go func() { _, _ = f.Vaults(t.Context()) }()
+		time.Sleep(50 * time.Millisecond)
+		go func() { _, _ = f.Vaults(t.Context()) }()
+		synctest.Wait()
+	}
+	for what, tt := range map[string]struct {
+		second []string // what the second list has
+		call   func(*testing.T, *fixture)
+	}{
+		// A whole list from after the question does not have the vault.
+		"a vault that Azure does not list": {[]string{"payments-prod"}, func(t *testing.T, f *fixture) {
+			f.answer = func(Question) bool { return false }
+			if ok, err := f.AllowVault(t.Context(), "evil-vault"); ok || err != nil {
+				t.Errorf("got %v, %v", ok, err)
+			}
+			if len(f.questions) != 1 || f.questions[0].Text != doesNotList {
+				t.Errorf("asked %+v", f.questions)
+			}
+		}},
+		// A yes that has come stays one.
+		"a vault that the second list has": {[]string{"payments-dev", "payments-prod"}, func(t *testing.T, f *fixture) {
+			if page, err := f.Items(t.Context(), "payments-prod", azure.Secret, ""); err != nil || len(page.Items) == 0 {
+				t.Errorf("got %+v, %v", page, err)
+			}
+		}},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := start(t, "")
+				f.azure.Delay = 200 * time.Millisecond
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				asked := f.lists(func(n int, w http.ResponseWriter) {
+					switch n {
+					case 1:
+						listOf(w, "payments-dev")
+					case 2:
+						listOf(w, tt.second...)
+					default:
+						noList(w)
+					}
+				})
+				asks(t, f)
+				tt.call(t, f)
+				time.Sleep(time.Minute) // every read has ended then
+				if n := asked(); n != 2 {
+					t.Errorf("Azure was asked for its list of vaults %d times", n)
+				}
+			})
+		})
+	}
+}
+
+// Calls that come at the same moment, as those of tabs that load together,
+// share one read. None of them takes the read that another has just begun
+// for too old, and asks for one more.
+func TestCallsAtTheSameMomentShareOneRead(t *testing.T) {
+	for round := range 300 {
+		f := signedIn(t)
+		asked := f.lists(func(n int, w http.ResponseWriter) {
+			time.Sleep(200 * time.Microsecond)
+			if n > 1 {
+				noList(w)
+				return
+			}
+			listOf(w, "payments-prod")
+		})
+		var calls sync.WaitGroup
+		begin := make(chan struct{})
+		for range 2 * runtime.NumCPU() {
+			calls.Go(func() {
+				<-begin
+				if ok, err := f.conn.lists(context.Background(), "payments-prod"); !ok || err != nil {
+					t.Errorf("round %d: got %v, %v", round, ok, err)
+				}
+			})
+		}
+		close(begin)
+		calls.Wait()
+		if n := asked(); n != 1 {
+			t.Fatalf("round %d: Azure was asked for its list of vaults %d times", round, n)
+		}
 	}
 }
 

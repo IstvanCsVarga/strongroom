@@ -167,7 +167,11 @@ func (c *connection) readVaults(l *listing) {
 
 // lists tells whether Azure has listed the vault, now or before. A list that
 // is on its way may have it, and that is enough for a yes. A no is from a
-// list that Azure was asked for after the call came: see listVaults.
+// list that Azure was asked for after the call came. The read that is on its
+// way once the call has waited for the one before it is such a one, as is the
+// one that began while the call looked: the call takes it, and only if there
+// is none it has the session read. A vault that Azure has listed stays
+// listed, whatever becomes of a read after that.
 func (c *connection) lists(ctx context.Context, vault string) (bool, error) {
 	seen := func() bool {
 		c.mu.Lock()
@@ -185,8 +189,18 @@ func (c *connection) lists(ctx context.Context, vault string) (bool, error) {
 	if seen() {
 		return true, nil
 	}
-	_, err := c.listVaults(ctx)
-	return seen(), err
+	c.mu.Lock()
+	if l = c.listing; l == nil {
+		l = &listing{done: make(chan struct{})}
+		c.listing = l
+		go c.readVaults(l)
+	}
+	c.mu.Unlock()
+	_, err := l.wait(ctx)
+	if seen() {
+		return true, nil
+	}
+	return false, err
 }
 
 // listed finds a vault in the latest list.
