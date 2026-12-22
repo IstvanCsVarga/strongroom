@@ -39,9 +39,8 @@ export function SettingsDialog({ close }: { close: () => void }) {
           <label htmlFor="clear">Clear a copied secret after</label>
         </dt>
         <dd>
-          {most > 0 && <small>Your organization allows at most {inWords(most)}.</small>}
           <span className="select">
-            <select id="clear" value={clipboardSeconds} onChange={(e) => save(service.SetClipboardSeconds(Number(e.target.value)))}>
+            <select id="clear" aria-describedby={most > 0 ? "clear-rule" : undefined} value={clipboardSeconds} onChange={(e) => save(service.SetClipboardSeconds(Number(e.target.value)))}>
               {[...times, ...(times.includes(clipboardSeconds) ? [] : [clipboardSeconds])]
                 .filter((s) => !most || (s > 0 && s <= most))
                 .map((s) => (
@@ -53,23 +52,25 @@ export function SettingsDialog({ close }: { close: () => void }) {
             <Icon.Chevron />
           </span>
         </dd>
+        {/* What the organization has set is said under the setting, in a line of its own. */}
+        {most > 0 && (
+          <dd id="clear-rule" className="hint">
+            Your organization allows at most {inWords(most)}.
+          </dd>
+        )}
         <UpdateSettings save={save} />
         {rules.noFiles && (
           <>
             <dt>Files with secrets</dt>
-            <dd>
-              <small>Set by your organization</small>
-              Not allowed
-            </dd>
+            <dd>Not allowed</dd>
+            <dd className="hint">Set by your organization</dd>
           </>
         )}
         {rules.app && (
           <>
             <dt>App to sign in as</dt>
-            <dd>
-              <small>Set by your organization</small>
-              {appId ? <bdi>{appId}</bdi> : "None that Strongroom can use"}
-            </dd>
+            <dd>{appId ? <bdi>{appId}</bdi> : "None that Strongroom can use"}</dd>
+            <dd className="hint">Set by your organization</dd>
           </>
         )}
         <dt>Signed in as</dt>

@@ -14,9 +14,12 @@ async function under(rules: Partial<typeof none>, more: Partial<typeof settings>
   const user = start();
   await user.click(await screen.findByRole("button", { name: "Settings" }));
   const dialog = await screen.findByRole("dialog", { name: "Settings" });
+  const value = (name: string) => within(dialog).getByText(name, { selector: "dt, dt *" }).closest("dt")!.nextElementSibling!;
   /** line is what the settings say next to a name. */
-  const line = (name: string) => within(dialog).getByText(name, { selector: "dt, dt *" }).closest("dt")!.nextElementSibling!.textContent;
-  return { user, dialog, line, select: (name: string) => within(dialog).getByRole<HTMLSelectElement>("combobox", { name }) };
+  const line = (name: string) => value(name).textContent;
+  /** held is the line under that, if it is the one for what the organization has set. */
+  const held = (name: string) => (value(name).nextElementSibling?.matches("dd.hint") ? value(name).nextElementSibling! : null);
+  return { user, dialog, line, held, hint: (name: string) => held(name)?.textContent, select: (name: string) => within(dialog).getByRole<HTMLSelectElement>("combobox", { name }) };
 }
 
 const offered = (select: HTMLSelectElement) => [...select.options].map((o) => o.textContent);
@@ -26,29 +29,43 @@ test("without rules, the settings say nothing of an organization", async () => {
   expect(dialog.textContent).not.toMatch(/organization/);
   expect(offered(select("Clear a copied secret after"))).toHaveLength(7);
   expect(select("New versions").disabled).toBe(false);
+  expect(dialog.querySelector("dd.hint, [aria-describedby]")).toBeNull();
 });
 
+// As the dialog says under "New versions" how they are found. Beside a control there is no room for a sentence, and above it the
+// sentence would not belong to it.
+test("what the organization has set is said in one place for every setting: in a line of its own under it", async () => {
+  const { line, held, hint, select } = await under({ app: true, updates: "tell", clipboardSeconds: 45, noFiles: true }, { ...theirs, clipboardSeconds: 45, canInstall: false });
+  const all = ["Clear a copied secret after", "New versions", "Files with secrets", "App to sign in as"];
+  expect(all.map(hint)).toEqual(["Your organization allows at most 45 seconds.", "Your organization does not let Strongroom install them.", "Set by your organization", "Set by your organization"]);
+  expect(all.map(line).join()).not.toMatch(/organization/);
+  // A screen reader hears it with the control that it is about.
+  for (const name of all.slice(0, 2)) expect(document.getElementById(select(name).getAttribute("aria-describedby")!)).toBe(held(name));
+});
+// These tests lay nothing out. TestTheSettingsGiveRulesTheirLines in Go reads what the class of that line tells the browser.
+
+
 test("only times within the organization's can be chosen for a copied secret", async () => {
-  const { user, line, select } = await under({ clipboardSeconds: 60 }, { clipboardSeconds: 60 });
+  const { user, hint, select } = await under({ clipboardSeconds: 60 }, { clipboardSeconds: 60 });
   const clear = select("Clear a copied secret after");
   expect(offered(clear)).toEqual(["10 seconds", "20 seconds", "30 seconds", "1 minute"]);
   expect(clear.selectedOptions[0].textContent).toBe("1 minute");
-  expect(line("Clear a copied secret after")).toContain("Your organization allows at most 1 minute.");
+  expect(hint("Clear a copied secret after")).toBe("Your organization allows at most 1 minute.");
   await user.selectOptions(clear, "20 seconds");
   expect(go.SetClipboardSeconds).toHaveBeenCalledExactlyOnceWith(20);
 });
 
 test("a time of the organization's that the settings do not offer is the one that counts", async () => {
-  const { line, select } = await under({ clipboardSeconds: 45 }, { clipboardSeconds: 45 });
+  const { hint, select } = await under({ clipboardSeconds: 45 }, { clipboardSeconds: 45 });
   expect(offered(select("Clear a copied secret after"))).toEqual(["10 seconds", "20 seconds", "30 seconds", "45 seconds"]);
   expect(select("Clear a copied secret after").selectedOptions[0].textContent).toBe("45 seconds");
-  expect(line("Clear a copied secret after")).toContain("Your organization allows at most 45 seconds.");
+  expect(hint("Clear a copied secret after")).toBe("Your organization allows at most 45 seconds.");
 });
 
 test("a rule of one second is said as one", async () => {
-  const { dialog, select } = await under({ clipboardSeconds: 1 }, { clipboardSeconds: 1 });
+  const { hint, select } = await under({ clipboardSeconds: 1 }, { clipboardSeconds: 1 });
   expect(offered(select("Clear a copied secret after"))).toEqual(["1 second"]);
-  expect(dialog.textContent).toContain("Your organization allows at most 1 second.");
+  expect(hint("Clear a copied secret after")).toBe("Your organization allows at most 1 second.");
 });
 
 // For a time that it did not understand, Go takes 10 seconds: the shortest that these settings offer. If they offer a shorter one, Go has to follow.
@@ -58,32 +75,32 @@ test("the strictest time is the shortest that the settings offer", async () => {
 });
 
 test("updates that the organization has switched off stay off", async () => {
-  const { line, select } = await under({ updates: "off" }, { updates: "off", canInstall: false });
+  const { hint, select } = await under({ updates: "off" }, { updates: "off", canInstall: false });
   expect(select("New versions").disabled).toBe(true);
   expect(select("New versions").selectedOptions[0].textContent).toBe("Never look for them");
-  expect(line("New versions")).toContain("Set by your organization");
+  expect(hint("New versions")).toBe("Set by your organization");
 });
 
 test("where the organization lets Strongroom only tell, the user can still switch that off", async () => {
-  const { user, line, select } = await under({ updates: "tell" }, { updates: "tell", canInstall: false });
+  const { user, hint, select } = await under({ updates: "tell" }, { updates: "tell", canInstall: false });
   expect(select("New versions").disabled).toBe(false);
   expect(offered(select("New versions"))).toEqual(["Tell me", "Never look for them"]);
-  expect(line("New versions")).toContain("Your organization does not let Strongroom install them.");
+  expect(hint("New versions")).toBe("Your organization does not let Strongroom install them.");
   await user.selectOptions(select("New versions"), "Never look for them");
   expect(go.SetUpdates).toHaveBeenCalledExactlyOnceWith("off");
 });
 
 test("the settings name what else the organization holds", async () => {
-  const { line } = await under({ app: true, noFiles: true }, theirs);
-  expect(line("Files with secrets")).toBe("Set by your organizationNot allowed");
-  expect(line("App to sign in as")).toBe(`Set by your organization${theirs.appId}`);
+  const { line, hint } = await under({ app: true, noFiles: true }, theirs);
+  expect([line("Files with secrets"), hint("Files with secrets")]).toEqual(["Not allowed", "Set by your organization"]);
+  expect([line("App to sign in as"), hint("App to sign in as")]).toEqual([theirs.appId, "Set by your organization"]);
 });
 
 test("the settings say what Strongroom did not understand of the rules", async () => {
   const unclear = "Your organization has set AppID and Updates in a way that Strongroom does not understand, so the strictest counts there.";
-  const { dialog, line } = await under({ app: true, updates: "off", unclear }, { updates: "off", canInstall: false });
+  const { dialog, line, hint } = await under({ app: true, updates: "off", unclear }, { updates: "off", canInstall: false });
   expect(within(dialog).getByText(unclear)).toBeTruthy();
-  expect(line("App to sign in as")).toBe("Set by your organizationNone that Strongroom can use");
+  expect([line("App to sign in as"), hint("App to sign in as")]).toEqual(["None that Strongroom can use", "Set by your organization"]);
 });
 
 test("the app that the organization has set cannot be changed", async () => {

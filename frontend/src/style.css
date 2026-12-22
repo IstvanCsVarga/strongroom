@@ -1609,6 +1609,15 @@ dialog:has(.comparison) {
 .settings dd small {
   display: block;
 }
+/* What the organization has set: a line of its own under the setting, as wide as the dialog. */
+.settings dd.hint {
+  grid-column: 1 / -1;
+  justify-self: stretch;
+  display: block;
+  margin-top: -8px;
+  text-align: right;
+  text-wrap: balance; /* two lines of one length, and not one word at the right edge */
+}
 
 /* Before signing in */
 .welcome,

@@ -108,9 +108,8 @@ export function UpdateSettings({ save }: { save: (call: PromiseLike<void>) => vo
         <label htmlFor="updates">New versions</label>
       </dt>
       <dd>
-        {rule && <small>{rule === "off" ? "Set by your organization" : "Your organization does not let Strongroom install them."}</small>}
         <span className="select">
-          <select id="updates" value={app.settings.updates} disabled={rule === "off"} onChange={(e) => save(service.SetUpdates(e.target.value))}>
+          <select id="updates" aria-describedby={rule ? "updates-rule" : undefined} value={app.settings.updates} disabled={rule === "off"} onChange={(e) => save(service.SetUpdates(e.target.value))}>
             {Object.keys(choices)
               .filter((choice) => choice !== "install" || app.settings.canInstall)
               .map((choice) => (
@@ -122,6 +121,11 @@ export function UpdateSettings({ save }: { save: (call: PromiseLike<void>) => vo
           <Icon.Chevron />
         </span>
       </dd>
+      {rule && (
+        <dd id="updates-rule" className="hint">
+          {rule === "off" ? "Set by your organization" : "Your organization does not let Strongroom install them."}
+        </dd>
+      )}
       {rule !== "off" && (
         <dd className="news">
           {known?.problem && <p role="alert">The last try did not work. {capital(known.problem.message)}.</p>}
