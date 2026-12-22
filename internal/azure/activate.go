@@ -404,7 +404,11 @@ func (c *Client) eligible(ctx context.Context, v Vault) (roles []Eligible, why, 
 		roles = append(roles, found)
 	}
 	// Two management groups above a vault can be called the same. Every role for
-	// one of them says the ID of its group as well then, which no other has.
+	// one of them says the ID of its group as well then. That tells apart what is
+	// called the same, and no more. Whoever names a group can still have it read
+	// like another one: a group called "Platform (Contoso-EU)" reads like the
+	// group Contoso-EU that is called "Platform", and a space at the end of a
+	// name does not show.
 	found := slices.Clone(roles)
 	for i, r := range found {
 		other := func(o Eligible) bool {
