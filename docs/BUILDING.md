@@ -40,6 +40,8 @@ go run -tags "server demo" .   # in your browser, at http://localhost:8080
 
 In the browser, the demo has a clipboard of its own and answers every question with yes. Only the demo can run in a browser.
 
+To see Strongroom under [the rules of an organization](ADMINISTRATORS.md), write them into a file as the one for Linux, and name it in `STRONGROOM_DEMO_RULES` when you start the demo. Only the demo reads that variable, and its test needs the tag: `go test -tags demo ./internal/policy`
+
 ## Test
 
 ```sh
