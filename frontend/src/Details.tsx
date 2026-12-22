@@ -5,6 +5,7 @@ import { AppContext } from "./context";
 import { away, ends, moment, validity } from "./format";
 import { shortcut, useKeys, useLoad, visible } from "./hooks";
 import * as Icon from "./icons";
+import { Menu, type At, type Entry } from "./Menu";
 import type { Writing } from "./SecretDialog";
 import { typed } from "./Sidebar";
 import { roleFor, Trouble } from "./Trouble";
@@ -25,6 +26,7 @@ type Props = {
   /** restore has an older version become the current one, and tells whether it is. */
   restore: (version: Item) => Promise<boolean>;
   restoring?: Restoring; // if it is about this item
+  menu?: { at: At; close: () => void }; // if the menu of this item was asked for, and where
   close: () => void;
 };
 
@@ -35,7 +37,7 @@ export type Removal = { name: string; problem?: Problem };
 export type Restoring = { name: string; version: string; problem?: Problem };
 
 /** Details is the panel about one item. Its value is hidden, and gone with it. */
-export function Details({ vault, item, version: wanted = "", again, made, write, copy, remove, removal, restore, restoring, close }: Props) {
+export function Details({ vault, item, version: wanted = "", again, made, write, copy, remove, removal, restore, restoring, menu, close }: Props) {
   const app = useContext(AppContext);
   const versions = useLoad("versions", () => service.Versions(vault, item.kind, item.name), { again, wait: pause });
   const [chosen, choose] = useState<Item | null>(null); // a version, or null for the current one
@@ -66,6 +68,47 @@ export function Details({ vault, item, version: wanted = "", again, made, write,
   const asking = restoring && !restoring.problem;
   // Whoever has turned to another version meanwhile goes on looking at that one.
   const makeCurrent = (v: Item) => void restore(v).then((done) => done && choose((now) => (now?.version === v.version ? null : now)));
+  const openPortal = () => void service.OpenPortal(vault, item.kind, item.name).then(null, app.fail);
+  const copyAddress = () => app.copyAddress({ ...place, version });
+  const edit = () => shown.version && write({ item: shown, edit: true, older });
+  const newVersion = () => write({ item: current });
+  const deleting = removal && !removal.problem;
+  // A right click on the item offers what this panel does: the same functions, in
+  // the same states. What is about the value comes from where the value is, once
+  // that has said what it offers. The menu is drawn here all the same: the value
+  // starts afresh when another version has become the current one, and a menu
+  // that is open has to stay the one that it is, with the keyboard where it was.
+  const [value, offer] = useState<Entry[]>();
+  const first = item.kind === Kind.Secret ? value : [];
+  const offered = menu && first && (
+    <Menu
+      label={item.name}
+      at={menu.at}
+      entries={[
+        first,
+        [
+          { label: "Copy name", run: () => app.copyName(place) },
+          { label: "Copy address", run: copyAddress },
+        ],
+        own
+          ? [
+              { label: "New version", run: newVersion },
+              { label: "Edit", off: !shown.version, run: edit },
+              { label: "Copy to a vault…", run: copy },
+            ]
+          : [],
+        [{ label: "Open in the Azure portal", run: openPortal }],
+        own ? [{ label: deleting ? "Asking Azure…" : "Delete secret", danger: true, off: deleting, run: remove }] : [],
+      ]}
+      close={menu.close}
+    />
+  );
+  // While the version of an address is looked for, the panel has next to nothing
+  // to offer. A menu that waited for the rest would come when nobody asks for it.
+  const early = !!sought && !!menu;
+  useEffect(() => {
+    if (early) menu?.close();
+  }, [early]);
 
   const trouble = versions.problem && <Trouble problem={versions.problem} vault={vault} role={roleFor(item.kind)} retry={versions.reload} />;
   const panel = (contents: ReactNode) => (
@@ -73,7 +116,7 @@ export function Details({ vault, item, version: wanted = "", again, made, write,
       <header>
         <Icon.KindIcon kind={item.kind} />
         <h2>{item.name}</h2>
-        <button className="quiet" aria-label="Open in the Azure portal" title="Open in the Azure portal" onClick={() => void service.OpenPortal(vault, item.kind, item.name).then(null, app.fail)}>
+        <button className="quiet" aria-label="Open in the Azure portal" title="Open in the Azure portal" onClick={openPortal}>
           <Icon.Outside />
         </button>
         <button className="quiet" aria-label="Close details" title="Close (Esc)" onClick={close}>
@@ -95,14 +138,15 @@ export function Details({ vault, item, version: wanted = "", again, made, write,
         </p>
       )}
       {item.kind === Kind.Secret && (
-        <Value key={`${app.session.connection} ${version || current.created}`} vault={vault} name={item.name} version={version} older={older} />
+        <Value key={`${app.session.connection} ${version || current.created}`} vault={vault} name={item.name} version={version} older={older} offer={offer} />
       )}
+      {offered}
       {trouble}
       {own && (
         <div className="titled">
           <h3>Properties</h3>
           {/* Azure wants to know which version, and that is not known at once. */}
-          <button aria-disabled={!shown.version} onClick={() => shown.version && write({ item: shown, edit: true, older })}>
+          <button aria-disabled={!shown.version} onClick={edit}>
             Edit
           </button>
         </div>
@@ -122,7 +166,7 @@ export function Details({ vault, item, version: wanted = "", again, made, write,
       </dl>
       {/* Go makes the address by itself. The value has no part in it. */}
       <div className="buttons address">
-        <button onClick={() => app.copyAddress({ ...place, version })}>Copy address</button>
+        <button onClick={copyAddress}>Copy address</button>
         {!version && (
           <button aria-label="Copy address with version" aria-disabled={!shown.version} title={shown.version ? undefined : "The current version is not known yet"} onClick={() => shown.version && app.copyAddress({ ...place, version: shown.version })}>
             With version
@@ -163,7 +207,7 @@ export function Details({ vault, item, version: wanted = "", again, made, write,
                     {asking ? "Asking Azure…" : "Make current"}
                   </button>
                 )}
-                <button onClick={() => write({ item: current })}>New version</button>
+                <button onClick={newVersion}>New version</button>
               </div>
             )}
           </div>
@@ -186,8 +230,8 @@ export function Details({ vault, item, version: wanted = "", again, made, write,
       {own && (
         <div className="buttons whole">
           <button onClick={copy}>Copy to a vault…</button>
-          <button className="delete" aria-disabled={removal && !removal.problem} onClick={remove}>
-            {removal && !removal.problem ? "Asking Azure…" : "Delete secret"}
+          <button className="delete" aria-disabled={deleting} onClick={remove}>
+            {deleting ? "Asking Azure…" : "Delete secret"}
           </button>
         </div>
       )}
@@ -221,8 +265,8 @@ function selectedIn(e: Element): string {
   return part.toString();
 }
 
-/** Value shows a secret when asked, for a short time. */
-function Value({ vault, name, version, older }: { vault: string; name: string; version: string; older: boolean }) {
+/** Value shows a secret when asked, for a short time. offer takes what the menu of the secret has from here. */
+function Value({ vault, name, version, older, offer }: { vault: string; name: string; version: string; older: boolean; offer: (value: Entry[]) => void }) {
   const app = useContext(AppContext);
   const [value, setValue] = useState<string | null>(null);
   const [trouble, setTrouble] = useState<Problem | null>(null);
@@ -276,6 +320,17 @@ function Value({ vault, name, version, older }: { vault: string; name: string; v
   }, [value, older]);
   const copy = () => app.copy({ vault, name, version, older });
   useKeys({ "mod+shift+c": copy });
+  // The menu is drawn outside. It gets new entries when they say something else,
+  // and each of them does what its button does by then.
+  const hidden = value === null;
+  const now = useRef({ copy, show, hide });
+  now.current = { copy, show, hide };
+  useLayoutEffect(() => {
+    offer([
+      { label: "Copy value", keys: ["mod", "shift", "C"], run: () => now.current.copy() },
+      { label: hidden ? "Show value" : "Hide value", run: () => (hidden ? now.current.show() : now.current.hide()) },
+    ]);
+  }, [hidden]);
 
   return (
     <div className="value">

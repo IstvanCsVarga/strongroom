@@ -551,11 +551,14 @@ func (s *Service) Reveal(ctx context.Context, vault, name, version string) (stri
 // a part of it if that is not empty. It returns after how many seconds the
 // clipboard will be cleared, or 0 for never.
 func (s *Service) Copy(ctx context.Context, vault, name, version, part string) (int, error) {
+	// Its turn is when it is asked for. The vault can take a while, and so can
+	// Azure's list of vaults, which says whether the window may reach the vault.
+	// What is asked for meanwhile is asked for later, and is what stays.
+	this := s.copies.Add(1)
 	c, err := s.with(ctx, vault)
 	if err != nil {
 		return 0, err
 	}
-	this := s.copies.Add(1)
 	value, err := c.azure.SecretValue(ctx, vault, name, version)
 	if err != nil {
 		return 0, s.fail(c, err)
@@ -592,13 +595,23 @@ func (s *Service) toClipboard(c *connection, this int64, text string, secret boo
 
 // CopyAddress puts the address of an item on the clipboard, or that of one of
 // its versions if version is not empty. As a reference it is what the settings
-// of an App Service take in place of a secret's value. An address is no secret,
-// so no timer clears it, and no vault is asked for it: the item is one that a
-// list of the vault has had, or that was made here.
+// of an App Service take in place of a secret's value. Without a kind and a
+// name it is the address of the vault itself. An address is no secret, so no
+// timer clears it, and no vault is asked for it: the item is one that a list
+// of the vault has had, or that was made here.
 func (s *Service) CopyAddress(ctx context.Context, vault string, kind azure.Kind, name, version string, reference bool) error {
+	this := s.copies.Add(1) // before anything that can wait, as for a secret
 	c, err := s.with(ctx, vault)
 	if err != nil {
 		return err
+	}
+	if kind == "" && name == "" && version == "" && !reference {
+		address, err := azure.VaultURL(vault)
+		if err != nil {
+			return s.fail(c, err)
+		}
+		_, err = s.toClipboard(c, this, address, false)
+		return s.fail(c, err)
 	}
 	address, err := azure.ItemURL(vault, kind, name)
 	if err == nil {
@@ -619,7 +632,33 @@ func (s *Service) CopyAddress(ctx context.Context, vault string, kind azure.Kind
 	if reference {
 		address = "@Microsoft.KeyVault(SecretUri=" + address + ")"
 	}
-	_, err = s.toClipboard(c, s.copies.Add(1), address, false)
+	_, err = s.toClipboard(c, this, address, false)
+	return s.fail(c, err)
+}
+
+// CopyName puts the name of an item on the clipboard, or that of the vault if
+// there is no kind and no name. Like an address it is no secret, and no vault
+// is asked for it. The window does not choose what is written: an item's name
+// is one that a list of the vault has had, or that was made here, and the
+// vault's is spelled as Azure does.
+func (s *Service) CopyName(ctx context.Context, vault string, kind azure.Kind, name string) error {
+	this := s.copies.Add(1) // before anything that can wait, as for a secret
+	c, err := s.with(ctx, vault)
+	if err != nil {
+		return err
+	}
+	text := c.spelled(vault)
+	if kind != "" || name != "" {
+		text = name
+		// ItemURL is asked because it checks the kind and the name.
+		if _, err = azure.ItemURL(vault, kind, name); err == nil && !c.knows(vault, kind, name) {
+			err = fmt.Errorf("%s has no %s with the name %s, as far as its lists have said", vault, kind, name)
+		}
+		if err != nil {
+			return s.fail(c, err)
+		}
+	}
+	_, err = s.toClipboard(c, this, text, false)
 	return s.fail(c, err)
 }
 

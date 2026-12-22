@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { problem, service, type Problem } from "./api";
+import { Kind, problem, service, type Problem } from "./api";
 import type { Place, Secret } from "./context";
 import { Copy } from "./icons";
 import { capital, Trouble } from "./Trouble";
@@ -43,11 +43,16 @@ export function useClipboard() {
       const only = [part && "a part", older && "an older version"].filter(Boolean).join(" of ");
       take(name, `${name} from ${vault}${only && ` (only ${only})`}`, service.Copy(vault, name, version, part));
     },
-    copyAddress: ({ vault, kind, name, version = "", reference = false }: Place) => {
+    copyAddress: ({ vault, kind = Kind.$zero, name = "", version = "", reference = false }: Place) => {
       // With a version it stays with that version, also when the item gets a new one.
-      const what = `${reference ? "the reference to" : "the address of"} ${name}${version && " with its version"}`;
+      const what = `${reference ? "the reference to" : "the address of"} ${name || vault}${version && " with its version"}`;
       // Go never clears an address, and has no answer to this call.
       take(what, capital(what), service.CopyAddress(vault, kind, name, version, reference).then(() => 0), true);
+    },
+    copyName: ({ vault, kind = Kind.$zero, name = "" }: Place) => {
+      const what = `the name of ${name || vault}`;
+      // Nor does Go clear a name, or have an answer to this one.
+      take(what, capital(what), service.CopyName(vault, kind, name).then(() => 0), true);
     },
     copyPassword: (file: string) => take(password(file), capital(password(file)), service.CopyPassword()),
     holdsPassword: (file: string, seconds: number) => put(++tries.current.last, capital(password(file)), seconds),

@@ -1121,6 +1121,56 @@ button.quiet:hover {
   padding: 0 10px;
 }
 
+/* The menu of a right click */
+.menu {
+  position: fixed;
+  z-index: 3; /* above what sticks to the top and the bottom of the lists */
+  min-width: 160px;
+  max-width: calc(100vw - 8px);
+  max-height: calc(100vh - 8px); /* a small window, or one that is zoomed in, has no room for all of it */
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+}
+.menu button {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  width: 100%;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  transition: none; /* the pointer takes it along */
+}
+.menu button:focus {
+  background: var(--selected);
+}
+.menu button:focus-visible {
+  outline-offset: -2px;
+}
+.menu span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.menu kbd {
+  flex: none;
+}
+.menu button:focus kbd {
+  color: inherit; /* the muted one is too faint on the colour of what is selected */
+}
+.menu .danger {
+  color: var(--danger);
+}
+.menu [role="separator"] {
+  margin: 4px 0;
+  border-top: 1px solid var(--line); /* a border, which high contrast keeps */
+}
+
 /* Dialogs */
 dialog {
   width: min(460px, calc(100vw - 48px));
@@ -1580,6 +1630,7 @@ dialog:has(.comparison) {
   [aria-selected="true"],
   [aria-pressed="true"],
   [aria-current="true"],
+  .menu button:focus,
   .segments input:checked + span {
     forced-color-adjust: none;
     background: SelectedItem !important;
@@ -1587,7 +1638,8 @@ dialog:has(.comparison) {
   }
   [aria-selected="true"] *,
   [aria-pressed="true"] *,
-  [aria-current="true"] * {
+  [aria-current="true"] *,
+  .menu button:focus * {
     background: none !important;
     color: inherit !important;
   }

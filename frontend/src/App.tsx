@@ -45,7 +45,7 @@ export default function App() {
   const [trouble, setTrouble] = useState<{ problem: Problem; retry?: () => void } | null>(null);
   const [starts, setStarts] = useState(0);
   const [read, setRead] = useState(false); // the notice
-  const { copy, copyAddress, copyPassword, holdsPassword, ...clipboard } = useClipboard();
+  const { copy, copyAddress, copyName, copyPassword, holdsPassword, ...clipboard } = useClipboard();
   const newest = useRef(-1);
   useTheme(settings?.theme);
   useNoGestures();
@@ -98,6 +98,7 @@ export default function App() {
     enter,
     copy,
     copyAddress,
+    copyName,
     copyPassword,
     holdsPassword,
     fail,

@@ -13,6 +13,7 @@ import { enter, shortcut, useKeys, useSearch, useWhen } from "./hooks";
 import * as Icon from "./icons";
 import { ImportDialog, some } from "./ImportDialog";
 import { id, kinds, plural, sorted, together, useItems, type Column, type Order } from "./items";
+import type { At } from "./Menu";
 import { ProtectionDialog } from "./ProtectionDialog";
 import { SecretDialog, type Writing } from "./SecretDialog";
 import { typed } from "./Sidebar";
@@ -76,6 +77,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
   const [guarded, guard] = useState(false); // looking at how the vault is protected
   const [made, setMade] = useState(""); // the last version that the user has added
   const [kept, keep] = useState<string[]>([]); // what they have changed since the last search, which may not find it any more
+  const [menu, setMenu] = useState<{ of: string; at: At } | null>(null); // of an item, which its details draw
   const search = useRef<HTMLInputElement>(null);
   const reload = useRef<HTMLButtonElement>(null);
   const table = useRef<TableHandle>(null);
@@ -98,6 +100,9 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
     setNews(null);
   };
   const item = shown.find((i) => id(i) === selected);
+  // What takes the details of an item away takes its menu along, and that does not come back with them.
+  const about = active && item ? selected : "";
+  useEffect(() => setMenu((old) => (old?.of === about ? old : null)), [about]);
   const lost = sought && !target && ![sought.kind, Kind.Certificate].some((k) => lists[k].busy || lists[k].problem);
   useEffect(() => {
     if (!goal) return;
@@ -432,7 +437,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
           </div>
         ) : (
           <div className="contents">
-            <Table vault={name} items={shown} busy={busy} asked={asked} columns={columns} choose={() => choose(true)} order={order} sort={setOrder} selected={selected} select={select} handle={table}>
+            <Table vault={name} items={shown} busy={busy} asked={asked} columns={columns} choose={() => choose(true)} order={order} sort={setOrder} selected={selected} select={select} menu={(of, at) => setMenu({ of, at })} handle={table}>
               {busy ? (
                 <div className="skeleton">
                   <span className="unseen">Loading {name}…</span>
@@ -455,7 +460,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, visits, 
                 )
               )}
             </Table>
-            {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} close={() => select("")} />}
+            {active && item && <Details key={`${selected} ${sought?.visit ?? ""}`} version={sought?.version} vault={name} item={item} again={again} made={made} write={write} copy={() => copy({ names: [item.name], one: true })} remove={() => remove(item.name)} removal={removal?.name === item.name ? removal : undefined} restore={(v) => restore(item.name, v)} restoring={restoring?.name === item.name ? restoring : undefined} menu={menu?.of === selected ? { at: menu.at, close: () => setMenu(null) } : undefined} close={() => select("")} />}
           </div>
         )}
         {/* Not a part of the details, which can go away while the user types. */}

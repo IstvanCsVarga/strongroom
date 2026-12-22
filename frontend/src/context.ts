@@ -14,11 +14,11 @@ export type Secret = {
   part?: string;
 };
 
-/** Place is the item whose address to copy. */
+/** Place is the item whose address or name to copy, or the vault itself if it has no kind and no name. */
 export type Place = {
   vault: string;
-  kind: Kind;
-  name: string;
+  kind?: Kind;
+  name?: string;
   /** version is empty for the address of the item itself. */
   version?: string;
   /** reference is for what an App Service takes in place of a secret's value. */
@@ -42,6 +42,8 @@ export type App = {
   copy: (s: Secret) => void;
   /** copyAddress copies where an item is, which is no secret. */
   copyAddress: (p: Place) => void;
+  /** copyName copies what an item is called, which is none either. */
+  copyName: (p: Place) => void;
   /** copyPassword copies the password of the file that was saved last. */
   copyPassword: (file: string) => void;
   /** holdsPassword says that Go has put it on the clipboard, for some seconds or for good. */

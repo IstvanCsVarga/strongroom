@@ -141,6 +141,15 @@ func CheckVault(name string) error {
 	return err
 }
 
+// VaultURL is a vault's address the way Azure writes it, with a slash at the end.
+func VaultURL(name string) (string, error) {
+	base, err := vaultURL(name)
+	if err != nil {
+		return "", err
+	}
+	return base + "/", nil
+}
+
 // CheckItem reports whether name could be an item, and version one of its
 // versions. An empty version means the current one.
 func CheckItem(name, version string) error {
