@@ -373,7 +373,7 @@ var (
 		"an access policy": {func(f *fixture, ctx context.Context) (bool, error) {
 			got, err := f.AllowMe(ctx, "payments-dev", []azure.Want{{Kind: azure.Secret, Level: azure.Read}, {Kind: azure.Key, Level: azure.Read}, {Kind: azure.Key, Level: azure.Write}})
 			return got != nil, err
-		}, []string{"payments-dev", fakeazure.User, "Secrets: read.", "Keys: read, write.", "can see the policy"}, 1},
+		}, []string{"payments-dev", fakeazure.User, "Secrets: read (get, list).", "Keys: read (get, list), write (create).", "can see the policy"}, 1},
 		"the firewall": {func(f *fixture, ctx context.Context) (bool, error) {
 			f.azure.Change(func() {
 				f.vaults[0].Refuse, f.vaults[0].Network = fakeazure.Firewall, map[string]any{"defaultAction": "Deny"}

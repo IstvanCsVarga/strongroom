@@ -688,7 +688,9 @@ func TestAnAccessPolicyInTheDemo(t *testing.T) {
 		if err != nil || got == nil || !got.Changed {
 			t.Fatalf("got %+v, %v", got, err)
 		}
-		want := "ada@contoso.com gets an access policy on this vault. It allows:\nSecrets: read.\nCertificates: read.\nWhoever manages the vault can see the policy, and can change or remove it."
+		want := "ada@contoso.com gets an access policy on this vault. It allows:\nSecrets: read (get, list).\nCertificates: read (get, list).\n" +
+			"Reading secrets also opens the private key of each certificate that can be exported, because Key Vault keeps it as a secret.\n" +
+			"Whoever manages the vault can see the policy, and can change or remove it."
 		if len(asked) != 1 || asked[0].Title != "Give yourself an access policy on invoices-legacy?" || asked[0].Text != want {
 			t.Errorf("asked %+v", asked)
 		}

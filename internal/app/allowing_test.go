@@ -29,9 +29,14 @@ func (f *fixture) refusing(policies ...*fakeazure.Policy) *fakeazure.Vault {
 
 func ticks(wants ...azure.Want) []azure.Want { return wants }
 
+// opens is what the question adds where the entry will allow reading secrets.
+const opens = "Reading secrets also opens the private key of each certificate that can be exported, because Key Vault keeps it as a secret.\n"
+
 // The question says all that the policy will allow, kind by kind, and for
-// whom. Somebody who has a policy also reads what of it is new. Words that
-// Azure has for what Strongroom has no tick for come in quotes.
+// whom. After each level it has the permissions that the level stands for, as
+// Azure calls them and as the portal will show them. Somebody who has a policy
+// also reads what of it is new. Words that Azure has for what Strongroom has no
+// tick for come in quotes.
 func TestAllowMeSaysWhatThePolicyAllows(t *testing.T) {
 	f := signedIn(t)
 	others := []*fakeazure.Policy{{ObjectID: robot, Permissions: map[string][]string{"secrets": {"all"}}}}
@@ -46,8 +51,10 @@ func TestAllowMeSaysWhatThePolicyAllows(t *testing.T) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 	first := Question{
-		Title:  "Give yourself an access policy on payments-dev?",
-		Text:   "ada@contoso.com gets an access policy on this vault. It allows:\nSecrets: read, write.\nKeys: read.\nWhoever manages the vault can see the policy, and can change or remove it.",
+		Title: "Give yourself an access policy on payments-dev?",
+		Text: "ada@contoso.com gets an access policy on this vault. It allows:\n" +
+			"Secrets: read (get, list), write (set).\nKeys: read (get, list).\n" + opens +
+			"Whoever manages the vault can see the policy, and can change or remove it.",
 		Action: "Add policy",
 	}
 	if len(f.questions) != 1 || f.questions[0] != first {
@@ -69,8 +76,9 @@ func TestAllowMeSaysWhatThePolicyAllows(t *testing.T) {
 	second := Question{
 		Title: "Add to your access policy on payments-dev?",
 		Text: "ada@contoso.com has an access policy on this vault. After the change it allows:\n" +
-			"Secrets: read, write, delete, and what Azure calls \"Purge\", \"backup\".\nKeys: read.\nCertificates: read.\nStorage accounts: what Azure calls \"get\".\n" +
-			"New in it:\nSecrets: delete.\nCertificates: read.\n" +
+			"Secrets: read (get, list), write (set), delete (delete, recover), and what Azure calls \"Purge\", \"backup\".\n" +
+			"Keys: read (get, list).\nCertificates: read (get, list).\nStorage accounts: what Azure calls \"get\".\n" +
+			"New in it:\nSecrets: delete (delete, recover).\nCertificates: read (get, list).\n" + opens +
 			"Whoever manages the vault can see the policy, and can change or remove it.",
 		Action: "Change policy",
 	}
@@ -106,14 +114,48 @@ func TestAllowMeCallsNewOnlyWhatIsNew(t *testing.T) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 	want := "ada@contoso.com has an access policy on this vault. After the change it allows:\n" +
-		"Secrets: read, delete.\n" +
-		"New in it:\nSecrets: what Azure calls \"recover\".\n" +
+		"Secrets: read (get, list), delete (delete, recover).\n" +
+		"New in it:\nSecrets: what Azure calls \"recover\".\n" + opens +
 		"Whoever manages the vault can see the policy, and can change or remove it."
 	if len(f.questions) != 1 || f.questions[0].Text != want {
 		t.Errorf("asked %+v", f.questions)
 	}
 	if now := dev.Policies[0].Permissions["secrets"]; !slices.Equal(now, []string{"get", "list", "delete", "recover"}) {
 		t.Errorf("now %v", now)
+	}
+}
+
+// Key Vault keeps the private key of a certificate as a secret. Whoever may get
+// secrets may get that key, if the certificate lets it be exported. The
+// question says so wherever the entry will allow getting secrets, by a tick or
+// by what it has, and nowhere else.
+func TestAllowMeSaysThatReadingSecretsOpensPrivateKeys(t *testing.T) {
+	keys := ticks(azure.Want{Kind: azure.Key, Level: azure.Read})
+	for name, tt := range map[string]struct {
+		has   []string // what the user's entry has for secrets, if there is one
+		wants []azure.Want
+		says  bool
+	}{
+		"a tick for reading secrets":        {nil, ticks(azure.Want{Kind: azure.Secret, Level: azure.Read}), true},
+		"a tick for reading keys":           {nil, keys, false},
+		"a tick for reading certificates":   {nil, ticks(azure.Want{Kind: azure.Certificate, Level: azure.Read}), false},
+		"an entry that gets secrets":        {[]string{"Get"}, keys, true},
+		"an entry with all for secrets":     {[]string{"All"}, keys, true},
+		"an entry that only lists secrets":  {[]string{"list"}, keys, false},
+		"an entry that only purges secrets": {[]string{"purge"}, keys, false},
+	} {
+		f := signedIn(t)
+		if tt.has == nil {
+			f.refusing()
+		} else {
+			f.refusing(&fakeazure.Policy{ObjectID: fakeazure.ObjectID, Permissions: map[string][]string{"secrets": tt.has}})
+		}
+		if got, err := f.AllowMe(t.Context(), "payments-dev", tt.wants); err != nil || got == nil || !got.Changed || len(f.questions) != 1 {
+			t.Fatalf("%s: got %+v, %v after asking %+v", name, got, err, f.questions)
+		}
+		if text := f.questions[0].Text; strings.Contains(text, "\n"+opens) != tt.says || strings.Contains(text, "private key") != tt.says {
+			t.Errorf("%s: asked %q", name, text)
+		}
 	}
 }
 

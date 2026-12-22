@@ -40,6 +40,12 @@ var ticks = map[Kind]map[Level][]string{
 	Certificate: {Read: {"get", "list"}, Write: {"create", "import"}, Delete: {"delete", "recover"}},
 }
 
+// Permissions is what a level stands for with a kind, in Azure's words. The
+// kind is as Azure calls it, such as "secrets".
+func Permissions(kind string, level Level) []string {
+	return slices.Clone(ticks[Kind(strings.TrimSuffix(kind, "s"))][level])
+}
+
 var (
 	levels = []Level{Read, Write, Delete}
 	// The kinds that an access policy has permissions for, as Azure calls them.
@@ -61,6 +67,10 @@ type OwnPolicy struct {
 	Had   bool      // whether the user has an entry already
 	After []Allowed // what the entry allows once the change is made
 	New   []Allowed // what of that is new. Nothing, if the entry has it all
+	// ReadsSecrets tells whether the entry lets the user get a secret then. The
+	// private key of a certificate that can be exported is one: Key Vault keeps
+	// it as a secret.
+	ReadsSecrets bool
 
 	wants  []Want
 	tenant string
@@ -187,6 +197,7 @@ func (c *Client) OwnPolicy(ctx context.Context, v Vault, who auth.Account, wants
 			return OwnPolicy{}, fmt.Errorf("writing or deleting %s is of no use here without reading them: Strongroom lists what a vault has before it creates, deletes or brings back anything. Tick reading for %[1]s as well", kind)
 		}
 	}
+	own.ReadsSecrets = allows(own.send["secrets"], "get")
 	for _, kind := range policyKinds {
 		if len(fresh[kind])+len(lacked[kind]) > 0 {
 			own.New = append(own.New, Allowed{Kind: kind, Levels: fresh[kind], Others: lacked[kind]})
