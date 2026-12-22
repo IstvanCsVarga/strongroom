@@ -101,6 +101,128 @@ func TestGrantReadingInPart(t *testing.T) {
 	}
 }
 
+// Azure's yes to a role names the assignment that was sent, and says whose it
+// is and of which role. A yes that names another one, or nothing, is not
+// Azure's or not to this change. The role may be there then, and no other role
+// is sent after it. If it is the second role that got no clear answer, the
+// first one is there, and that is said.
+func TestGrantReadingNeedsAYesAboutTheRole(t *testing.T) {
+	const owner = "8e3af657-a8ff-443c-a75c-2fe8c4bcb635"
+	const inPart = "You have the role Key Vault Secrets User now. Whether you have Key Vault Reader as well is not clear: "
+	type yes struct{ id, who, role string }
+	// answer has Azure say something else than it would, from the n-th time on
+	// that a role is sent.
+	answer := func(az *fakeazure.Azure, n int, say func(http.ResponseWriter, yes)) {
+		puts := 0
+		az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method != http.MethodPut {
+				return false
+			}
+			if puts++; puts < n {
+				return false
+			}
+			var body struct {
+				Properties struct{ PrincipalID, RoleDefinitionID string }
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			say(w, yes{r.URL.Path, body.Properties.PrincipalID, body.Properties.RoleDefinitionID})
+			return true
+		}
+	}
+	for name, tt := range map[string]struct {
+		odd   func(*yes)
+		clear bool
+	}{
+		"the assignment": {func(*yes) {}, true},
+		"the same in other letters": {func(y *yes) {
+			*y = yes{strings.ToUpper(y.id), strings.ToUpper(y.who), strings.ToUpper(y.role)}
+		}, true},
+		"the role as every subscription has it": {func(y *yes) { y.role = y.role[strings.Index(y.role, "/providers/"):] }, true},
+		"neither whose nor of which role":       {func(y *yes) { y.who, y.role = "", "" }, true},
+		"another assignment":                    {func(y *yes) { y.id = y.id[:strings.LastIndex(y.id, "/")+1] + uuid.NewV4().String() }, false},
+		"a name that begins the same":           {func(y *yes) { y.id += "2" }, false},
+		"something of the assignment":           {func(y *yes) { y.id += "/x" }, false},
+		"an assignment on another vault": {func(y *yes) {
+			y.id = strings.Replace(y.id, "/vaults/myvault/", "/vaults/other/", 1)
+		}, false},
+		"an assignment on the resource group": {func(y *yes) {
+			y.id = strings.Replace(y.id, "/providers/Microsoft.KeyVault/vaults/myvault", "", 1)
+		}, false},
+		"the vault":     {func(y *yes) { y.id, _, _ = strings.Cut(y.id, "/providers/Microsoft.Authorization/") }, false},
+		"nothing":       {func(y *yes) { y.id = "" }, false},
+		"somebody else": {func(y *yes) { y.who = "99999999-0000-0000-0000-000000000009" }, false},
+		"another role":  {func(y *yes) { y.role = y.role[:strings.LastIndex(y.role, "/")+1] + owner }, false},
+	} {
+		for n, role := range []string{"Key Vault Secrets User", "Key Vault Reader"} {
+			v := vault("myvault")
+			v.RBAC = new(true)
+			v.ResourceGroup = "RG (shared) ä.1"
+			client, az, known := listed(t, v)
+			answer(az, n+1, func(w http.ResponseWriter, y yes) {
+				tt.odd(&y)
+				properties := map[string]string{"principalType": "User"}
+				if y.who != "" {
+					properties["principalId"] = y.who
+				}
+				if y.role != "" {
+					properties["roleDefinitionId"] = y.role
+				}
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": y.id, "properties": properties})
+			})
+			err := client.GrantReading(t.Context(), known, user)
+			if tt.clear {
+				if err != nil || len(changes(az)) != 2 {
+					t.Errorf("%s, to %s: got %v after %v", name, role, err, changes(az))
+				}
+				continue
+			}
+			says := "the answer was a yes that is not about " + role + " on myvault"
+			if name == "nothing" {
+				says = "the answer was a yes that does not say to what"
+			}
+			if n > 0 {
+				says = inPart + says
+			}
+			if p := Explain(err); p == nil || p.Reason != Unsure || p.Intercepted || p.Message != says {
+				t.Errorf("%s, to %s: got %+v", name, role, p)
+			}
+			// The role that got no clear answer is the last one that was sent.
+			if c := changes(az); len(c) != n+1 || len(v.Roles) != n {
+				t.Errorf("%s, to %s: sent %v, and the user has the roles %v", name, role, c, v.Roles)
+			}
+		}
+	}
+	// So it is with every answer to the second role that is not clear, also if
+	// it was not Azure that gave it.
+	for name, tt := range map[string]struct {
+		status  int
+		kind    string
+		network bool
+	}{
+		"a fault":              {http.StatusBadGateway, "application/json", false},
+		"a no in plain text":   {http.StatusForbidden, "text/plain", true},
+		"a web page for a yes": {http.StatusOK, "text/html", true},
+	} {
+		v := vault("myvault")
+		v.RBAC = new(true)
+		client, az, known := listed(t, v)
+		client.options.Retry.RetryDelay = time.Millisecond
+		answer(az, 2, func(w http.ResponseWriter, _ yes) {
+			w.Header().Set("Content-Type", tt.kind)
+			w.WriteHeader(tt.status)
+			_, _ = w.Write([]byte("<html>hunter2 is not allowed</html>"))
+		})
+		err := client.GrantReading(t.Context(), known, user)
+		if p := Explain(err); p == nil || p.Reason != Unsure || p.Intercepted != tt.network || !strings.HasPrefix(p.Message, inPart) || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%s: got %+v", name, p)
+		}
+		if !slices.Equal(v.Roles, []string{fakeazure.SecretsUser}) {
+			t.Errorf("%s: the user has the roles %v", name, v.Roles)
+		}
+	}
+}
+
 func TestGrantReadingToAnApp(t *testing.T) {
 	v := vault("myvault")
 	v.RBAC = new(true)
