@@ -417,9 +417,11 @@ func thumbprintOf(c *x509.Certificate) string {
 // has typed, and asks before it sends anything. The question says what the
 // file holds, in the file's words where they can be shown: whom the
 // certificate is for, until when it is valid, and its thumbprint, which
-// nobody can make up. It says that the private key goes to Azure as well. A
-// password that does not open the file is a problem of its own, and the file
-// stays for the next try.
+// nobody can make up. It says that the private key goes to Azure as well,
+// and who can get it out of there again: Azure lets the key of a certificate
+// that was imported be exported unless it is asked not to, and Strongroom
+// does not ask for that. A password that does not open the file is a problem
+// of its own, and the file stays for the next try.
 func TestImportCertificate(t *testing.T) {
 	const vault = "payments-prod"
 	f := signedIn(t)
@@ -475,6 +477,7 @@ func TestImportCertificate(t *testing.T) {
 	want := Question{
 		"Import the certificate imported?",
 		"Into payments-prod, with its private key, which goes to Azure with it. It is switched on at once.\n" +
+			"Its private key can be exported by whoever may read the secrets of payments-prod.\n" +
 			"It is valid from " + cert.NotBefore.Local().Format(moment) + " until " + cert.NotAfter.Local().Format(moment) + ".\n" +
 			"Its SHA-256 thumbprint is " + thumbprintOf(cert) + ".\n" +
 			"It comes from the file \"site.pfx\".\n" +
@@ -644,6 +647,7 @@ func TestTheQuestionAboutAFileShowsOnlyWhatCanBeShown(t *testing.T) {
 		// Strongroom's own words are the same whatever the file says, and
 		// they come before all of it.
 		own := "Into payments-prod, with its private key, which goes to Azure with it. It is switched on at once.\n" +
+			"Its private key can be exported by whoever may read the secrets of payments-prod.\n" +
 			"It is valid from " + cert.NotBefore.Local().Format(moment) + " until " + cert.NotAfter.Local().Format(moment) + "."
 		switch {
 		case time.Now().After(cert.NotAfter):

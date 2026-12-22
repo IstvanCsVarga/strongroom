@@ -255,9 +255,13 @@ func (s *Service) ImportCertificate(ctx context.Context, vault, name, password s
 	}
 	// Strongroom's own words come first. What the file is called and what it
 	// says stand after them, so that they cannot move them out of sight.
+	// Azure lets the key of an imported certificate be exported unless the
+	// request says otherwise, and this one does not.
 	q := Question{
-		Title:  "Import the certificate " + name + "?",
-		Text:   "Into " + vault + ", with its private key, which goes to Azure with it. It is switched on at once.\n" + found(file) + "\nIt comes from " + from + ".\n" + described(file),
+		Title: "Import the certificate " + name + "?",
+		Text: "Into " + vault + ", with its private key, which goes to Azure with it. It is switched on at once.\n" +
+			"Its private key can be exported by whoever may read the secrets of " + vault + ".\n" +
+			found(file) + "\nIt comes from " + from + ".\n" + described(file),
 		Action: "Import",
 	}
 	if yes, err := s.confirmed(ctx, c, q); !yes || err != nil {
