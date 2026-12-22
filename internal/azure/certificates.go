@@ -210,13 +210,10 @@ func (v *vaultClient) free(ctx context.Context, vault, name, done string) error 
 
 // begin sends the request for a new certificate, once. Azure's yes names the
 // request that it has taken, as pending says, and has a number for it, which
-// begin returns.
+// begin returns. CheckCertificate has checked the name.
 func (c *Client) begin(ctx context.Context, vault, name string, p azcertificates.CreateCertificateParameters) (string, error) {
 	v, err := c.open(vault)
 	if err != nil {
-		return "", err
-	}
-	if err := CheckItem(name, ""); err != nil {
 		return "", err
 	}
 	change, cancel := context.WithTimeout(once(ctx), patience)
