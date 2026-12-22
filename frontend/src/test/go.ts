@@ -157,6 +157,9 @@ const company: Service = {
   DeleteCertificate: async () => false,
   CreateKey: async () => null,
   NewKeyVersion: async () => null,
+  CreateCertificate: async () => null,
+  ChooseCertificateFile: async () => null,
+  ImportCertificate: async () => null,
   ImportSecrets: async (vault) => {
     const created = ["smtp-login", "smtp-password"];
     contents[vault] = [...contents[vault], ...created.map((name) => item(Kind.Secret, name))];
