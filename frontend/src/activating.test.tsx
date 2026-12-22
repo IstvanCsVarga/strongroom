@@ -1933,6 +1933,17 @@ test.each<[string, (user: Awaited<ReturnType<typeof open>>) => Promise<void>]>([
     },
   ],
   [
+    "the session changes to another account",
+    async (user) => {
+      go.Items.mockRejectedValue(trouble(Reason.OtherUser));
+      await user.keyboard("{F5}");
+      go.UseCLI.mockResolvedValue(next({ ...ada, account: "grace@contoso.com" }));
+      keeps({});
+      await user.click(await screen.findByRole("button", { name: "Continue with that account" }));
+      await waitFor(() => expect(screen.queryByRole("tab")).toBeNull());
+    },
+  ],
+  [
     "the tenant changes",
     async (user) => {
       await user.click(screen.getByRole("button", { name: "Contoso (contoso.com)" }));
