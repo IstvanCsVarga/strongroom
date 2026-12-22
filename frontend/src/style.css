@@ -1046,6 +1046,7 @@ button.quiet:hover {
   border-radius: 6px;
   background: var(--side);
   font: 12px/1.5 var(--mono);
+  white-space: pre; /* a certificate keeps its lines, and the box scrolls sideways */
   resize: vertical;
   user-select: text;
   -webkit-user-select: text;
