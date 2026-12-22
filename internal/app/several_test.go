@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -911,10 +913,13 @@ func (h held) Read([]byte) (int, error) {
 func (held) Close() error { return nil }
 
 // The list of a vault can stall like any other answer. Nobody can give up on a
-// change of several secrets or on a copy, a stop is for between two secrets,
-// and nothing else of that kind can begin in the session meanwhile. So each
-// page of that list has two minutes. Then the window hears that Azure did not
-// answer and that nothing was sent, and the session is free for the next one.
+// change of several secrets, on a copy or on an import, a stop is for between
+// two secrets, and nothing else of that kind can begin in the session
+// meanwhile. So each page of that list has two minutes, and so has each page
+// of the other lists that a copy and an import read first: the deleted
+// secrets of the vault that gets new ones, and the vaults that Azure lists.
+// Then the window hears that Azure did not answer and that nothing was sent,
+// and the session is free for the next one.
 func TestAListForAChangeThatNeverEnds(t *testing.T) {
 	names := []string{"api-key-00", "api-key-01"}
 	several := func(change string) func(*fixture, context.Context) (*Problem, error) {
@@ -927,33 +932,61 @@ func TestAListForAChangeThatNeverEnds(t *testing.T) {
 			return told.Problem, nil
 		}
 	}
-	copied := func(f *fixture, ctx context.Context) (*Problem, error) {
-		got, err := f.CopySecrets(ctx, "payments-prod", names, "payments-dev", "")
-		if err != nil || got == nil || got.Problem == nil || !reflect.DeepEqual(got, &Copied{Vault: got.Vault, Problem: got.Problem}) {
+	// A copy says which of the two vaults did not answer. Azure's list of vaults
+	// is neither of them.
+	copied := func(vault string) func(*fixture, context.Context) (*Problem, error) {
+		return func(f *fixture, ctx context.Context) (*Problem, error) {
+			got, err := f.CopySecrets(ctx, "payments-prod", names, "payments-dev", "")
+			if told := (failure{}); vault == "" && got == nil && errors.As(err, &told) {
+				return told.Problem, nil
+			}
+			if err != nil || got == nil || got.Problem == nil || vault == "" || !reflect.DeepEqual(got, &Copied{Vault: vault, Problem: got.Problem}) {
+				return nil, fmt.Errorf("got %+v, %v", got, err)
+			}
+			return got.Problem, nil
+		}
+	}
+	imported := func(f *fixture, ctx context.Context) (*Problem, error) {
+		f.pick = filepath.Join(f.folder, "secrets.csv")
+		if err := os.WriteFile(f.pick, []byte("name,value\nnew-one,hunter2\n"), 0o600); err != nil {
+			return nil, err
+		}
+		got, err := f.ImportSecrets(ctx, "payments-prod")
+		var told failure
+		if got != nil || !errors.As(err, &told) {
 			return nil, fmt.Errorf("got %+v, %v", got, err)
 		}
-		return got.Problem, nil
+		return told.Problem, nil
 	}
+	const secrets, deleted, vaults = "/secrets", "/deletedsecrets", "/providers/Microsoft.ResourceGraph/resources"
 	for what, tt := range map[string]struct {
 		run   func(*fixture, context.Context) (*Problem, error)
-		vault string
-		list  int    // which list of that vault stalls
+		host  string // the vault, or Azure's management
+		path  string // of the list
+		list  int    // which list of that kind stalls there
 		page  string // and which page of it, as Azure counts
 		asked int    // questions before that
 	}{
-		"a deletion, before the question": {several("a deletion"), "payments-prod", 1, "", 0},
-		"a deletion, a later page":        {several("a deletion"), "payments-prod", 1, "25", 0},
-		"a deletion, after the yes":       {several("a deletion"), "payments-prod", 2, "", 1},
-		"switching off, after the yes":    {several("switching off"), "payments-prod", 2, "25", 1},
-		"a copy, where they are":          {copied, "payments-prod", 1, "", 0},
-		"a copy, where they go":           {copied, "payments-dev", 1, "", 0},
+		"a deletion, before the question":              {several("a deletion"), "payments-prod", secrets, 1, "", 0},
+		"a deletion, a later page":                     {several("a deletion"), "payments-prod", secrets, 1, "25", 0},
+		"a deletion, after the yes":                    {several("a deletion"), "payments-prod", secrets, 2, "", 1},
+		"switching off, after the yes":                 {several("switching off"), "payments-prod", secrets, 2, "25", 1},
+		"a copy, where they are":                       {copied("payments-prod"), "payments-prod", secrets, 1, "", 0},
+		"a copy, where they go":                        {copied("payments-dev"), "payments-dev", secrets, 1, "", 0},
+		"a copy, what is deleted there":                {copied("payments-dev"), "payments-dev", deleted, 1, "", 0},
+		"a copy, what is deleted there, after the yes": {copied("payments-dev"), "payments-dev", deleted, 2, "", 1},
+		// The first list of vaults is for whether the window may reach the vault.
+		"a copy, the vaults that Azure lists": {copied(""), "management", vaults, 2, "", 0},
+		"an import, the list":                 {imported, "payments-prod", secrets, 1, "", 0},
+		"an import, a later page":             {imported, "payments-prod", secrets, 1, "25", 0},
+		"an import, what is deleted":          {imported, "payments-prod", deleted, 1, "", 0},
 	} {
 		t.Run(what, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := start(t, "")
 				lists := 0
 				f.o.HTTP = egress.New(stalling{f.azure, func(r *http.Request) bool {
-					if r.URL.Path != "/secrets" || !strings.HasPrefix(r.URL.Hostname(), tt.vault+".") {
+					if r.URL.Path != tt.path || !strings.HasPrefix(r.URL.Hostname(), tt.host+".") {
 						return false
 					}
 					if r.URL.Query().Get("$skiptoken") == "" {

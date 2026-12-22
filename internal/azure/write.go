@@ -208,14 +208,47 @@ func gone(vault, name string) error {
 // between two secrets only.
 const patience = 2 * time.Minute
 
+// errLate says that something was read before a change and did not come.
+var errLate = &finding{Unreachable, "Azure did not answer in time, so the change was not sent"}
+
 // late is for the error of something that was read before a change, and the
 // context that has given it patience. If that is over, Azure has not answered.
 // Nothing was sent that changes anything, so this is not for unsure.
 func late(ctx context.Context, err error) error {
 	if err != nil && ctx.Err() == context.DeadlineExceeded {
-		return &finding{Unreachable, "Azure did not answer in time, so the change was not sent"}
+		return errLate
 	}
 	return err
+}
+
+// Late tells whether an error is that Azure did not answer in time to
+// something that was read before a change. Whoever goes on without a list
+// that a vault does not have can tell that from a vault that says nothing.
+func Late(err error) bool { return errors.Is(err, errLate) }
+
+// forChangeKey marks the context of a list that is read before a change.
+type forChangeKey struct{}
+
+// ForChange returns the context for the other lists that a copy and an import
+// read before they change anything: the deleted secrets of a vault, and the
+// vaults that Azure lists. Nobody can give up on those either, so each page of
+// a list that is read with it has two minutes, as in Secrets. The window's
+// own lists are read without it: the window can give up on them, and no
+// change waits for them.
+func ForChange(ctx context.Context) context.Context {
+	return context.WithValue(ctx, forChangeKey{}, true)
+}
+
+// inTime reads one page of a list. With a context from ForChange the page has
+// patience, and its error says so if that is over.
+func inTime[P any](ctx context.Context, read func(context.Context) (P, error)) (P, error) {
+	if ctx.Value(forChangeKey{}) == nil {
+		return read(ctx)
+	}
+	ctx, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	page, err := read(ctx)
+	return page, late(ctx, err)
 }
 
 // set adds a version, and the secret if there is none with that name.

@@ -65,22 +65,21 @@ func (s *Service) ImportSecrets(ctx context.Context, vault string) (*Imported, e
 		return nil, s.fail(c, err)
 	}
 
+	// Nobody can give up on an import, so these lists have an end of their own.
 	taken, deleted := map[string]bool{}, map[string]bool{}
-	list, err := c.azure.List(vault, azure.Secret)
+	all, err := c.azure.Secrets(ctx, vault)
 	if err != nil {
 		return nil, s.fail(c, err)
 	}
-	for list.More() {
-		page, err := list.Next(ctx)
-		if err != nil {
-			return nil, s.fail(c, err)
-		}
-		for _, i := range page {
-			taken[strings.ToLower(i.Name)] = true
-		}
+	for _, i := range all {
+		taken[strings.ToLower(i.Name)] = true
 	}
-	// Not every vault has these, and Azure would refuse the names anyway.
-	gone, _ := c.azure.DeletedItems(ctx, vault, azure.Secret)
+	// Not every vault has these, and Azure would refuse the names anyway. A
+	// vault that does not answer is another matter.
+	gone, err := c.azure.DeletedItems(azure.ForChange(ctx), vault, azure.Secret)
+	if azure.Late(err) {
+		return nil, s.fail(c, err)
+	}
 	for _, d := range gone {
 		deleted[strings.ToLower(d.Name)] = true
 	}

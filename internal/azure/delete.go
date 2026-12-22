@@ -231,12 +231,13 @@ func deletedCertificate(p *azcertificates.DeletedCertificateProperties) DeletedI
 	return deletedItem((*string)(p.ID), nil, p.DeletedDate, p.ScheduledPurgeDate, value(p.Attributes).RecoveryLevel)
 }
 
-// deleted reads every page of what is deleted.
+// deleted reads every page of what is deleted. With a context from ForChange
+// each page has two minutes.
 func deleted[P, T any](ctx context.Context, path string, pages *runtime.Pager[P], items func(P) []*T, item func(*T) DeletedItem) ([]DeletedItem, error) {
 	all := []DeletedItem{}
 	ctx = context.WithValue(ctx, pathKey{}, path)
 	for pages.More() {
-		page, err := pages.NextPage(ctx)
+		page, err := inTime(ctx, pages.NextPage)
 		if err != nil {
 			return nil, err
 		}
