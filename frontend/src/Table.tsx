@@ -199,7 +199,10 @@ export function Table({ vault, items, busy, asked, columns, choose, order, sort,
               onClick={() => go(row)}
               onContextMenu={(e) => {
                 e.preventDefault();
-                go(row); // as a click would
+                // As a click would, but not on the row that is selected already. That
+                // would be turning to it anew, and its details may show another
+                // version than the current one, which the menu is about then.
+                if (row !== at) go(row);
                 menu(id(item), pointer(e));
               }}
               onMouseEnter={() => (pointed.current = id(item))}

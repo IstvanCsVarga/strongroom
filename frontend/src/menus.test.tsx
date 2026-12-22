@@ -572,7 +572,7 @@ test("the menu of an item is about the version that its details show", async () 
   const user = await open("payments-prod", "db-password");
   await user.click(within(await screen.findByRole("group", { name: "Versions" })).getAllByRole("button")[1]);
   const secret = await row("db-password");
-  await rightClick(user, secret); // it is selected already, so its details stay as they are
+  await rightClick(user, secret); // it is selected already, and is not selected anew, so its details stay as they are
   await user.click(entry("Copy address"));
   expect(go.CopyAddress).toHaveBeenLastCalledWith("payments-prod", Kind.Secret, "db-password", older, false);
   await rightClick(user, secret);
@@ -660,6 +660,24 @@ test("there is no menu while the version of an address is looked for, and none c
   await screen.findByRole("button", { name: "Copy value" });
   expect(menu()).toBeNull();
   await user.keyboard("{Shift>}{F10}{/Shift}");
+  await user.click(entry("Copy address"));
+  expect(go.CopyAddress).toHaveBeenLastCalledWith("payments-prod", Kind.Secret, "db-password", older, false);
+});
+
+// The row of that item is selected already. Selecting it once more would be turning to it
+// anew, and its details would start again with the current version.
+test("a right click on the item of an address is about the version in it, as the key for menus is", async () => {
+  const user = start();
+  await user.click(await screen.findByRole("searchbox", { name: "Find a vault" }));
+  await user.paste(`https://payments-prod.vault.azure.net/secrets/db-password/${older}`);
+  await user.keyboard("{Enter}");
+  await screen.findByRole("button", { name: "Copy value" });
+  await rightClick(user, await row("db-password"));
+  await user.click(entry("Copy value"));
+  expect(go.Copy).toHaveBeenLastCalledWith("payments-prod", "db-password", older, "");
+  await waitFor(() => expect(status()).toMatch(/older version/));
+  // Nor does the click that a Mac sends after it turn to the item anew.
+  ctrlClick(await row("db-password"));
   await user.click(entry("Copy address"));
   expect(go.CopyAddress).toHaveBeenLastCalledWith("payments-prod", Kind.Secret, "db-password", older, false);
 });
