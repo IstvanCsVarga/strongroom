@@ -109,7 +109,9 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
   const [restoring, setRestoring] = useState<Restoring | null>(null);
   const [renewing, setRenewing] = useState<Renewing | null>(null);
   const [unseen, setUnseen] = useState<string[]>([]); // keys that may have a new version since their versions were read: there was no clear answer
-  const [news, setNews] = useState<{ text: string; bin?: boolean; wrong?: boolean } | null>(null); // what has come of something that the user wanted
+  // What has come of something that the user wanted. Go's words about a change that Azure takes a moment to act on
+  // are news until then at most.
+  const [news, setNews] = useState<{ text: string; bin?: boolean; wrong?: boolean; until?: number } | null>(null);
   // What the deleted items say while they are not on screen: what is on its way there, or what has come of it. That can
   // be minutes after it was asked for. It is not news: nothing else takes it away, and it takes nothing else away.
   const [word, say] = useState<{ text: string; wrong?: boolean } | null>(null);
@@ -236,6 +238,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
   // the vault keeps that back for another reason then, and nothing else would say that the role is active.
   const stuck = awaited.filter((k) => lists[k].problem && !late(k));
   const words = [...new Set(stuck.flatMap((k) => waits[k]!.says ?? []))].filter((says) => !each((wait) => wait.says).includes(says));
+  // Nor are they said again as news where a wait says them.
+  const said = [...each((wait) => wait.says), ...words];
   const broken = wanted.filter((k) => lists[k].problem && !late(k));
   const reasons = new Set(broken.map((k) => lists[k].problem!.reason));
   // Nothing to show, for one reason: say that instead of an empty table.
@@ -294,7 +298,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
   // back by then what it was still reading. Whatever it keeps back counts, for any reason: a read that Azure did
   // not answer says nothing about the policy. What is still being read when Go answers is waited for as for a
   // role: nobody hears that it has opened, unless the vault keeps it back first. Where the vault lists all that
-  // was ticked, no list can tell whether it goes by the policy yet, so the vault only says Go's words.
+  // was ticked, no list can tell whether it goes by the policy yet, so the vault only says Go's words, as news.
   const granted = (says: string, wants: Want[]) => {
     grant(null);
     const now = latest.current;
@@ -303,9 +307,17 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
     const wait = { reason: Reason.NoPolicy, until: Date.now() + patience, says };
     waitFor(wait, kept);
     waitFor({ ...wait, quiet: true }, reads.filter((k) => !now[k].problem && now[k].busy));
-    if (!kept.length) return setNews({ text: says });
+    if (!kept.length) return setNews({ text: says, until: wait.until });
     refresh();
   };
+  // Such news says what the vault may take a moment for. It is old once the vault has been read again, as it is
+  // for a newer change that the vault waits for, and when the time is over that the vault would have waited.
+  useEffect(() => setNews((old) => (old?.until ? null : old)), [again]);
+  useEffect(() => {
+    if (!news?.until) return;
+    const timer = setTimeout(() => setNews((old) => (old === news ? null : old)), news.until - Date.now());
+    return () => clearTimeout(timer);
+  }, [news]);
   // Where a company gives its roles for a time, the user may have one to activate. Go is asked once each time that
   // the vault is read and refuses what is in view for lack of a role. What it has found counts for that read only,
   // and for all of it: whoever turns to a kind that is open and back does not have Go asked again.
@@ -784,7 +796,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, room, vi
               {saved.name} was saved
             </p>
           )}
-          {news && (
+          {news && !said.includes(news.text) && (
             <p className={news.wrong ? "partly" : "partly done"}>
               {news.wrong && <Icon.Warning />}
               <span>{news.text}</span>

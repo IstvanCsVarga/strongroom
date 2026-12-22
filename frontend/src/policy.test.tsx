@@ -791,6 +791,71 @@ test("where the policy allows already what a change takes, the dialog goes, and 
   expect(go.AllowMe).toHaveBeenCalledOnce();
 });
 
+// Go's words are the same for every change of a vault's policy, and each of them is about the change that it came with.
+test("Go's words about an access policy are said once, and those of a newer change take the place of the older ones", async () => {
+  keeps({ [Kind.Key]: Reason.NoPolicy });
+  const user = await open("payments-prod", "db-password");
+  go.AllowMe.mockResolvedValue({ changed: true, message: changed });
+  // A change that the vault has nothing to wait for.
+  await user.click(within(await lacking(user, "db-password", "Delete secret", go.DeleteSecret)).getByRole("button"));
+  await user.click(send());
+  await closed();
+  expect(status()).toBe(`${changed}Keys are missing. You don't have access to this.Details`);
+  // And one that it waits for.
+  await view(user, "Keys");
+  await user.click(await offer());
+  await user.click(send());
+  await closed();
+  await waitFor(() => expect(waiting()).toBe(`${changed} The keys open here by themselves.`));
+  expect(status()).toBe(`${changed} Waiting for Azure to let you in`);
+  await view(user, "All");
+  expect(status()).toBe(`${changed} Keys are still missing. They come by themselves, as soon as Azure lets you see them.`);
+  keeps({});
+  await later(10_100);
+  expect(status()).toBe("Keys are open now"); // and nothing about a moment that is over
+});
+
+test("Go's words about an access policy are not said again beside a wait that says them", async () => {
+  keeps({ [Kind.Key]: Reason.NoPolicy });
+  const user = await open("payments-prod");
+  go.AllowMe.mockResolvedValue({ changed: true, message: changed });
+  await view(user, "Keys");
+  await user.click(await offer());
+  await user.click(send());
+  await closed();
+  await view(user, "All");
+  const missing = `${changed} Keys are still missing. They come by themselves, as soon as Azure lets you see them.`;
+  await waitFor(() => expect(status()).toBe(missing));
+  // The next change is for something that no list shows, while the vault still waits for the first one.
+  await user.click(screen.getByRole("row", { name: /^db-password\b/ }));
+  await user.click(within(await lacking(user, "db-password", "Delete secret", go.DeleteSecret)).getByRole("button"));
+  await user.click(send());
+  await closed();
+  expect(go.AllowMe).toHaveBeenCalledTimes(2);
+  expect(status()).toBe(missing);
+  // Where the wait does not say them, the vault does.
+  await view(user, "Secrets");
+  expect(status()).toBe(changed);
+});
+
+// They say that the vault can take a few seconds, which is not true for long.
+test.each<[string, (user: User) => Promise<unknown>]>([
+  ["the vault is read again", (user) => user.keyboard("{F5}")],
+  ["ten minutes are over", () => later(600_000)],
+])("Go's words about an access policy that the vault has nothing to wait for go when %s", async (_, pass) => {
+  const user = await open("payments-prod", "db-password");
+  await user.click(within(await lacking(user, "db-password", "Delete secret", go.DeleteSecret)).getByRole("button"));
+  go.AllowMe.mockResolvedValueOnce({ changed: true, message: changed });
+  await user.click(send());
+  await closed();
+  await later(590_000);
+  expect(status()).toBe(changed);
+  await pass(user);
+  await later(1000);
+  expect(status()).toBe("");
+  expect(rows()).toHaveLength(5);
+});
+
 test("a change that is refused for another reason offers no access policy", async () => {
   const user = await open("payments-prod", "db-password");
   for (const reason of [Reason.NoRole, Reason.NotAllowed, Reason.Unsure, Reason.Other]) {
