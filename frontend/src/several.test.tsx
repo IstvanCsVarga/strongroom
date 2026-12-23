@@ -271,6 +271,34 @@ test("once one of several deleted secrets is back, the vault does not go on sayi
   expect(screen.queryByText(was)).toBeNull();
 });
 
+// That it is back is not so of a secret that is deleted once more, alone or as one of several.
+test("once a secret that is back is deleted again as one of several, the vault does not go on saying that it is back", async () => {
+  contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Secret, "smtp-login"), item(Kind.Secret, "smtp-password")];
+  const user = await some("db-password", "api-token");
+  await user.click(button("Delete…"));
+  const notice = (await screen.findByText("2 secrets were deleted. For a while they can be brought back.")).closest("p")!;
+  go.DeletedSecrets.mockResolvedValue([{ name: "api-token", deleted: days(0), until: days(90), protected: false }]);
+  await user.click(within(notice).getByRole("button", { name: "Deleted items" }));
+  let answer!: () => void;
+  const real = go.RecoverSecret.getMockImplementation()!;
+  go.RecoverSecret.mockImplementationOnce((...args) => new Promise((resolve) => (answer = () => resolve(real(...args)))) as never);
+  await user.click(await box().findByRole("button", { name: "Bring api-token back" }));
+  await user.click(box().getByRole("button", { name: "Close" })); // before it is back
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await act(async () => answer());
+  const back = "api-token is back.";
+  expect(await screen.findByText(back)).toBeTruthy();
+  // Others that are deleted leave it.
+  await pick(user, "smtp-login", "smtp-password");
+  await user.click(button("Delete…"));
+  await screen.findByText("2 secrets were deleted. For a while they can be brought back.");
+  expect(screen.getByText(back)).toBeTruthy();
+  await pick(user, "old-token", "api-token");
+  await user.click(button("Delete…"));
+  await screen.findByText("2 secrets were deleted. For a while they can be brought back.");
+  expect(screen.queryByText(back)).toBeNull();
+});
+
 test("one secret among the selected rows is deleted by its name", async () => {
   const user = await some("pay", "db-password", "signing");
   await user.click(button("Delete…"));

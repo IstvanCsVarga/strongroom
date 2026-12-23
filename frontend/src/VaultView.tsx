@@ -136,8 +136,12 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
   // once nobody knows whether one of them is: after a purge or a bring-back of it that may have been made.
   const out = (kind: Kind, name: string) => setNews((old) => (old?.bin?.includes(thing({ kind, name })) ? null : old));
   // What the deleted items say while they are not on screen: what is on its way there, or what has come of it. That can
-  // be minutes after it was asked for. It is not news: nothing else takes it away, and it takes nothing else away.
-  const [word, say] = useState<{ text: string; wrong?: boolean } | null>(null);
+  // be minutes after it was asked for. It is not news: nothing else that the vault says takes it away, and it takes
+  // nothing else away.
+  const [word, say] = useState<{ text: string; wrong?: boolean; of?: string } | null>(null);
+  // That a thing is back, or that its name is free again, is so until the next thing happens to its name here: it
+  // is deleted, or something of its kind is made or saved under it. of is that thing, and those words go then.
+  const moved = (of: Pick<Item, "kind" | "name">) => say((old) => (old?.of === thing(of) ? null : old));
   // What the vault says of the keys and certificates that Azure may have made, or has begun to make: that nobody
   // knows, and then what has come of each. That can be while a dialog is open or another tab is in view. It is not
   // news either: nothing else that the vault says takes a line away, and no line takes anything else away. Each
@@ -552,6 +556,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
   const save = (secret?: Item) => {
     const { item, edit, older } = writing!;
     setSaved(secret);
+    if (secret) moved(secret);
     changed(older ? undefined : secret);
     if (item) keep([...kept, id(item)]);
     if (secret && item && !edit) {
@@ -565,6 +570,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
     changed(made);
     present(made.name, made.kind);
     setNews({ text: says, has: made });
+    moved(made);
     setLines((old) => old.filter((t) => thing(t) !== thing(made))); // what was said of it before is over
   };
   // Azure may have made a key or a certificate if there was no clear answer to it, or if somebody gave up while Go
@@ -641,6 +647,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
     setRemoval(null);
     setNews({ text: `${called({ kind, name: thing }, "The")} was deleted${kind === Kind.Certificate ? ", with its key and its secret" : ""}. For a while it can be brought back.`, bin: [id({ kind, name: thing }).toLowerCase()] });
     removed([thing], kind);
+    moved({ kind, name: thing });
     setLines((old) => old.filter((t) => t.kind !== kind || t.name.toLowerCase() !== thing.toLowerCase())); // what was said of it is not true of a thing that is gone
     // It is not missing. The address of a certificate's key or secret has led to the certificate.
     seek((old) => (old && (old.kind === kind || kind === Kind.Certificate) && old.name.toLowerCase() === thing.toLowerCase() ? null : old));
@@ -692,6 +699,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
         // Azure can still list a deleted secret for a moment, as after one deletion.
         if (how === "delete") removed(done.done ?? []);
         else refresh();
+        if (how === "delete") for (const secret of done.done ?? []) moved({ kind: Kind.Secret, name: secret });
         if (!complete(done)) return setChanging({ how, names, done });
         setChanging(null);
         setNews({ text: told(how, done.done!) + (how === "delete" ? ` For a while ${done.done!.length === 1 ? "it" : "they"} can be brought back.` : ""), bin: how === "delete" ? done.done!.map((secret) => thing({ kind: Kind.Secret, name: secret })) : undefined });
@@ -1046,7 +1054,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
         )}
         {/* Not a part of the details, which can go away while the user types. */}
         {active && choosing && <ColumnsDialog close={() => choose(false)} />}
-        <DeletedDialog vault={name} shown={active && looking} back={back} gone={out} tell={(text, wrong) => say(text ? { text, wrong } : null)} close={() => look(false)} />
+        <DeletedDialog vault={name} shown={active && looking} back={back} gone={out} tell={(text, wrong, of) => say(text ? { text, wrong, of: of && thing(of) } : null)} close={() => look(false)} />
         {active && guarded && <ProtectionDialog vault={name} close={() => guard(false)} />}
         {active && writing && <SecretDialog vault={name} {...writing} saved={save} many={many} close={() => write(null)} />}
         {active && forging === "key" && <KeyDialog vault={name} doubts={doubts} unread={unlisted(Kind.Key)} came={came} doubt={doubt} has={holds} over={over} made={forged} refresh={refresh} close={() => forge("")} />}

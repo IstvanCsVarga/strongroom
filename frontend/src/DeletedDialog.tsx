@@ -14,8 +14,8 @@ type Props = {
   back: (kind?: Kind, name?: string) => void;
   /** gone gets what was purged, and what may be purged or back for all that anybody knows: nothing says of those any more that they can be brought back. */
   gone: (kind: Kind, name: string) => void;
-  /** tell has the vault say something for this while it is not on screen: what is on its way, and what has come of it. Each takes the place of the one before, and no text takes it away. wrong is for what the user has to look at here. */
-  tell: (text: string, wrong?: boolean) => void;
+  /** tell has the vault say something for this while it is not on screen: what is on its way, and what has come of it. Each takes the place of the one before, and no text takes it away. wrong is for what the user has to look at here. of is the thing that the text says is back or purged, which is so until the next thing happens to its name. */
+  tell: (text: string, wrong?: boolean, of?: { kind: Kind; name: string }) => void;
   close: () => void;
 };
 
@@ -68,7 +68,7 @@ export function DeletedDialog({ vault, shown, back, gone, tell, close }: Props) 
     else if (going) tell(`Purging ${called(going)}…`);
   }, [shown, coming, going]);
   /** outside has the vault say what has come of something, if this is not on screen by then. */
-  const outside = (text: string, wrong?: boolean) => now.current.shown || now.current.tell(text, wrong);
+  const outside = (text: string, wrong?: boolean, of?: Row) => now.current.shown || now.current.tell(text, wrong, of);
   // The last one that was deleted is first, whatever its kind.
   const left = kinds
     .flatMap((kind) => (read[kind].value ?? []).map((d) => ({ ...d, kind })))
@@ -102,7 +102,7 @@ export function DeletedDialog({ vault, shown, back, gone, tell, close }: Props) 
         if (!yes) return outside(""); // it is not on its way any more, and there is nothing to tell
         const said = `${called(row, "The")} is back${row.kind === Kind.Certificate ? ", with its key and its secret" : ""}.`;
         now.current.back(row.kind, row.name);
-        outside(said);
+        outside(said, false, row);
         if (!now.current.shown) return;
         // It closes by itself for whoever has waited in front of it since they asked. Whoever has closed it and
         // opened it again meanwhile is reading the list: for them it stays, says so, and reads what Azure keeps now.
@@ -133,7 +133,7 @@ export function DeletedDialog({ vault, shown, back, gone, tell, close }: Props) 
         setPurged((old) => [...old, row]);
         now.current.gone(row.kind, row.name);
         setReturned(""); // this is what has come last
-        outside(`${called(row, "The")} was purged. Its name is free again.`);
+        outside(`${called(row, "The")} was purged. Its name is free again.`, false, row);
       },
       (e) => {
         setGoing(null);
