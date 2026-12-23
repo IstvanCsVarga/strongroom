@@ -276,6 +276,29 @@ test("once something is back or purged, the vault does not go on saying that it 
   }
 });
 
+// The deleted items say which thing was purged. A key can have the name of a secret, and to Azure a name is the same one in any capitals.
+test("what is purged ends the news of the deletion of that thing alone, of its kind, in whichever capitals the deleted items name it", async () => {
+  const user = await open("payments-prod", "db-password");
+  await user.click(await remove());
+  const was = "db-password was deleted. For a while it can be brought back.";
+  const notice = (await screen.findByText(was)).closest("p")!;
+  go.DeletedSecrets.mockResolvedValue([
+    { name: "old-login", deleted: days(-3), until: days(87), protected: false },
+    { name: "DB-Password", deleted: days(0), until: days(90), protected: false },
+  ]);
+  go.DeletedKeys.mockResolvedValue([{ name: "db-password", deleted: days(-2), until: days(88), protected: false }]);
+  await user.click(within(notice).getByRole("button", { name: "Deleted items" }));
+  for (const [purge, done, there] of [
+    ["Purge old-login", "old-login was purged. Its name is free again.", true],
+    ["Purge the key db-password", "The key db-password was purged. Its name is free again.", true],
+    ["Purge DB-Password", "DB-Password was purged. Its name is free again.", false],
+  ] as const) {
+    await user.click(await box().findByRole("button", { name: purge }));
+    await waitFor(() => expect(box().getByRole("status").textContent).toBe(done));
+    expect(!!screen.queryByText(was), purge).toBe(there);
+  }
+});
+
 // Somebody else can bring it back as well, from another window. Only the list tells that: a whole one that has the
 // secret again. Azure can list a deleted thing for a moment, so the reading that the deletion has asked for does not count.
 test("a later list that has the secret again ends the news that it was deleted and can be brought back, and the reading after the deletion does not", async () => {
