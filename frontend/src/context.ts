@@ -59,6 +59,8 @@ export type App = {
   fail: (e: unknown) => () => void;
   /** save waits for a setting to be saved and shows it. It throws a Problem. */
   save: (call: PromiseLike<void>) => PromiseLike<void>;
+  /** gone is when a dialog of the window went away last. Every dialog writes it. */
+  gone: { at: number };
 };
 
 export const AppContext = createContext<App>(null!);

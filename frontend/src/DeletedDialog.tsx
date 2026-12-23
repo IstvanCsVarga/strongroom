@@ -12,10 +12,10 @@ type Props = {
   shown: boolean;
   /** back gets what is back, or nothing if something may be. */
   back: (kind?: Kind, name?: string) => void;
-  /** gone gets what was purged. */
+  /** gone gets what was purged, and what may be purged or back for all that anybody knows: nothing says of those any more that they can be brought back. */
   gone: (kind: Kind, name: string) => void;
-  /** tell has the vault say something for this while it is not on screen: what is on its way, and what has come of it. Each takes the place of the one before, and no text takes it away. wrong is for what the user has to look at here. */
-  tell: (text: string, wrong?: boolean) => void;
+  /** tell has the vault say something for this while it is not on screen: what is on its way, and what has come of it. Each takes the place of the one before, and no text takes it away. wrong is for what the user has to look at here. of is the thing that the text says is back or purged, which is so until the next thing happens to its name. */
+  tell: (text: string, wrong?: boolean, of?: { kind: Kind; name: string }) => void;
   close: () => void;
 };
 
@@ -31,6 +31,8 @@ export const called = ({ kind, name }: { kind: Kind; name: string }, the = "the"
 const same = (a: Row, b: Row) => a.kind === b.kind && a.name === b.name && a.deleted === b.deleted;
 /** unsure says whether a change has no clear answer. It may have been made then, so nobody is told that it went wrong. */
 const unsure = (e: unknown) => problem(e).reason === Reason.Unsure;
+/** lost says whether what went wrong with a change leaves open what has become of the thing: the change may have been made all the same, or the thing is not what the list shows any more. */
+const lost = (e: unknown) => [Reason.Unsure, Reason.NotFound, Reason.Other].includes(problem(e).reason);
 
 /**
  * DeletedDialog lists what is deleted and Azure still keeps, brings it back and
@@ -66,7 +68,7 @@ export function DeletedDialog({ vault, shown, back, gone, tell, close }: Props) 
     else if (going) tell(`Purging ${called(going)}…`);
   }, [shown, coming, going]);
   /** outside has the vault say what has come of something, if this is not on screen by then. */
-  const outside = (text: string, wrong?: boolean) => now.current.shown || now.current.tell(text, wrong);
+  const outside = (text: string, wrong?: boolean, of?: Row) => now.current.shown || now.current.tell(text, wrong, of);
   // The last one that was deleted is first, whatever its kind.
   const left = kinds
     .flatMap((kind) => (read[kind].value ?? []).map((d) => ({ ...d, kind })))
@@ -100,7 +102,7 @@ export function DeletedDialog({ vault, shown, back, gone, tell, close }: Props) 
         if (!yes) return outside(""); // it is not on its way any more, and there is nothing to tell
         const said = `${called(row, "The")} is back${row.kind === Kind.Certificate ? ", with its key and its secret" : ""}.`;
         now.current.back(row.kind, row.name);
-        outside(said);
+        outside(said, false, row);
         if (!now.current.shown) return;
         // It closes by itself for whoever has waited in front of it since they asked. Whoever has closed it and
         // opened it again meanwhile is reading the list: for them it stays, says so, and reads what Azure keeps now.
@@ -112,6 +114,7 @@ export function DeletedDialog({ vault, shown, back, gone, tell, close }: Props) 
         setComing(null);
         tried.current = true;
         setTrouble({ problem: problem(e), change: "recover", kind: row.kind, name: row.name });
+        if (lost(e)) now.current.gone(row.kind, row.name);
         if (now.current.shown) return;
         now.current.back();
         now.current.tell(unsure(e) ? `It is not clear whether ${called(row)} is back. The deleted items say more.` : `Bringing ${called(row)} back went wrong. The deleted items say why.`, true);
@@ -130,13 +133,14 @@ export function DeletedDialog({ vault, shown, back, gone, tell, close }: Props) 
         setPurged((old) => [...old, row]);
         now.current.gone(row.kind, row.name);
         setReturned(""); // this is what has come last
-        outside(`${called(row, "The")} was purged. Its name is free again.`);
+        outside(`${called(row, "The")} was purged. Its name is free again.`, false, row);
       },
       (e) => {
         setGoing(null);
         setTrouble({ problem: problem(e), change: "purge", kind: row.kind, name: row.name });
         // It may be purged all the same, or it is not what the list shows any more.
         read[row.kind].reload();
+        if (lost(e)) now.current.gone(row.kind, row.name);
         outside(unsure(e) ? `It is not clear whether ${called(row)} was purged. The deleted items say more.` : `The purge of ${called(row)} went wrong. The deleted items say why.`, true);
       },
     );

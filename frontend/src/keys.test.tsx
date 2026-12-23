@@ -347,6 +347,23 @@ test("giving up under a name that the vault had before does not say that a key w
 
 const theirs = (called: string) => `The vault was read again. It has a key called ${called}. Strongroom cannot tell whether that is the one that was asked for, because somebody else may have made it since the vault was read before.`;
 
+// The list in the window can be hours old. Go sends a key only under a name that it has found free a moment before,
+// so a key that the list had was gone by then, and the one that the vault has now is not that one.
+test("after no clear answer, a key under a name that the list had before is not told as one that the vault had before", async () => {
+  const user = await open("payments-prod", "db-password");
+  await row("signing");
+  contents["payments-prod"] = contents["payments-prod"].filter((i) => i.name !== "signing"); // somebody deletes and purges it
+  await begin(user, "signing");
+  unsure(true);
+  await user.click(create());
+  await waitFor(() => expect(box().getByRole("status").textContent).toBe(theirs("signing")));
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  await closed();
+  expect(screen.getByText(theirs("signing")).closest("p")!.className).toBe("partly");
+  expect(screen.queryByText(/had one of that name before|was created/)).toBeNull();
+  expect(screen.getByRole("row", { selected: true }).textContent).toContain("db-password");
+});
+
 // The list in the window can be hours old, and Go looks whether the name is free only after its question. Whoever
 // gives up while that is open has sent nothing, and the window does not hear whether Go has.
 test("giving up under a name that the list did not have does not say that a key was created which the vault has by then, and opens nothing", async () => {
@@ -437,10 +454,41 @@ test("Escape takes away what the vault says of keys and certificates when nothin
     await closed();
   }
   await waitFor(() => expect(lines()).toEqual([none("a"), none("b")]));
+  await later(500); // a press that comes as a dialog goes was meant for the dialog
   await user.keyboard("{Escape}");
   expect([lines(), search.value]).toEqual([[], "x"]);
   await user.keyboard("{Escape}");
   expect(search.value).toBe("");
+});
+
+// The key that closes a dialog is still down when the dialog has gone. And whoever presses it once more to get out
+// of a dialog that waits for Go meets the vault if Go answers just then: nobody sees in less than half a second
+// that the dialog has gone. Neither press was meant for the vault.
+test("Escape that is held down, or that comes within half a second after a dialog has closed, takes nothing away from the vault", async () => {
+  const lines = () => [...document.querySelectorAll("[role=tabpanel]:not([hidden]) [role=status] .partly")].map((p) => p.textContent);
+  const none = (called: string) => `The vault was read again, and it lists no key called ${called}.`;
+  const user = await open("sandbox");
+  const search = screen.getByRole<HTMLInputElement>("searchbox", { name: "Find in sandbox" });
+  await user.type(search, "x");
+  const give = async (called: string) => {
+    go.CreateKey.mockImplementationOnce(never);
+    await begin(user, called);
+    await user.click(create());
+    await user.click(box().getByRole("button", { name: "Cancel" }));
+  };
+  await give("a");
+  await waitFor(() => expect(lines()).toEqual([none("a")]));
+  await later(1000);
+  fireEvent.keyDown(document.body, { key: "Escape", repeat: true });
+  expect([lines(), search.value]).toEqual([[none("a")], "x"]);
+  await give("b");
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  await waitFor(() => expect(lines()).toEqual([none("a"), none("b")]));
+  expect(search.value).toBe("x");
+  // After that, the key is the vault's again.
+  await later(500);
+  await user.keyboard("{Escape}");
+  expect([lines(), search.value]).toEqual([[], "x"]);
 });
 
 test("a key that was not made says why, in Go's words", async () => {
@@ -536,6 +584,39 @@ test("after no clear answer, a key that the list has then is shown as the one th
   expect(go.CreateKey).toHaveBeenCalledOnce();
 });
 
+// Where the dialog had the name of the key, the vault says as news that it was created. That is true for as long
+// as the lists have the key, as every line is that says that the vault has a thing.
+test("the news that a key was created goes when a later reading has no key of that name any more", async () => {
+  const user = await open("payments-prod");
+  const refresh = () => user.click(screen.getByRole("button", { name: "Refresh" }));
+  const real = go.Items.getMockImplementation()!;
+  for (const called of ["shop", "shop-2"]) {
+    await begin(user, called);
+    if (called === "shop-2") unsure(true); // told by the reading after no clear answer
+    await user.click(create());
+    await closed();
+    const news = `The key ${called} was created.`;
+    await waitFor(() => expect(said(news)).toBeTruthy());
+    // A reading that has the key leaves the news, and so does a list that cannot be read: it says nothing.
+    await refresh();
+    await later(100);
+    expect([rows().includes(called), !!said(news)]).toEqual([true, true]);
+    contents["payments-prod"] = contents["payments-prod"].filter((i) => i.name !== called); // somebody deletes the key
+    go.Items.mockImplementation(async (...args) => {
+      if (args[1] === Kind.Key) throw trouble(Reason.Unreachable);
+      return real(...args);
+    });
+    await refresh();
+    await screen.findByText(/^Keys are missing\./);
+    await later(100);
+    expect(said(news)).toBeTruthy();
+    go.Items.mockImplementation(real);
+    await refresh();
+    await waitFor(() => expect(rows()).not.toContain(called));
+    await waitFor(() => expect(screen.queryByText(news)).toBeNull());
+  }
+});
+
 // What has kept the answer away often keeps the list away as well.
 test("after no clear answer, a list that cannot be read says nothing about the key", async () => {
   const user = await open("payments-prod");
@@ -551,12 +632,58 @@ test("after no clear answer, a list that cannot be read says nothing about the k
   expect(create().getAttribute("aria-disabled")).toBe("true");
   await user.click(create());
   expect(go.CreateKey).toHaveBeenCalledOnce();
-  // The dialog has the way to read it once more.
+  // The dialog has the way to read it once more. Nobody knows how long that reading is after the try, and somebody
+  // else can have made a key of that name by then. So the key that the list has is not told as the one that was made.
   go.Items.mockImplementation(real);
   await user.click(box().getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(box().getByRole("status").textContent).toBe(theirs("tls-signing")));
+  expect(box().queryByRole("alert")).toBeNull();
+  expect([name().value, create().getAttribute("aria-disabled")]).toEqual(["tls-signing", "false"]);
+  await user.click(box().getByRole("button", { name: "Cancel" }));
   await closed();
-  expect(screen.getByRole("region", { name: "tls-signing" })).toBeTruthy();
+  expect(screen.getByText(theirs("tls-signing")).closest("p")!.className).toBe("partly");
+  expect(screen.queryByText(/was created/)).toBeNull();
+  expect(screen.queryByRole("row", { selected: true })).toBeNull();
   expect(go.CreateKey).toHaveBeenCalledOnce();
+});
+
+// Go finds the name free a moment before it sends the key, and the list is read at once after its answer. Both
+// can take long, and a computer that sleeps meanwhile makes hours of them: time for somebody else to make the key.
+test("after no clear answer, a key that the list has is the one that was made only if that list is there within five minutes of when the key was asked for", async () => {
+  const user = await open("payments-prod", "db-password");
+  await row("signing");
+  for (const [called, minutes, made] of [
+    ["soon", 4.9, true],
+    ["late", 5.1, false],
+  ] as const) {
+    const real = go.Items.getMockImplementation()!;
+    await begin(user, called);
+    const arrive = slowly();
+    unsure(true);
+    await user.click(create());
+    await box().findByRole("alert");
+    await later(minutes * 60_000);
+    await arrive();
+    if (made) await closed();
+    else await waitFor(() => expect(box().getByRole("status").textContent).toBe(theirs(called)));
+    expect(!!screen.queryByText(`The key ${called} was created.`)).toBe(made);
+    expect(screen.getByRole("row", { selected: true }).textContent).toContain(made ? called : "soon");
+    go.Items.mockImplementation(real);
+  }
+  // The answer itself can be the late one, with the list there at once after it.
+  await user.clear(name());
+  await user.type(name(), "later");
+  let answer!: () => void;
+  go.CreateKey.mockImplementationOnce(async (vault, spec) => {
+    await new Promise<void>((resolve) => (answer = resolve));
+    contents[vault] = [...contents[vault], item(Kind.Key, spec.name)];
+    throw trouble(Reason.Unsure);
+  });
+  await user.click(create());
+  await later(5.1 * 60_000);
+  await act(async () => answer());
+  await waitFor(() => expect(box().getByRole("status").textContent).toBe(theirs("later")));
+  expect(screen.queryByText("The key later was created.")).toBeNull();
 });
 
 // While a dialog is open, a screen reader hears nothing from the rest of the window.
@@ -813,8 +940,8 @@ test("while a key is in doubt, the dialog says why Create does nothing for its n
   await user.type(name(), "{Backspace}{Backspace}");
   expect([off(), line()]).toEqual([true, "Reading the vault again, to see whether it has this key…"]);
   await arrive();
-  await closed();
-  expect(screen.getByRole("region", { name: "tls-signing" })).toBeTruthy();
+  // A reading has failed since the try, so the key that the list has now is not told as the one that was made.
+  await waitFor(() => expect([off(), line()]).toEqual([false, theirs("tls-signing")]));
   expect(go.CreateKey).toHaveBeenCalledOnce();
 });
 
@@ -1502,6 +1629,19 @@ test("a deletion without a clear answer stays in doubt until the vault has been 
   await user.click(screen.getByRole("button", { name: "Refresh" }));
   await arrive();
   await waitFor(() => expect(rows()).not.toContain("api-token"));
+  expect(screen.queryByText(/was deleted/)).toBeNull();
+});
+
+// To Azure a name is the same one in any capitals, and the list has it as Azure spells it.
+test("a deletion without a clear answer is not told as made while the list has the thing in other capitals", async () => {
+  const user = await open("payments-prod", "signing");
+  go.DeleteKey.mockImplementationOnce(async (vault, called) => {
+    contents[vault] = contents[vault].map((i) => (i.name === called ? { ...i, name: "Signing" } : i));
+    throw trouble(Reason.Unsure);
+  });
+  await user.click(await details("signing").findByRole("button", { name: "Delete key" }));
+  await waitFor(() => expect(rows()).toContain("Signing"));
+  await later(100);
   expect(screen.queryByText(/was deleted/)).toBeNull();
 });
 

@@ -22,33 +22,54 @@ export const curves = ["P-256", "P-384", "P-521"];
  * the name does not tell that the name was free. sent says that Go has sent the thing, which it does only under a
  * name that it has found free a moment before: Go says itself then that there was no clear answer. Whoever gives up
  * while Go is asked does not hear whether Go has sent anything, and what comes back without a word of Go's does not
- * tell either.
+ * tell either. until is until when a list of the vault can tell that a thing in it is the one that Go has sent, by
+ * this computer's clock: for a short while after the thing was asked for. Later, somebody else may have made one of
+ * that name. That time is over at once when a reading of the vault fails or the vault's tab is closed, because
+ * nobody knows when the next reading will be.
  */
-export type Doubt = { kind: Kind; name: string; imported?: boolean; had?: boolean; sent?: boolean };
+export type Doubt = { kind: Kind; name: string; imported?: boolean; had?: boolean; sent?: boolean; until?: number };
 
-/** Came is what a reading of the vault has said about one of them: the thing, if its list has one of that name. */
-export type Came = Doubt & { item?: Item };
+/**
+ * short is how long a try and the reading after it may take together for that reading to tell that a thing is the
+ * one that was sent. Go gives its look at the name and its request two minutes each, and the user answers in
+ * between. Go's clock stands still while the computer sleeps, so its moment can be hours, and so can a reading.
+ */
+const short = 300_000;
+
+/** Came is what a reading of the vault has said about one of them: the thing, if its list has one of that name, and whether the reading was too late to tell whose that is. */
+export type Came = Doubt & { item?: Item; late?: boolean };
 
 /**
  * ours tells whether what a reading has said is that the thing was made: the list has it, the list before did not,
- * and Go has sent it under a name that it had found free. No clock is asked: when the thing was made is Azure's
- * time against this computer's, and a thing that is newer than the try is still somebody else's if nothing was sent.
+ * Go has sent it under a name that it had found free, and the reading was in time. The clock is asked for nothing
+ * else: when the thing was made is Azure's time against this computer's, and a thing that is newer than the try is
+ * still somebody else's if nothing was sent.
  */
-export const ours = (c: Came) => !!c.item && c.had === false && !!c.sent;
+export const ours = (c: Came) => !!c.item && c.had === false && !!c.sent && !c.late;
+
+/**
+ * already tells whether the thing that a reading has found is one that the vault had before: its list had the
+ * name, and Go has not found the name free since. Where Go has, the one that the list had was gone by then.
+ */
+const already = (c: Came) => !!c.had && !c.sent;
 
 /**
  * outcome says that in a sentence. Azure takes a while to make a certificate, and lists it when it is done. One that
  * the vault had before is told as that. Without a list from before nobody can tell, and neither where the list did
- * not have the thing and the window has not heard that Go has sent it: somebody else may have made it since.
+ * not have the thing and the window has not heard that Go has sent it, or the reading was too late, or where the
+ * list had one that Go has found gone: somebody else may have made it since.
  */
 export const outcome = (c: Came) => {
   const { kind, name, imported, had, item } = c;
   if (!item) return `The vault was read again, and it lists no ${kind} called ${name}.${kind === Kind.Certificate && !imported ? " Azure may still be making it: look again in a while." : ""}`;
   if (ours(c)) return `The ${kind} ${item.name} was ${imported ? "imported" : "created"}.`;
   const has = `The vault was read again. It has a ${kind} called ${item.name}`;
-  if (had) return `${has}, and it had one of that name before.`;
-  return `${has}. Strongroom cannot tell whether that is the one that was asked for, because ${had === false ? "somebody else may have made it since the vault was read before" : `it had no list of the vault's ${kind}s before`}.`;
+  if (already(c)) return `${has}, and it had one of that name before.`;
+  return `${has}. Strongroom cannot tell whether that is the one that was asked for, because ${had === undefined ? `it had no list of the vault's ${kind}s before` : "somebody else may have made it since the vault was read before"}.`;
 };
+
+/** unsettled tells whether that sentence leaves open what has come of the thing: Azure may still be making it, or nobody can tell whose it is. */
+export const unsettled = (c: Came) => (c.item ? !ours(c) && !already(c) : c.kind === Kind.Certificate && !c.imported);
 
 /** Doubts is what a dialog that makes something hears from its vault about what Azure may have made, and what it tells the vault. */
 export type Doubts = {
@@ -81,8 +102,8 @@ export type Doubts = {
  * the thing is not asked for again, by this dialog or by the next one: to Azure a name is the same key, or the same
  * certificate, in any capitals, whatever else is chosen for it. If the list has no such thing then, it can be asked
  * for: Go looks once more before it makes one. A thing that the list has then was made if the list did not have it
- * when the try began, and if Go has sent it. One that the vault had before, or may have had, or that somebody else
- * may have made, is no reason to close the dialog.
+ * when the try began, if Go has sent it, and if that reading is the first one after the try and soon after it. One
+ * that the vault had before, or may have had, or that somebody else may have made, is no reason to close the dialog.
  *
  * trouble says whether the dialog shows what went wrong with its last try, and settle takes that away.
  */
@@ -92,6 +113,7 @@ export function useDoubt(of: Doubt, { doubts, unread, came, doubt, has, over, ma
   const [asked, setAsked] = useState<{ name: string; absent?: Came } | null>(null); // what got no clear answer here, and what the vault has said if its list has none of that name
   const [said, say] = useState(""); // what has come of the things in doubt that the alert is not about
   const before = useRef<boolean>(undefined); // whether the vault had the thing when the last try began, if its list could tell
+  const began = useRef(0); // when that try began
   const heard = useRef(came);
   useEffect(() => {
     if (came === heard.current) return; // that was before this dialog
@@ -121,11 +143,12 @@ export function useDoubt(of: Doubt, { doubts, unread, came, doubt, has, over, ma
       setAsked(null);
       say("");
       before.current = has(of);
+      began.current = Date.now();
     },
     /** unanswered is for a try that got no clear answer, with what was thrown: Go's own words that it has sent the thing, or nothing of Go's. */
     unanswered: (e: unknown) => {
       setAsked({ name: of.name });
-      doubt({ ...of, had: before.current, sent: problem(e).reason === Reason.Unsure });
+      doubt({ ...of, had: before.current, sent: problem(e).reason === Reason.Unsure, until: began.current + short });
     },
     /**
      * answered is for a clear answer that the thing was not made: Azure could not make it, or Go says why it has

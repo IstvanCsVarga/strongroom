@@ -600,6 +600,27 @@ test("what the vault has said of a key or a certificate that it has goes when a 
   expect(screen.getByRole("row", { selected: true }).textContent).toContain("db-password");
 });
 
+// Where the dialog had the name of the certificate, the vault says as news that it was made. That says that the vault has it, as those lines do.
+test("the news that a certificate was made or imported goes when a later reading has no certificate of that name any more", async () => {
+  const user = await open("payments-prod");
+  const refresh = () => user.click(screen.getByRole("button", { name: "Refresh" }));
+  for (const news of ["Azure has made the certificate tls.", "The certificate tls was imported."]) {
+    if (news.startsWith("Azure")) await begin(user);
+    else await bring(user, "tls", secret);
+    await user.click(button(news.startsWith("Azure") ? "Create…" : "Import…"));
+    await closed();
+    await waitFor(() => expect(said(news)).toBeTruthy());
+    // The keys are without the name all along: they say nothing about a certificate.
+    await refresh();
+    await later(100);
+    expect([rows().includes("tls"), !!said(news)]).toEqual([true, true]);
+    contents["payments-prod"] = contents["payments-prod"].filter((i) => i.name !== "tls"); // somebody deletes the certificate
+    await refresh();
+    await waitFor(() => expect(rows()).not.toContain("tls"));
+    await waitFor(() => expect(screen.queryByText(news)).toBeNull());
+  }
+});
+
 test("what Go refuses about the name or about a host name is said at that field, and the keyboard goes there", async () => {
   const user = await open("payments-prod");
   await begin(user);
@@ -807,8 +828,12 @@ test("after no clear answer, a list of certificates that cannot be read says not
   await waitFor(() => expect(box().queryByRole("button", { name: "Try again" })).toBeNull());
   expect(document.activeElement).toBe(button("Create…"));
   await arrive();
-  await closed();
-  expect(screen.getByRole("region", { name: "tls" })).toBeTruthy();
+  // Nobody knows how long that reading is after the try, and somebody else can have made a certificate of that name
+  // by then. So the one that the list has is not told as the one that was made, and the dialog stays.
+  await waitFor(() => expect([off("Create…"), line()]).toEqual([false, theirs()]));
+  expect(box().queryByRole("alert")).toBeNull();
+  expect(says()).toEqual([theirs()]);
+  expect(screen.queryByRole("row", { selected: true })).toBeNull();
   expect(go.CreateCertificate).toHaveBeenCalledOnce();
 });
 
@@ -1016,6 +1041,40 @@ test("a key is told as created under a name that only the key of a certificate h
   expect(screen.getByRole("region", { name: "web" })).toBeTruthy();
 });
 
+// An access policy can allow the keys and not the certificates. Nobody can tell then that a key is a certificate's,
+// and the list shows it as a key. What the vault says of a name is what its list shows.
+test("the key of a certificate that the list shows as a key is a key of that name in what the vault says", async () => {
+  contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Certificate, "web"), item(Kind.Key, "web", { managed: true })];
+  unread(Reason.NoPolicy);
+  const user = await open("payments-prod");
+  await waitFor(() => expect(rows()).toContain("web"));
+  go.CreateKey.mockImplementationOnce(never); // Go's question is open
+  await key(user, "web");
+  await user.click(button("Create"));
+  await user.click(button("Cancel"));
+  await closed();
+  expect(await screen.findByText("The vault was read again. It has a key called web, and it had one of that name before.")).toBeTruthy();
+  await later(100);
+  expect(rows()).toContain("web");
+  expect(screen.queryByText(/lists no key called web/)).toBeNull();
+});
+
+// Go has looked, and says whose the key of that name is. The list of keys has that key, so it is not behind.
+test("a name that Go says the key of a certificate has does not have the vault read again", async () => {
+  contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Certificate, "web"), item(Kind.Key, "web", { managed: true })];
+  const user = await open("payments-prod");
+  await waitFor(() => expect(rows()).toContain("web"));
+  await key(user, "WEB");
+  const read = go.Items.mock.calls.length;
+  for (let tries = 0; tries < 3; tries++) {
+    go.CreateKey.mockRejectedValueOnce(trouble(Reason.Exists, { message: "payments-prod already has a key named WEB, which belongs to a certificate" }));
+    await user.click(button("Create"));
+    expect((await box().findByRole("alert")).textContent).toMatch(/which belongs to a certificate/);
+    await later(100);
+  }
+  expect(go.Items.mock.calls.length).toBe(read);
+});
+
 // What the vault has said of a thing is not true of one that is gone.
 test("a deletion takes away what the vault has said of the key or the certificate that is deleted, and nothing that it has said of another", async () => {
   for (const [kind, called, label, gone] of [
@@ -1042,6 +1101,133 @@ test("a deletion takes away what the vault has said of the key or the certificat
     expect(says()).toEqual([expect.stringMatching(gone), other]);
     cleanup();
   }
+});
+
+// The line goes with the deletion itself, and waits for no list: what has kept an answer away can keep the list away as well.
+test("a deletion takes away what the vault has said of the thing at once, in whichever capitals it was asked for, also where no list can be read after it", async () => {
+  const user = await open("payments-prod", "signing");
+  go.CreateKey.mockImplementationOnce(never);
+  await key(user, "SIGNING");
+  await user.click(button("Create"));
+  await user.click(button("Cancel"));
+  await closed();
+  await waitFor(() => expect(says()).toEqual(["The vault was read again. It has a key called signing, and it had one of that name before."]));
+  const real = go.Items.getMockImplementation()!;
+  go.Items.mockImplementation(async (...args) => {
+    if (args[1] === Kind.Key) throw trouble(Reason.Unreachable);
+    return real(...args);
+  });
+  await user.click(within(screen.getByRole("region", { name: "signing" })).getByRole("button", { name: "Delete key" }));
+  await screen.findByText(/^Keys are missing\./);
+  expect(says()).toEqual([expect.stringMatching(/^The key signing was deleted\. For a while it can be brought back\./), expect.stringMatching(/^Keys are missing\./)]);
+});
+
+// Escape is pressed for much: to close a dialog or a menu, and once more when nothing seems to happen. What it takes
+// away from the vault is what somebody has done with. That a change may have been made, is still being made, or that
+// nobody can tell what has come of it, is not that: it goes when it is not true any more, or when the user turns to something.
+test("Escape leaves what the vault says of a change that may have been made, is still being made, or of which nobody can tell what has come", async () => {
+  const user = await open("payments-prod", "signing");
+  let fail!: () => void;
+  go.DeleteKey.mockImplementationOnce(() => new Promise((_, reject) => (fail = () => reject(trouble(Reason.Unsure)))));
+  await user.click(within(screen.getByRole("region", { name: "signing" })).getByRole("button", { name: "Delete key" }));
+  await user.keyboard("{Escape}"); // nothing is selected now
+  const search = screen.getByRole<HTMLInputElement>("searchbox", { name: "Find in payments-prod" });
+  await user.type(search, "o");
+  // A key that the list does not have: that is all there is to say of it.
+  go.CreateKey.mockImplementationOnce(never);
+  await key(user, "k1");
+  await user.click(button("Create"));
+  await user.click(button("Cancel"));
+  await closed();
+  // A certificate that Azure is still making, one that it may still be making, and one that may be somebody else's.
+  await begin(user);
+  const still = "Azure is still making the certificate tls. Look at the certificates of payments-prod again in a while.";
+  became(Making.InProgress, still);
+  await user.click(button("Create…"));
+  await closed();
+  go.CreateCertificate.mockImplementationOnce(never);
+  await begin(user, "web");
+  await user.click(button("Create…"));
+  await user.click(button("Cancel"));
+  await closed();
+  go.ImportCertificate.mockImplementationOnce(never);
+  await bring(user, "shop", secret);
+  contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Certificate, "shop")];
+  await user.click(button("Import…"));
+  await user.click(button("Cancel"));
+  await closed();
+  const none = "The vault was read again, and it lists no key called k1.";
+  const making = "The vault was read again, and it lists no certificate called web. Azure may still be making it: look again in a while.";
+  await waitFor(() => expect(says().sort()).toEqual([none, still, making, theirs("shop")].sort()));
+  // A key that may have been made, whose list does not come, and a deletion that may have worked.
+  slowly(Kind.Key);
+  await key(user, "k2");
+  go.CreateKey.mockRejectedValueOnce(trouble(Reason.Unsure));
+  await user.click(button("Create"));
+  await box().findAllByRole("alert");
+  await user.click(button("Cancel"));
+  await closed();
+  await act(async () => fail());
+  const may = "The key k2 may have been created. Strongroom reads the vault again to see whether it is there.";
+  const unclear = "It is not clear whether the key signing was deleted: it may be gone. Its details say more.";
+  await waitFor(() => expect(says().sort()).toEqual([none, still, making, theirs("shop"), may, unclear].sort()));
+  await later(500);
+  await user.keyboard("{Escape}");
+  expect(says().sort()).toEqual([still, making, theirs("shop"), may, unclear].sort());
+  expect(search.value).toBe("o");
+  // They do not keep the next press from what was typed into the search.
+  await user.keyboard("{Escape}");
+  expect([says().length, search.value]).toEqual([5, ""]);
+  // Whoever turns to something in the vault has them in front of them, and has done with them.
+  await user.click(screen.getByRole("row", { name: /^db-password/ }));
+  expect(says()).toEqual([]);
+});
+
+// Go has looked for the thing, and says that it is not there. That is as clear as a list without it, and no list may come.
+test("what Go says is not there any more takes away what the vault has said that it has, also while no list can be read, and nothing else", async () => {
+  const gone = "The key signing is not there any more. Somebody may have deleted it.";
+  const real = go.Items.getMockImplementation()!;
+  const before = contents["payments-prod"];
+  const remove = async (user: User) => {
+    go.DeleteKey.mockRejectedValueOnce(trouble(Reason.NotFound));
+    await user.click(within(screen.getByRole("region", { name: "signing" })).getByRole("button", { name: "Delete key" }));
+    await screen.findByText(gone);
+    await later(100);
+  };
+  // Somebody gives up on a key and on a certificate under that name. The vault has the key, and then both.
+  let user = await open("payments-prod", "signing");
+  const had = "The vault was read again. It has a key called signing, and it had one of that name before.";
+  go.CreateKey.mockImplementationOnce(never);
+  await key(user, "signing");
+  await user.click(button("Create"));
+  await user.click(button("Cancel"));
+  await closed();
+  go.ImportCertificate.mockImplementationOnce(never);
+  await bring(user, "signing", secret);
+  contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Certificate, "signing")];
+  await user.click(button("Import…"));
+  await user.click(button("Cancel"));
+  await closed();
+  await waitFor(() => expect(says().sort()).toEqual([had, theirs("signing")].sort()));
+  go.Items.mockRejectedValue(trouble(Reason.Throttled));
+  await remove(user);
+  expect(says()).toEqual([gone, theirs("signing")]); // the certificate of that name is another thing
+  cleanup();
+  // That the key may have been made is not what the vault has: it stays until a list tells, and none comes.
+  go.Items.mockImplementation(real);
+  contents["payments-prod"] = before;
+  user = await open("payments-prod", "signing");
+  await key(user, "signing");
+  slowly(Kind.Key);
+  go.CreateKey.mockRejectedValueOnce(trouble(Reason.Unsure));
+  await user.click(button("Create"));
+  await box().findAllByRole("alert");
+  await user.click(button("Cancel"));
+  await closed();
+  const may = "The key signing may have been created. Strongroom reads the vault again to see whether it is there.";
+  await waitFor(() => expect(says()).toEqual([may]));
+  await remove(user);
+  expect(says()).toEqual([gone, may]);
 });
 
 // Each list is there when it is there, and what the vault has said of one kind is not over when the other one is told.
@@ -1196,6 +1382,32 @@ test("a name that Go says is taken takes away the line that says that the list h
   await waitFor(() => expect(rows()).toContain("tls"));
   expect(reads()).toBe(read + 1);
   expect(says()).toEqual([]);
+});
+
+// Go's word is about one thing. A key and a certificate of one name are two, and to Azure a name is the same one in any capitals.
+test("what Go says clearly of a thing takes away the line of that thing alone, in whichever capitals it is asked for", async () => {
+  const user = await open("payments-prod");
+  const none = (called: string) => `The vault was read again, and it lists no key called ${called}.`;
+  const making = "The vault was read again, and it lists no certificate called shop. Azure may still be making it: look again in a while.";
+  for (const called of ["shop", "till"]) {
+    go.CreateKey.mockImplementationOnce(never);
+    await key(user, called);
+    await user.click(button("Create"));
+    await user.click(button("Cancel"));
+    await closed();
+  }
+  go.CreateCertificate.mockImplementationOnce(never);
+  await begin(user, "shop");
+  await user.click(button("Create…"));
+  await user.click(button("Cancel"));
+  await closed();
+  await waitFor(() => expect(says()).toEqual([none("shop"), none("till"), making]));
+  await key(user, "SHOP");
+  go.CreateKey.mockRejectedValueOnce(trouble(Reason.Exists, { message: "payments-prod already has a key named SHOP. Open that key to give it a new version" }));
+  await user.click(button("Create"));
+  await box().findByRole("alert");
+  await later(100);
+  expect(says()).toEqual([none("till"), making]);
 });
 
 test("what goes wrong without a word of Go's is no clear answer to a new certificate", async () => {
@@ -1968,8 +2180,11 @@ test("after no clear answer to an import, a list that cannot be read says nothin
   await waitFor(() => expect(box().queryByRole("button", { name: "Try again" })).toBeNull());
   expect(document.activeElement).toBe(button("Choose a file…")); // the button went away with its alert
   await arrive();
-  await closed();
-  expect(said("The certificate tls was imported.")).toBeTruthy();
+  // By then somebody else can have made a certificate of that name, so the one that the list has is not told as imported.
+  await waitFor(() => expect(line()).toBe(theirs()));
+  expect(says()).toEqual([theirs()]);
+  expect(screen.queryByText(/was imported/)).toBeNull();
+  expect(screen.queryByRole("row", { selected: true })).toBeNull();
   expect(go.ImportCertificate).toHaveBeenCalledOnce();
 });
 
@@ -2155,7 +2370,9 @@ test("giving up under a name that the vault had before does not say that a certi
 });
 
 // The alert has said that the certificate may have been made. That is over, and the dialog says what the vault has.
-test("after no clear answer under a name that the vault had before, the dialog stays and says that the vault had one of that name", async () => {
+// Go sends a certificate only under a name that it has found free a moment before, so the one that the list had
+// was gone by then, and the one that the vault has now is not that one.
+test("after no clear answer under a name that the list had before, the dialog stays and says that it cannot tell whose certificate the vault has", async () => {
   const user = await open("payments-prod");
   await waitFor(() => expect(rows()).toContain("pay"));
   await begin(user, "pay");
@@ -2166,7 +2383,7 @@ test("after no clear answer under a name that the vault had before, the dialog s
   await arrive();
   await waitFor(() => expect(off("Create…")).toBe(false));
   expect(box().queryByRole("alert")).toBeNull();
-  expect(line()).toBe("The vault was read again. It has a certificate called pay, and it had one of that name before.");
+  expect(line()).toBe(theirs("pay"));
   expect(field("Name").value).toBe("pay");
   expect(screen.queryByRole("row", { selected: true })).toBeNull();
 });
@@ -2275,9 +2492,13 @@ test("a certificate stays in doubt when its vault's tab is closed, and the vault
   await user.click(button("Create…"));
   expect([go.ImportCertificate.mock.calls.length, go.CreateCertificate.mock.calls.length]).toEqual([1, 0]);
   await arrive();
-  await closed(); // it is there, and the dialog has its name
-  expect(screen.getByRole("region", { name: "tls" })).toBeTruthy();
-  expect(says()).toEqual(["The certificate tls was imported."]); // once, as news
+  // Nobody knows for how long the tab was closed, and somebody else can have made a certificate of that name
+  // meanwhile. So the one that the list has is not told as imported, and the dialog that has its name stays.
+  await waitFor(() => expect([off("Create…"), line()]).toEqual([false, theirs()]));
+  await user.click(button("Cancel"));
+  await closed();
+  expect(says()).toEqual([theirs()]);
+  expect(screen.queryByRole("row", { selected: true })).toBeNull();
   // A tab that is opened after that has nothing in doubt, and says nothing of it.
   fireEvent.keyDown(document.body, { key: "w", ctrlKey: true });
   await waitFor(() => expect(screen.queryByRole("tab")).toBeNull());
