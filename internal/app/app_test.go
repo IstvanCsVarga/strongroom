@@ -1850,9 +1850,14 @@ func TestSigningOutEndsACopy(t *testing.T) {
 	// Without that list, the first token is the one for the list, which says
 	// whether the window may reach the vault. The user signs out while the
 	// copy waits for it, and the vault is not asked for the secret at all.
+	// The session asks for that token, and not the copy, so the copy can end
+	// before the sign-out has.
 	f = signedIn(t)
-	f.login.during = func() { f.SignOut(t.Context()) }
-	if _, err := f.Copy(t.Context(), "payments-prod", "api-key-01", "", ""); err == nil || err.Error() != errOver.Error() {
+	out := make(chan struct{})
+	f.login.during = func() { f.SignOut(t.Context()); close(out) }
+	_, err := f.Copy(t.Context(), "payments-prod", "api-key-01", "", "")
+	<-out
+	if err == nil || err.Error() != errOver.Error() {
 		t.Errorf("while it waits for the list of vaults: got %v, want that the user has signed out since", err)
 	}
 	if asked := f.azure.Requests(); len(asked) != 0 {
