@@ -1103,6 +1103,25 @@ test("a deletion takes away what the vault has said of the key or the certificat
   }
 });
 
+// The line goes with the deletion itself, and waits for no list: what has kept an answer away can keep the list away as well.
+test("a deletion takes away what the vault has said of the thing at once, in whichever capitals it was asked for, also where no list can be read after it", async () => {
+  const user = await open("payments-prod", "signing");
+  go.CreateKey.mockImplementationOnce(never);
+  await key(user, "SIGNING");
+  await user.click(button("Create"));
+  await user.click(button("Cancel"));
+  await closed();
+  await waitFor(() => expect(says()).toEqual(["The vault was read again. It has a key called signing, and it had one of that name before."]));
+  const real = go.Items.getMockImplementation()!;
+  go.Items.mockImplementation(async (...args) => {
+    if (args[1] === Kind.Key) throw trouble(Reason.Unreachable);
+    return real(...args);
+  });
+  await user.click(within(screen.getByRole("region", { name: "signing" })).getByRole("button", { name: "Delete key" }));
+  await screen.findByText(/^Keys are missing\./);
+  expect(says()).toEqual([expect.stringMatching(/^The key signing was deleted\. For a while it can be brought back\./), expect.stringMatching(/^Keys are missing\./)]);
+});
+
 // Escape is pressed for much: to close a dialog or a menu, and once more when nothing seems to happen. What it takes
 // away from the vault is what somebody has done with. That a change may have been made, is still being made, or that
 // nobody can tell what has come of it, is not that: it goes when it is not true any more, or when the user turns to something.
@@ -1363,6 +1382,32 @@ test("a name that Go says is taken takes away the line that says that the list h
   await waitFor(() => expect(rows()).toContain("tls"));
   expect(reads()).toBe(read + 1);
   expect(says()).toEqual([]);
+});
+
+// Go's word is about one thing. A key and a certificate of one name are two, and to Azure a name is the same one in any capitals.
+test("what Go says clearly of a thing takes away the line of that thing alone, in whichever capitals it is asked for", async () => {
+  const user = await open("payments-prod");
+  const none = (called: string) => `The vault was read again, and it lists no key called ${called}.`;
+  const making = "The vault was read again, and it lists no certificate called shop. Azure may still be making it: look again in a while.";
+  for (const called of ["shop", "till"]) {
+    go.CreateKey.mockImplementationOnce(never);
+    await key(user, called);
+    await user.click(button("Create"));
+    await user.click(button("Cancel"));
+    await closed();
+  }
+  go.CreateCertificate.mockImplementationOnce(never);
+  await begin(user, "shop");
+  await user.click(button("Create…"));
+  await user.click(button("Cancel"));
+  await closed();
+  await waitFor(() => expect(says()).toEqual([none("shop"), none("till"), making]));
+  await key(user, "SHOP");
+  go.CreateKey.mockRejectedValueOnce(trouble(Reason.Exists, { message: "payments-prod already has a key named SHOP. Open that key to give it a new version" }));
+  await user.click(button("Create"));
+  await box().findByRole("alert");
+  await later(100);
+  expect(says()).toEqual([none("till"), making]);
 });
 
 test("what goes wrong without a word of Go's is no clear answer to a new certificate", async () => {
