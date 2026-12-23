@@ -276,6 +276,85 @@ test("once something is back or purged, the vault does not go on saying that it 
   }
 });
 
+// Somebody else can bring it back as well, from another window. Only the list tells that: a whole one that has the
+// secret again. Azure can list a deleted thing for a moment, so the reading that the deletion has asked for does not count.
+test("a later list that has the secret again ends the news that it was deleted and can be brought back, and the reading after the deletion does not", async () => {
+  const user = await open("payments-prod", "db-password");
+  const refresh = () => user.click(screen.getByRole("button", { name: "Refresh" }));
+  const was = "db-password was deleted. For a while it can be brought back.";
+  go.DeleteSecret.mockResolvedValueOnce(true); // Azure has deleted it, and still lists it
+  await user.click(await remove());
+  await screen.findByText(was);
+  await waitFor(() => expect(rows()).toContain("db-password"));
+  await later(100);
+  expect(screen.getByText(was)).toBeTruthy();
+  // A reading without it leaves the news, and so does a list that cannot be read: it says nothing.
+  const kept = contents["payments-prod"];
+  contents["payments-prod"] = kept.filter((i) => i.name !== "db-password");
+  await refresh();
+  await waitFor(() => expect(rows()).not.toContain("db-password"));
+  expect(screen.getByText(was)).toBeTruthy();
+  contents["payments-prod"] = kept; // somebody brings it back
+  const real = go.Items.getMockImplementation()!;
+  go.Items.mockImplementation(async (...args) => {
+    if (args[1] !== Kind.Secret) return real(...args);
+    if (args[2]) throw trouble(Reason.Unreachable);
+    return { ...(await real(...args)), next: "more" }; // the first page has it, and the next one does not come
+  });
+  await refresh();
+  await screen.findByText(/^Secrets are incomplete\./);
+  expect(screen.getByText(was)).toBeTruthy();
+  go.Items.mockImplementation(real);
+  await refresh();
+  await waitFor(() => expect(rows()).toContain("db-password"));
+  expect(screen.queryByText(/was deleted/)).toBeNull();
+});
+
+// A purge or a bring-back without a clear answer may have worked, and one that finds no such deleted secret says that
+// somebody else has purged it or brought it back. Nobody knows then whether it can still be brought back.
+test("a purge or a bring-back that leaves open what has become of the secret ends the news that it can be brought back, and a clear no leaves it", async () => {
+  const before = contents["payments-prod"];
+  for (const [change, call, reason, stays, waits] of [
+    ["Purge db-password", go.PurgeSecret, Reason.Unsure, false, true],
+    ["Purge db-password", go.PurgeSecret, Reason.Unsure, false, false],
+    ["Purge db-password", go.PurgeSecret, Reason.NotFound, false, true],
+    ["Purge db-password", go.PurgeSecret, Reason.Other, false, false],
+    ["Purge db-password", go.PurgeSecret, Reason.NoPolicy, true, true],
+    ["Bring db-password back", go.RecoverSecret, Reason.Unsure, false, true],
+    ["Bring db-password back", go.RecoverSecret, Reason.Unsure, false, false],
+    ["Bring db-password back", go.RecoverSecret, Reason.NotFound, false, false],
+    ["Bring db-password back", go.RecoverSecret, Reason.NoPolicy, true, false],
+  ] as const) {
+    const about = `${change}, ${reason}, ${waits ? "in front of it" : "closed"}`;
+    contents["payments-prod"] = before;
+    const user = await open("payments-prod", "db-password");
+    await user.click(await remove());
+    const was = "db-password was deleted. For a while it can be brought back.";
+    const notice = (await screen.findByText(was)).closest("p")!;
+    go.DeletedSecrets.mockResolvedValue([{ name: "db-password", deleted: days(0), until: days(90), protected: false }]);
+    await user.click(within(notice).getByRole("button", { name: "Deleted items" }));
+    let answer!: (e: Error) => void;
+    call.mockImplementationOnce(() => new Promise((_, reject) => (answer = reject)));
+    await user.click(await box().findByRole("button", { name: change }));
+    // Somebody waits in front of the deleted items, or has closed them before the answer is there.
+    if (!waits) {
+      await leave(user);
+      await closed();
+      expect(screen.getByText(was), about).toBeTruthy(); // which is still so
+    }
+    await act(async () => answer(trouble(reason)));
+    if (waits) {
+      await box().findByRole("alert");
+      await leave(user);
+      await closed();
+    }
+    await later(100);
+    expect(rows(), about).not.toContain("db-password"); // no list has it
+    expect(!!screen.queryByText(was), about).toBe(stays);
+    cleanup();
+  }
+});
+
 // What is done afterwards says nothing about the bring-back before it, which may have got through.
 test("closing looks at the vault after a bring-back that may have worked, whatever came after it", async () => {
   const user = await open("payments-prod");

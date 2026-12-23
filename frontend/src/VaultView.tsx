@@ -132,7 +132,8 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
   // deleted items for it: bin is what that is about. News that a key or a certificate was made says that the vault
   // has it: has is that thing.
   const [news, setNews] = useState<{ text: string; bin?: string[]; has?: Pick<Item, "kind" | "name">; wrong?: boolean; until?: number } | null>(null);
-  // That is over once one of them is back or purged, wherever the user is by then and whatever else says so.
+  // That is over once one of them is back or purged, wherever the user is by then and whatever else says so, and
+  // once nobody knows whether one of them is: after a purge or a bring-back of it that may have been made.
   const out = (kind: Kind, name: string) => setNews((old) => (old?.bin?.includes(thing({ kind, name })) ? null : old));
   // What the deleted items say while they are not on screen: what is on its way there, or what has come of it. That can
   // be minutes after it was asked for. It is not news: nothing else takes it away, and it takes nothing else away.
@@ -651,6 +652,14 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
   useEffect(() => {
     if (maybe && known(maybe.kind) && !its!.items.some((i) => i.name.toLowerCase() === maybe.name.toLowerCase())) deleted(maybe);
   }, [its, again]);
+  // News of a deletion says that the thing can be brought back. That is over as well once a whole list shows the
+  // thing again: somebody has brought it back. Azure can list a deleted thing for a moment, so the reading that
+  // the deletion itself has asked for does not count. The news is said together with that reading being asked for.
+  const early = useRef<[typeof news, string]>([null, again]); // the news, and the reading that was asked for when it was said
+  useEffect(() => {
+    if (early.current[0] !== news) early.current = [news, again];
+    if (news?.bin && again !== early.current[1] && everything.some((i) => known(i.kind) && news.bin!.includes(thing(i)))) setNews(null);
+  }, [news, again, lists[Kind.Secret], lists[Kind.Key], lists[Kind.Certificate]]);
   // Go asks the user before it deletes anything.
   const remove = (gone: Item) => {
     if (removal && !removal.problem) return;
