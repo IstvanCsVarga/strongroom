@@ -1839,6 +1839,21 @@ func TestSigningOutEndsACopy(t *testing.T) {
 	if f.board.text != "" {
 		t.Errorf("the clipboard holds %q", f.board.text)
 	}
+
+	// Without that list, the first token is the one for the list, which says
+	// whether the window may reach the vault. The user signs out while the
+	// copy waits for it, and the vault is not asked for the secret at all.
+	f = signedIn(t)
+	f.login.during = func() { f.SignOut(t.Context()) }
+	if _, err := f.Copy(t.Context(), "payments-prod", "api-key-01", "", ""); err == nil || err.Error() != errOver.Error() {
+		t.Errorf("while it waits for the list of vaults: got %v, want that the user has signed out since", err)
+	}
+	if asked := f.azure.Requests(); len(asked) != 0 {
+		t.Errorf("Azure was asked for %q", asked)
+	}
+	if f.board.text != "" {
+		t.Errorf("the clipboard holds %q", f.board.text)
+	}
 }
 
 // Whatever goes wrong, the window gets a sorted error it can show and never
