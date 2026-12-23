@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"uuid"
 
@@ -158,6 +159,53 @@ func TestEligibleRoles(t *testing.T) {
 	f.login.needs[string(home)] = false
 	if got, err := f.EligibleRoles(t.Context(), "payments-dev"); err != nil || len(got.Roles) != 0 || got.Problem == nil || got.Problem.Reason != azure.NoPolicy {
 		t.Errorf("got %+v, %v", got, err)
+	}
+}
+
+// Looking for the roles that the user could activate changes nothing, and it
+// has to know where Azure has the vault. Where Azure's list of vaults does not
+// come, the window hears why, as for anything else that is read: no change
+// was to be sent, so nothing says that one was not, and the window gives the
+// call up when it likes, so it has no two minutes as a change has.
+func TestLookingForRolesIsNoChange(t *testing.T) {
+	for what, tt := range map[string]struct {
+		lists func(*testing.T, *fixture)
+		as    azure.Reason
+		says  string
+		after time.Duration
+	}{
+		"Azure refuses the list": {func(_ *testing.T, f *fixture) {
+			f.lists(func(_ int, w http.ResponseWriter) { noList(w) })
+		}, azure.NotAllowed, "no list for you", 0},
+		// Two pages of a minute and a half, each in time.
+		"the list takes three minutes, and lacks the vault": {func(_ *testing.T, f *fixture) {
+			f.azure.Change(func() { f.azure.Delay = 90 * time.Second })
+			f.lists(func(n int, w http.ResponseWriter) {
+				if n == 1 {
+					_, _ = w.Write([]byte(`{"totalRecords":1,"count":0,"data":[],"$skipToken":"more"}`))
+					return
+				}
+				listOf(w, "payments-dev")
+			})
+		}, azure.Other, `Azure does not list "payments-prod" among your vaults`, 3 * time.Minute},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := start(t, `{"opened":["payments-prod"]}`)
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				tt.lists(t, f)
+				from := time.Now()
+				got, err := f.EligibleRoles(t.Context(), "payments-prod")
+				if told := (failure{}); len(got.Roles) != 0 || !errors.As(err, &told) || told.Reason != tt.as || !strings.HasPrefix(told.Message, tt.says) || strings.Contains(told.Message, "not sent") {
+					t.Errorf("got %+v, %v", got, err)
+				}
+				if took := time.Since(from); took != tt.after {
+					t.Errorf("it took %v, want %v", took, tt.after)
+				}
+			})
+		})
 	}
 }
 

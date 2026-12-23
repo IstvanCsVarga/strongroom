@@ -1729,6 +1729,43 @@ func TestTheTwoMinutesOfAChangeAreForAllOfItsWaiting(t *testing.T) {
 	}
 }
 
+// A read of Azure's list of vaults ends with its session: Azure is asked for
+// nothing more, and nothing is taken for a list, not an empty one either. A
+// call that still has that session can hear of its end from the session or
+// from the read, whichever it sees first, and both say the same: that the
+// session is over, and not that Azure lists nothing. What the session had is
+// as it was.
+func TestAReadForASessionThatIsOverBringsNothing(t *testing.T) {
+	for how, leave := range leaves {
+		t.Run(how, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := signedIn(t)
+				if vaults, err := f.Vaults(t.Context()); err != nil || len(vaults) != 2 {
+					t.Fatalf("got %v, %v", vaults, err)
+				}
+				old, err := f.current()
+				if err != nil {
+					t.Fatal(err)
+				}
+				leave(f)
+				before := len(f.azure.Requests())
+				for range 100 {
+					if vaults, err := old.listVaults(context.Background()); vaults != nil || err != errOver {
+						t.Fatalf("got %v, %v, want that the session is over", vaults, err)
+					}
+					synctest.Wait() // the read has ended then
+					if v, ok := old.listed("payments-prod"); !ok || v.Name != "payments-prod" {
+						t.Fatalf("the session has %v, %t of the vault that it had", v, ok)
+					}
+				}
+				if asked := f.azure.Requests()[before:]; len(asked) != 0 || len(f.questions) != 0 {
+					t.Errorf("Azure was asked for %q, and the user %+v", asked, f.questions)
+				}
+			})
+		})
+	}
+}
+
 // slowly is an Azure that takes so long for each list of its vaults, and no
 // time for anything else.
 type slowly struct {
