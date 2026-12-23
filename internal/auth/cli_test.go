@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +19,22 @@ import (
 // tokenJSON is what az prints.
 func tokenJSON(token string, lifetime time.Duration) string {
 	return fmt.Sprintf(`{"accessToken":%q,"expiresOn":"ignored","expires_on":%d}`, token, time.Now().Add(lifetime).Unix())
+}
+
+// An az that was there when the session began can be gone when the next token
+// is wanted: taken away, or in the middle of an update. That is the Azure CLI
+// not being installed, which the window has an answer to. The system's words
+// about a file are not, and they name the folder that az was in.
+func TestAnAzThatIsGoneIsNoCLI(t *testing.T) {
+	name := "az"
+	if runtime.GOOS == "windows" {
+		name = "az.cmd" // as it is found there
+	}
+	dir := t.TempDir()
+	_, err := cli{filepath.Join(dir, name), dir}.run(t.Context(), "account", "get-access-token")
+	if !errors.Is(err, ErrNoCLI) || strings.Contains(err.Error(), dir) {
+		t.Errorf("got %v, want %v", err, ErrNoCLI)
+	}
 }
 
 func TestCLITokensAreReused(t *testing.T) {

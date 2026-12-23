@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -169,6 +170,15 @@ func (c cli) run(ctx context.Context, args ...string) ([]byte, error) {
 	}
 	if errors.Is(err, exec.ErrWaitDelay) {
 		return out, nil // az is done, only something it started is not
+	}
+	// An az that does not start has said nothing. The system's words for
+	// that name the folder that az is in, which can say who the user is. An
+	// az that was found once can be gone by now, as while it is updated.
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrNoCLI
+	}
+	if inPath := (*fs.PathError)(nil); errors.As(err, &inPath) {
+		return nil, fmt.Errorf("the Azure CLI could not be started: %w", inPath.Err)
 	}
 	return out, err
 }
