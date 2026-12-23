@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -374,9 +376,9 @@ type stopKey struct{}
 // secrets, which the user can stop: stop is closed when they ask for an end.
 // A list that is read with it looks at that before each page, and reads no
 // other one then, and a change looks at it once more when it is about to
-// leave, see leaving, and does not leave then. The error of both is
-// ErrStopped. A page that is on its way is read, and so is a change finished
-// that is on its way.
+// leave, see leaving, and does not leave then, nor if the stop comes while
+// it waits for its connection. The error of both is ErrStopped. A page that
+// is on its way is read, and so is a change finished that is on its way.
 func Stoppable(ctx context.Context, stop <-chan struct{}) context.Context {
 	return context.WithValue(ctx, stopKey{}, stop)
 }
@@ -593,9 +595,10 @@ func (h held) Unwrap() error { return h.error }
 // leaving notes that a request leaves with a token, and for read whether a yes
 // has come back. The SDK runs it after its own policy for signing in, which
 // sends a vault's first request without a token to ask which one the vault
-// takes. It is the last that a change passes before it leaves, with the token
-// that it has waited for, so it is where a change is kept that is not to
-// leave any more.
+// takes. It is the last that a change passes before the transport, with the
+// token that it has waited for, so it is where a change is kept that is not
+// to leave any more: here, and while it waits for its connection after that,
+// see door.
 type leaving struct{ c *Client }
 
 func (l leaving) Do(r *policy.Request) (*http.Response, error) {
@@ -621,7 +624,16 @@ func (l leaving) Do(r *policy.Request) (*http.Response, error) {
 	if tried != nil && tried.left && r.Raw().Context().Value(onceKey{}) != nil {
 		return nil, errSentOnce
 	}
-	resp, err := r.Next()
+	next, kept := r, func() error { return nil }
+	if tried != nil {
+		ctx, why, done := l.door(r.Raw().Context())
+		defer done()
+		next, kept = r.WithContext(ctx), why
+	}
+	resp, err := next.Next()
+	if why := kept(); why != nil && err != nil {
+		return nil, held{why}
+	}
 	// The SDK tries no more after a yes that has come back as a whole, so what
 	// it then says is about that yes.
 	if yes, ok := r.Raw().Context().Value(yesKey{}).(*bool); ok && err == nil && resp.StatusCode/100 == 2 {
@@ -641,6 +653,80 @@ func (l leaving) Do(r *policy.Request) (*http.Response, error) {
 		}
 	}
 	return resp, err
+}
+
+// door is where a try of a change waits for its connection. Go's transport
+// says when a request asks for one and when it has one, and writes nothing of
+// the request before that. A new connection can take ten seconds to open and
+// ten more for its handshake, see egress.Transport, and the session can end
+// meanwhile, or a stop can come. Nothing of the try has left by then, so it
+// is given up there. One that has its connection is on its way, and is left
+// alone.
+//
+// The transport can hand a connection to a try that was given up at that
+// moment, and it can ask for another one after the first. Something of the
+// change may have been written then, so such a try has left, whatever was
+// given up. A transport that says nothing of its connections, as those of
+// most tests, has no try that waits.
+type door struct {
+	mu      sync.Mutex
+	waiting bool               // it has asked for a connection, and has none yet
+	had     bool               // it has had a connection
+	why     error              // why it was given up while it waited, if it was
+	kept    func() error       // why the change is not to leave any more, if so
+	giveUp  context.CancelFunc // ends the try
+}
+
+// look gives the try up if it waits for a connection and the change is not
+// to leave any more.
+func (d *door) look() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.waiting {
+		return
+	}
+	if d.why = d.kept(); d.why != nil {
+		d.giveUp()
+	}
+}
+
+// door returns the context for a try of the change that ctx is of, and done
+// for when the try is over. After it, why tells why the try was given up
+// before it had any connection, if it was: nothing of it has left then.
+func (l leaving) door(ctx context.Context) (try context.Context, why func() error, done context.CancelFunc) {
+	ends, giveUp := context.WithCancel(ctx)
+	d := &door{kept: func() error { return l.kept(ctx) }, giveUp: giveUp}
+	unwatch := context.AfterFunc(l.c.Session, d.look)
+	if stop := Stopped(ctx); stop != nil {
+		go func() {
+			select {
+			case <-stop:
+				d.look()
+			case <-ends.Done():
+			}
+		}()
+	}
+	try = httptrace.WithClientTrace(ends, &httptrace.ClientTrace{
+		GetConn: func(string) {
+			d.mu.Lock()
+			d.waiting = true
+			d.mu.Unlock()
+			d.look() // for what has come since the look in leaving
+		},
+		GotConn: func(httptrace.GotConnInfo) {
+			d.mu.Lock()
+			d.waiting, d.had = false, true
+			d.mu.Unlock()
+		},
+	})
+	return try, func() error {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.had {
+			return nil
+		}
+		return d.why
+	}, func() { unwatch(); giveUp() }
 }
 
 // kept tells why a change is not to leave any more, if so: its session is
