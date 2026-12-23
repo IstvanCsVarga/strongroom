@@ -180,6 +180,13 @@ func (c cli) run(ctx context.Context, args ...string) ([]byte, error) {
 	if inPath := (*fs.PathError)(nil); errors.As(err, &inPath) {
 		return nil, fmt.Errorf("the Azure CLI could not be started: %w", inPath.Err)
 	}
+	// On most computers az is a script that starts a Python which is
+	// somewhere else. If that is gone or may not run, the shell says so with
+	// the folders of both, and ends with 127 or 126. az has said nothing
+	// then either.
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && (exit.ExitCode() == 126 || exit.ExitCode() == 127) {
+		return nil, errors.New("the Azure CLI could not be started")
+	}
 	return out, err
 }
 
