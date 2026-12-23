@@ -1460,14 +1460,15 @@ func TestProtection(t *testing.T) {
 }
 
 // How a vault is set up, where it is in the portal and which subscription a
-// terminal for it gets are what Azure's list says of the vault. Whoever has
-// opened a vault before reaches it without a list, so the session may have
-// none yet when one of these is asked for, or none with the vault. Then the
-// call waits for the list, as a change to the vault does. That Azure does not
-// list the vault is said only after a whole list without it, from a read
-// that began after the call. Where no list has come, the window hears that
-// and why, with the reason that the list has, and nothing opens: a terminal
-// without the subscription would leave it to az which one to use.
+// terminal for it gets are what Azure's list says of the vault, and the look
+// for the roles that the user could activate goes by where the list has it.
+// Whoever has opened a vault before reaches it without a list, so the session
+// may have none yet when one of these is asked for, or none with the vault.
+// Then the call waits for the list, as a change to the vault does. That Azure
+// does not list the vault is said only after a whole list without it, from a
+// read that began after the call. Where no list has come, the window hears
+// that and why, with the reason that the list has, and nothing opens: a
+// terminal without the subscription would leave it to az which one to use.
 //
 // What the user can do something about in the session is told as just that,
 // so that the window can offer it: who has to sign in, here or in another
@@ -1506,6 +1507,12 @@ func TestWhatAzuresListSaysOfAVaultWaitsForTheList(t *testing.T) {
 			0, func(f *fixture) string { return strings.Join(f.opened, " ") }, showing,
 			none + `Strongroom does not know where "payments-prod" is in the portal: `,
 			`"payments-prod" is not one of the listed vaults`, "",
+		},
+		"the roles to activate": {
+			func(f *fixture, ctx context.Context) error { return errorOf(f.EligibleRoles(ctx, "payments-prod")) },
+			10 * time.Second, func(*fixture) string { return "" }, "",
+			none + `Strongroom cannot look for roles that you could activate for "payments-prod": `,
+			`Azure does not list "payments-prod" among your vaults, so Strongroom cannot look for roles that you could activate for it`, "",
 		},
 		"a terminal": {
 			func(f *fixture, ctx context.Context) error { return errorOf(f.OpenTerminal(ctx, "payments-prod")) },

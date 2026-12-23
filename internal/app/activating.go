@@ -47,10 +47,18 @@ type offered struct {
 
 // EligibleRoles finds the roles that the user may activate to read a listed
 // vault. Only what it has found last for a vault can be activated for it.
+// It changes nothing, so it finds the vault as located says.
 func (s *Service) EligibleRoles(ctx context.Context, vault string) (Eligibility, error) {
-	c, v, err := s.withListed(ctx, vault)
+	c, err := s.with(ctx, vault)
 	if err != nil {
 		return Eligibility{}, err
+	}
+	v, ok, err := s.located(ctx, c, vault, fmt.Sprintf("Strongroom cannot look for roles that you could activate for %q", vault))
+	if err != nil {
+		return Eligibility{}, err
+	}
+	if !ok {
+		return Eligibility{}, s.fail(c, fmt.Errorf("Azure does not list %q among your vaults, so Strongroom cannot look for roles that you could activate for it", vault))
 	}
 	roles, why, err := c.azure.Eligible(ctx, v)
 	if err != nil {
