@@ -100,7 +100,7 @@ const maxSecretPages = 40000
 // them. Nobody can give up on that, so each page has two minutes, as
 // everything has that is read before a change: an answer that has begun can
 // stall, and nothing else would end that. The list has maxSecretPages pages
-// at most.
+// at most, and it ends with the session, as inSession says.
 //
 // What changes goes by what the vault has and what it does not have. A page
 // without a list, or with an entry that says nothing, does not tell that, so
@@ -110,6 +110,8 @@ func (c *Client) Secrets(ctx context.Context, vault string) ([]Item, error) {
 	if err != nil {
 		return nil, err
 	}
+	ctx, leave := c.inSession(ctx)
+	defer leave()
 	unread := false
 	pages := list("/secrets", v.secrets.NewListSecretPropertiesPager(nil), func(p azsecrets.ListSecretPropertiesResponse) []Item {
 		items := convert(p.Value, secretItem)

@@ -38,9 +38,11 @@ type Client struct {
 	// Session is over when the user has signed out, or signed in to something
 	// else: a client is for one session, and the user's yes to a change was
 	// to a change in that one. Nothing that changes anything leaves after
-	// that, see leaving, and what is read before a change ends with it, see
-	// look. The error says then that the change was not sent, see Over. A
-	// change that is on its way to Azure is left alone.
+	// that, see leaving, and what is read before a change ends with it, list
+	// or not: see inSession. The error says then that the change was not
+	// sent, see Over. A change that is on its way to Azure is left alone, and
+	// what Strongroom looks at after Azure's yes to it ends with the session
+	// as well: see settling.
 	Session context.Context
 
 	cred    azcore.TokenCredential

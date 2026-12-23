@@ -130,7 +130,7 @@ func (c *Client) OwnPolicy(ctx context.Context, v Vault, who auth.Account, wants
 	if who.ObjectID == "" {
 		return OwnPolicy{}, errors.New("Azure did not say who you are")
 	}
-	looking, cancel := context.WithTimeout(ctx, patience)
+	looking, cancel := c.glance(ctx)
 	defer cancel()
 	is, err := c.settings(looking, v)
 	if err != nil {
@@ -261,7 +261,7 @@ func (c *Client) AllowMore(ctx context.Context, v Vault, who auth.Account, seen 
 	body := map[string]any{"properties": map[string]any{"accessPolicies": []any{map[string]any{
 		"tenantId": now.tenant, "objectId": who.ObjectID, "permissions": now.send,
 	}}}}
-	change, cancel := context.WithTimeout(once(ctx), patience)
+	change, cancel := context.WithTimeout(c.once(ctx), patience)
 	defer cancel()
 	var yes struct {
 		ID string `json:"id"`

@@ -129,6 +129,9 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 	if errors.Is(err, azure.ErrStopped) {
 		return nil, nil
 	}
+	if azure.Over(err) { // which is no trouble with a vault
+		return nil, s.fail(c, err)
+	}
 	if err != nil {
 		return &Copied{Vault: vault, Problem: s.explain(c, err, "")}, nil
 	}
@@ -178,6 +181,9 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 	found, vault, err := c.copies(ctx, from, names, to, as)
 	if errors.Is(err, azure.ErrStopped) { // as before the first secret: none was tried
 		return &Copied{Skipped: asked.there, Deleted: asked.kept, Left: asked.left, Missing: asked.missing, Rest: asked.fresh}, nil
+	}
+	if azure.Over(err) { // or the session was over by then, as before a secret
+		return &Copied{Skipped: asked.there, Deleted: asked.kept, Left: asked.left, Missing: asked.missing, Rest: asked.fresh, Problem: s.explain(c, errMeanwhile, "")}, nil
 	}
 	if err != nil {
 		return &Copied{Vault: vault, Problem: s.explain(c, err, "")}, nil
@@ -370,9 +376,9 @@ func (c *connection) copies(ctx context.Context, from string, names []string, to
 	}
 	// Not every vault has these, and Azure would refuse the names anyway. A
 	// vault that does not answer is another matter, and so is a list that
-	// goes on and on.
+	// goes on and on, or that the session ends.
 	gone, err := c.azure.DeletedItems(azure.ForChange(ctx), to, azure.Secret)
-	if azure.Late(err) || azure.Endless(err) || errors.Is(err, azure.ErrStopped) {
+	if azure.Late(err) || azure.Endless(err) || errors.Is(err, azure.ErrStopped) || azure.Over(err) {
 		return found, to, err
 	}
 	for _, d := range gone {

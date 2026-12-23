@@ -195,7 +195,7 @@ func (c *Client) MakeCurrent(ctx context.Context, vault, name string, seen Resto
 	case !now.Current.Updated.Equal(seen.Current.Updated) || !now.Old.Updated.Equal(seen.Old.Updated):
 		return Item{}, changed
 	}
-	reading, cancel := context.WithTimeout(ctx, patience)
+	reading, cancel := c.glance(ctx)
 	defer cancel()
 	secret, err := c.SecretValue(reading, vault, name, now.Old.Version)
 	if err != nil {
@@ -230,7 +230,7 @@ func (c *Client) CopySecret(ctx context.Context, from, name, to, as string) (Ite
 	if err := cmp.Or(CheckItem(name, ""), CheckVault(to), CheckItem(as, "")); err != nil {
 		return Item{}, err
 	}
-	reading, cancel := context.WithTimeout(ctx, patience)
+	reading, cancel := c.glance(ctx)
 	defer cancel()
 	secret, now, err := v.read(reading, name, "")
 	if err != nil {
@@ -262,12 +262,13 @@ var errLate = &finding{Unreachable, "Azure did not answer in time, so the change
 // late is for the error of something that was read before a change, or of a
 // change that has not left, and the context that has given it patience. If
 // that is over, Azure has not answered. Nothing was sent that changes
-// anything, so nobody has to wonder what has come of it.
+// anything, so nobody has to wonder what has come of it. If the session is
+// over by then, the error is that, whatever went wrong: see over.
 func late(ctx context.Context, err error) error {
 	switch {
 	case err == nil:
 		return nil
-	case context.Cause(ctx) == errOver: // the end that look gives a list
+	case over(ctx):
 		return errOver
 	case ctx.Err() == context.DeadlineExceeded:
 		return errLate
@@ -317,13 +318,53 @@ const lookTime = 10 * time.Minute
 
 // look returns the context for such a list: ForChange, and lookTime for all
 // of it. After that the error of its next page is that Azure did not answer
-// in time, and nothing is sent. The list ends with the session as well: a
-// page that is on its way is given up then, and the error is errOver.
+// in time, and nothing is sent. The list ends with the session as well, as
+// inSession says.
 func (c *Client) look(ctx context.Context) (context.Context, context.CancelFunc) {
-	ctx, over := context.WithCancelCause(ForChange(ctx))
-	leave := context.AfterFunc(c.Session, func() { over(errOver) })
+	ctx, leave := c.inSession(ctx)
 	ctx, cancel := context.WithTimeout(ctx, lookTime)
-	return ctx, func() { leave(); cancel(); over(nil) }
+	return ctx, func() { cancel(); leave() }
+}
+
+// glance is look for what is no list: one thing that a change reads before
+// it leaves, such as the settings of a vault, a key or the value of a secret.
+// It has two minutes, and ends with the session as well.
+func (c *Client) glance(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, leave := c.inSession(ctx)
+	ctx, cancel := context.WithTimeout(ctx, patience)
+	return ctx, func() { cancel(); leave() }
+}
+
+// settling returns the context for what is looked at after Azure's yes to a
+// change, until Azure has finished it: see settle. It has two minutes, and
+// ends with the session. It is not from ForChange: the change was made, so no
+// error of these looks says that it was not sent.
+func (c *Client) settling(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(ctx, patience)
+	leave := context.AfterFunc(c.Session, cancel)
+	return ctx, func() { leave(); cancel() }
+}
+
+// inSession returns ForChange for what a client reads for a change, which
+// ends with the session: what is on its way is given up then, and late makes
+// its error errOver.
+func (c *Client) inSession(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.WithValue(ForChange(ctx), sessionKey{}, c.Session))
+	leave := context.AfterFunc(c.Session, cancel)
+	return ctx, func() { leave(); cancel() }
+}
+
+// sessionKey is where the context of what a client reads or sends for a
+// change keeps the session of that client.
+type sessionKey struct{}
+
+// over tells whether such a context is of a session that is over by now.
+// Whatever went wrong before anything has left is told as that then: the
+// user has left. A session can have no token once it is over, and ask for a
+// sign-in, and whoever has signed out is not to hear that of a change.
+func over(ctx context.Context) bool {
+	session, _ := ctx.Value(sessionKey{}).(context.Context)
+	return session != nil && session.Err() != nil
 }
 
 // stopKey marks the context of what the user can stop.
@@ -381,7 +422,7 @@ func (c *Client) set(ctx context.Context, vault, name, value string, p Propertie
 	if err := CheckItem(name, ""); err != nil {
 		return Item{}, err
 	}
-	change, cancel := context.WithTimeout(once(ctx), patience)
+	change, cancel := context.WithTimeout(c.once(ctx), patience)
 	defer cancel()
 	made, err := v.secrets.SetSecret(change, name, azsecrets.SetSecretParameters{
 		Value: &value, ContentType: &p.ContentType, Tags: tags,
@@ -430,7 +471,7 @@ func (c *Client) UpdateSecret(ctx context.Context, vault, name, version string, 
 		}
 		send.Tags = tags(now[i].Tags, from.Tags, to.Tags)
 	}
-	change, cancel := context.WithTimeout(once(ctx), patience)
+	change, cancel := context.WithTimeout(c.once(ctx), patience)
 	defer cancel()
 	got, err := v.secrets.UpdateSecretProperties(change, name, version, send, nil)
 	if err != nil {
@@ -521,10 +562,11 @@ type tries struct {
 }
 
 // watched returns the context for a request that changes something. From it,
-// unsure reads whether the request has left for Azure. The SDK sends such a
-// request again if Azure is busy or does not answer.
-func watched(ctx context.Context) context.Context {
-	return context.WithValue(ctx, leftKey{}, new(tries))
+// unsure reads whether the request has left for Azure, and whether the
+// session is over if it has not. The SDK sends such a request again if Azure
+// is busy or does not answer.
+func (c *Client) watched(ctx context.Context) context.Context {
+	return context.WithValue(context.WithValue(ctx, sessionKey{}, c.Session), leftKey{}, new(tries))
 }
 
 // onceKey marks the context of a change that Azure is to get once.
@@ -533,8 +575,8 @@ type onceKey struct{}
 // once is watched, and keeps the SDK from sending a change again if Azure is
 // busy or does not answer. That could save a secret twice, or undo what others
 // have changed while it waited.
-func once(ctx context.Context) context.Context {
-	return policy.WithRetryOptions(context.WithValue(watched(ctx), onceKey{}, true), policy.RetryOptions{MaxRetries: -1})
+func (c *Client) once(ctx context.Context) context.Context {
+	return policy.WithRetryOptions(context.WithValue(c.watched(ctx), onceKey{}, true), policy.RetryOptions{MaxRetries: -1})
 }
 
 // errSentOnce is what a change from once gets in place of a second try.

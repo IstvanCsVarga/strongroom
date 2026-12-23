@@ -204,6 +204,10 @@ func (s *Service) several(ctx context.Context, vault string, names []string, how
 		left.Rest = namesOf(can)
 		return left, nil
 	}
+	if azure.Over(err) { // or the session was over by then, as before a secret
+		left.Rest, left.Problem = namesOf(can), s.explain(c, errMeanwhile, "")
+		return left, nil
+	}
 	if err != nil {
 		return nil, s.fail(c, err)
 	}

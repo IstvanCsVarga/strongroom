@@ -151,7 +151,7 @@ type Renewable struct {
 // which the window does not give up on, so it has two minutes, as the look
 // after the yes has.
 func (c *Client) Renewable(ctx context.Context, vault, name string) (Renewable, error) {
-	looking, cancel := context.WithTimeout(ctx, patience)
+	looking, cancel := c.glance(ctx)
 	defer cancel()
 	like, _, err := c.current(looking, vault, name)
 	return like, late(looking, err)
@@ -221,7 +221,7 @@ func (c *Client) current(ctx context.Context, vault, name string) (Renewable, ma
 // one before a new key has: after it nothing is sent. Its errors before that
 // are those of Renewable.
 func (c *Client) NewKeyVersion(ctx context.Context, vault, name string, seen Renewable) (Item, error) {
-	looking, cancel := context.WithTimeout(ctx, patience)
+	looking, cancel := c.glance(ctx)
 	defer cancel()
 	now, tags, err := c.current(looking, vault, name)
 	switch {
@@ -243,7 +243,7 @@ func (c *Client) makeKey(ctx context.Context, vault, name string, p azkeys.Creat
 	if err := CheckItem(name, ""); err != nil {
 		return Item{}, err
 	}
-	change, cancel := context.WithTimeout(once(ctx), patience)
+	change, cancel := context.WithTimeout(c.once(ctx), patience)
 	defer cancel()
 	made, err := v.keys.CreateKey(change, name, p, nil)
 	if err != nil {
@@ -313,7 +313,7 @@ func (c *Client) DeletableCertificate(ctx context.Context, vault, name string) (
 	if err != nil {
 		return Removable{}, err
 	}
-	looking, cancel := context.WithTimeout(ctx, patience)
+	looking, cancel := c.glance(ctx)
 	defer cancel()
 	got, err := v.certificates.GetCertificate(looking, name, "", nil)
 	if err != nil {
@@ -359,7 +359,7 @@ func (c *Client) delete(ctx context.Context, vault string, kind Kind, name strin
 	if err != nil {
 		return err
 	}
-	change, cancel := context.WithTimeout(once(ctx), patience)
+	change, cancel := context.WithTimeout(c.once(ctx), patience)
 	defer cancel()
 	var id string
 	if kind == Certificate {
@@ -375,7 +375,7 @@ func (c *Client) delete(ctx context.Context, vault string, kind Kind, name strin
 	if err := about(vault, kind, name, id); err != nil {
 		return err
 	}
-	waiting, stop := context.WithTimeout(ctx, patience)
+	waiting, stop := c.settling(ctx)
 	defer stop()
 	settle(waiting, func() bool {
 		if kind == Certificate {
