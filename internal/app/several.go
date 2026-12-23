@@ -227,10 +227,15 @@ func (s *Service) several(ctx context.Context, vault string, names []string, how
 		s.sending.Add(1)
 		err := how.sends(ctx, c.azure, asked[name])
 		s.sending.Add(-1)
-		// A stop between two pages of the look at it: nothing was sent for
-		// this one.
+		// A stop while it was looked at, or when its change was about to
+		// leave: nothing was sent for this one.
 		if errors.Is(err, azure.ErrStopped) {
 			done.Rest = todo[n:]
+			break
+		}
+		// Or the session was over before this one left, as before a secret.
+		if azure.Over(err) {
+			done.Rest, done.Problem = todo[n:], s.explain(c, errMeanwhile, "")
 			break
 		}
 		// A secret can have changed since the list was read, and a long run takes

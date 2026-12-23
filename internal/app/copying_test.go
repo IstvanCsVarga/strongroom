@@ -613,6 +613,35 @@ func TestCopyThatTheUserStops(t *testing.T) {
 	}
 }
 
+// The window can ask for an end at any time, also in a session in which no
+// copy, no import and no change of several secrets has begun yet: the first
+// one, or the one after signing in again. There is nothing to end then, and
+// what begins afterwards is not ended by it.
+func TestAStopBeforeAnythingHasBegun(t *testing.T) {
+	for what, again := range map[string]func(*testing.T, *fixture){
+		"the first session": func(*testing.T, *fixture) {},
+		"after signing in again": func(t *testing.T, f *fixture) {
+			if s, err := f.SwitchTenant(t.Context(), string(home)); err != nil || !s.SignedIn {
+				t.Fatalf("got %+v, %v", s, err)
+			}
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			f := signedIn(t)
+			again(t, f)
+			f.StopCreating()
+			f.StopCreating()
+			if got := f.Creating(); got != (Progress{}) {
+				t.Errorf("got %+v", got)
+			}
+			got, err := f.CopySecrets(t.Context(), "payments-prod", []string{"api-key-00", "api-key-01"}, "payments-dev", "")
+			if err != nil || len(got.Created) != 2 || len(got.Rest) != 0 || got.Problem != nil {
+				t.Errorf("got %+v, %v", got, err)
+			}
+		})
+	}
+}
+
 // While a secret is on its way, the session begins no other copy and no other
 // import: "stop" and "how far" are about the one that runs. Asking while its
 // question is open would not show that, because only one question is open at a

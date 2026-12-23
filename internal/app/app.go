@@ -251,7 +251,7 @@ func (s *Service) refuse(wish int, p *Problem) (State, error) {
 func (s *Service) change(c *connection) {
 	if s.conn != nil {
 		s.conn.keep(nil) // a file that was chosen for an import goes with its session
-		s.conn.leave()   // and so does what it still reads of Azure's list of vaults
+		s.conn.leave()   // and so does what it still reads of Azure's list of vaults, and every change of its that has not left
 	}
 	s.conn = c
 	s.changes++
@@ -842,17 +842,53 @@ func (s *Service) CertificateDetails(ctx context.Context, vault, name, version s
 }
 
 // OpenPortal shows an item in the Azure portal, or a listed vault if kind is
-// empty.
+// empty. Where a vault is in the portal is what Azure's list says of it: see
+// located.
 func (s *Service) OpenPortal(ctx context.Context, vault string, kind azure.Kind, name string) error {
 	c, err := s.with(ctx, vault)
 	if err != nil {
 		return err
 	}
-	link, err := c.portalLink(vault, kind, name)
-	if err != nil {
-		return s.fail(c, err)
+	link := "https://portal.azure.com/#@" + string(c.session.Tenant)
+	if kind != "" {
+		item, err := azure.ItemURL(vault, kind, name)
+		if err != nil {
+			return s.fail(c, err)
+		}
+		k := string(kind)
+		return s.fail(c, s.o.OpenURL(link+"/asset/Microsoft_Azure_KeyVault/"+strings.ToUpper(k[:1])+k[1:]+"/"+item))
 	}
-	return s.fail(c, s.o.OpenURL(link))
+	v, ok, err := s.located(ctx, c, vault, fmt.Sprintf("Strongroom does not know where %q is in the portal", vault))
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return s.fail(c, fmt.Errorf("%q is not one of the listed vaults", vault))
+	}
+	return s.fail(c, s.o.OpenURL(link+"/resource"+v.Path()))
+}
+
+// located finds the vault in Azure's list for what only shows what the list
+// says of it: how the vault is set up, where it is in the portal, and its
+// subscription for a terminal. Whoever has opened a vault before reaches it
+// without a list, so the session may have none yet, or none with the vault.
+// Then the call waits for the list as where says, and it is false only after
+// a whole list without the vault. Where no list has come, the window hears
+// that, and what Strongroom cannot do for it, which is what so says, with
+// the reason as it was. Only who has to sign in hears just that, and the
+// window offers the sign-in.
+func (s *Service) located(ctx context.Context, c *connection, vault, so string) (azure.Vault, bool, error) {
+	v, ok, err := c.where(ctx, vault)
+	if err == nil {
+		return v, ok, nil
+	}
+	p := s.explain(c, err, "")
+	switch p.Reason {
+	case azure.SignIn, azure.WrongTenant, azure.NoCLI, azure.OtherUser:
+	default:
+		p.Message = "Azure's list of your vaults did not come, so " + so + ": " + p.Message
+	}
+	return azure.Vault{}, false, failure{p}
 }
 
 // Protection says how a vault is set up to keep what is in it. Strongroom
@@ -862,7 +898,10 @@ func (s *Service) Protection(ctx context.Context, vault string) (azure.Protectio
 	if err != nil {
 		return azure.Protection{}, err
 	}
-	v, ok := c.listed(vault)
+	v, ok, err := s.located(ctx, c, vault, fmt.Sprintf("Strongroom cannot tell how %q is set up", vault))
+	if err != nil {
+		return azure.Protection{}, err
+	}
 	if !ok {
 		return azure.Protection{}, s.fail(c, fmt.Errorf("Azure does not list %q among your vaults, so it does not say how it is set up", vault))
 	}

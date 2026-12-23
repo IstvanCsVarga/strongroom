@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -23,7 +22,9 @@ type connection struct {
 	azure   *azure.Client
 
 	// ctx is over when the session is, and leave ends it. What the session
-	// reads for all its calls is read with it: see readVaults.
+	// reads for all its calls is read with it: see readVaults. The client
+	// for Azure has it as well, and sends no change after it: see
+	// azure.Client.Session.
 	ctx   context.Context
 	leave context.CancelFunc
 
@@ -77,7 +78,7 @@ func newConnection(s *auth.Session, client *http.Client) *connection {
 		seen: map[string]bool{}, open: map[string]*openList{}, texts: map[string]map[string][]string{}, roles: map[string]offered{},
 	}
 	c.ctx, c.leave = context.WithCancel(context.Background())
-	c.azure.Tenant = s.Tenant
+	c.azure.Tenant, c.azure.Session = s.Tenant, c.ctx
 	return c
 }
 
@@ -212,45 +213,85 @@ func (c *connection) ask() (vaults []azure.Vault, err error) {
 // lists tells whether Azure has listed the vault, now or before. A list that
 // is on its way may have it, and that is enough for a yes. A no is from a
 // list that Azure was asked for after the call came, and so is the error
+// that says that nobody knows: see until. A vault that Azure has listed stays
+// listed, whatever becomes of a read after that.
+func (c *connection) lists(ctx context.Context, vault string) (bool, error) {
+	key := strings.ToLower(vault)
+	return c.until(ctx, func() bool { return c.seen[key] })
+}
+
+// where finds the vault in Azure's latest list, for what has to know where
+// Azure has it. A vault that this list lacks, or that no list has had yet,
+// can be one that Azure lists by now, so the call waits then as until says.
+// It is false only after a whole list without the vault that Azure was asked
+// for after the call came, and where no list has come the error says why.
+func (c *connection) where(ctx context.Context, vault string) (v azure.Vault, ok bool, err error) {
+	ok, err = c.until(ctx, func() bool {
+		at := slices.IndexFunc(c.vaults, func(v azure.Vault) bool { return strings.EqualFold(v.Name, vault) })
+		if at >= 0 {
+			v = c.vaults[at]
+		}
+		return at >= 0
+	})
+	return v, ok, err
+}
+
+// until waits for a yes of has, which looks at what the session has of
+// Azure's lists, with c.mu held. A yes that is there when the call comes is
+// the answer. A list that is on its way may bring the yes. A no is from a
+// list that Azure was asked for after the call came, and so is the error
 // that says that nobody knows. The read that is on its way once the call has
 // waited for the one before it is such a one, as is the one that began while
 // the call looked: the call takes it, and only if there is none it has the
-// session read. A vault that Azure has listed stays listed, whatever becomes
-// of a read after that.
-func (c *connection) lists(ctx context.Context, vault string) (bool, error) {
-	seen := func() bool {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		return c.seen[strings.ToLower(vault)]
+// session read.
+//
+// With a context from azure.ForChange each of the two waits has two minutes:
+// the one for the read from before the call, and the one for the read that
+// can answer it, from where that read began. So a read that some other call
+// has on its way does not take from the time of the answer. What changes
+// something has two minutes for all of its waiting, and so asks from inside
+// azure.Wait: see may.
+func (c *connection) until(ctx context.Context, has func() bool) (bool, error) {
+	c.mu.Lock()
+	l, yes := c.listing, has()
+	c.mu.Unlock()
+	if yes {
+		// The call looks no more after this. A read that began before it
+		// could end meanwhile, and the look after that would take its no.
+		return true, nil
 	}
-	// The two minutes of a change are for both waits together.
-	err := azure.Wait(ctx, func(ctx context.Context) error {
-		c.mu.Lock()
-		l := c.listing
-		c.mu.Unlock()
-		if l != nil && !seen() {
-			// Only a yes can come from a read that began before the call, so
-			// what went wrong with it is not the answer to the call. The call
-			// goes on when that read has ended, and not before: only then
-			// the read that is on its way began after the call came.
-			if err := c.ended(ctx, l); err != nil {
-				return err
+	var err error
+	if l != nil {
+		// Only a yes can come from a read that began before the call, so
+		// what went wrong with it is not the answer to the call. The call
+		// goes on when that read has ended, and not before: only then the
+		// read that is on its way began after the call came.
+		err = azure.Wait(ctx, func(ctx context.Context) error { return c.ended(ctx, l) })
+	}
+	if err == nil {
+		err = azure.Wait(ctx, func(ctx context.Context) error {
+			// Whether the yes is there by now and whether a read is on its
+			// way are one look. Between two looks a read could end that has
+			// brought the yes, and the call would have the session read again.
+			c.mu.Lock()
+			if has() {
+				c.mu.Unlock()
+				return nil
 			}
-		}
-		if seen() {
-			return nil
-		}
-		c.mu.Lock()
-		if l = c.listing; l == nil {
-			l = &listing{done: make(chan struct{})}
-			c.listing = l
-			go c.readVaults(l)
-		}
-		c.mu.Unlock()
-		_, err := c.await(ctx, l)
-		return err
-	})
-	if seen() {
+			l := c.listing
+			if l == nil {
+				l = &listing{done: make(chan struct{})}
+				c.listing = l
+				go c.readVaults(l)
+			}
+			c.mu.Unlock()
+			_, err := c.await(ctx, l)
+			return err
+		})
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if has() {
 		return true, nil
 	}
 	return false, err
@@ -388,21 +429,4 @@ func (c *connection) findItems(vault, query string, o search.Options) ([]string,
 		found = append(found, names[i])
 	}
 	return found, nil
-}
-
-func (c *connection) portalLink(vault string, kind azure.Kind, name string) (string, error) {
-	base := "https://portal.azure.com/#@" + string(c.session.Tenant)
-	if kind != "" {
-		item, err := azure.ItemURL(vault, kind, name)
-		if err != nil {
-			return "", err
-		}
-		k := string(kind)
-		return base + "/asset/Microsoft_Azure_KeyVault/" + strings.ToUpper(k[:1]) + k[1:] + "/" + item, nil
-	}
-	v, ok := c.listed(vault)
-	if !ok {
-		return "", fmt.Errorf("%q is not one of the listed vaults", vault)
-	}
-	return base + "/resource" + v.Path(), nil
 }

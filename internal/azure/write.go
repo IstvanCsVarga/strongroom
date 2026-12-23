@@ -51,7 +51,7 @@ func (c *Client) CreateSecret(ctx context.Context, vault, name, value string, p 
 		unread = p.Value == nil || len(items) != len(p.Value)
 		return items
 	})
-	reading, cancel := look(ctx)
+	reading, cancel := c.look(ctx)
 	defer cancel()
 	for versions.More() {
 		page, err := versions.Next(reading)
@@ -264,7 +264,12 @@ var errLate = &finding{Unreachable, "Azure did not answer in time, so the change
 // that is over, Azure has not answered. Nothing was sent that changes
 // anything, so nobody has to wonder what has come of it.
 func late(ctx context.Context, err error) error {
-	if err != nil && ctx.Err() == context.DeadlineExceeded {
+	switch {
+	case err == nil:
+		return nil
+	case context.Cause(ctx) == errOver: // the end that look gives a list
+		return errOver
+	case ctx.Err() == context.DeadlineExceeded:
 		return errLate
 	}
 	return err
@@ -274,6 +279,14 @@ func late(ctx context.Context, err error) error {
 // something that was read before a change. Whoever goes on without a list
 // that a vault does not have can tell that from a vault that says nothing.
 func Late(err error) bool { return errors.Is(err, errLate) }
+
+// errOver says that a change was not sent because its session was over by
+// then: the user has signed out, or signed in to something else.
+var errOver = &finding{Other, "you have signed out or signed in again since, so the change was not sent"}
+
+// Over tells whether an error is that the session was over before a change
+// was sent, see Client.Session. Nothing was sent then.
+func Over(err error) bool { return errors.Is(err, errOver) }
 
 // forChangeKey marks the context of a list that is read before a change.
 type forChangeKey struct{}
@@ -288,8 +301,8 @@ type forChangeKey struct{}
 //
 // The vaults that Azure lists, which whatever changes something may have to
 // wait for first, have two minutes for each page whoever waits: see Vaults.
-// With this context a call waits two minutes at most for them, see Wait, and
-// Unsent tells it that its change was not sent.
+// With this context what a call waits for inside Wait has two minutes at
+// most, and Unsent tells it that its change was not sent.
 func ForChange(ctx context.Context) context.Context {
 	return context.WithValue(ctx, forChangeKey{}, true)
 }
@@ -304,9 +317,13 @@ const lookTime = 10 * time.Minute
 
 // look returns the context for such a list: ForChange, and lookTime for all
 // of it. After that the error of its next page is that Azure did not answer
-// in time, and nothing is sent.
-func look(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(ForChange(ctx), lookTime)
+// in time, and nothing is sent. The list ends with the session as well: a
+// page that is on its way is given up then, and the error is errOver.
+func (c *Client) look(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, over := context.WithCancelCause(ForChange(ctx))
+	leave := context.AfterFunc(c.Session, func() { over(errOver) })
+	ctx, cancel := context.WithTimeout(ctx, lookTime)
+	return ctx, func() { leave(); cancel(); over(nil) }
 }
 
 // stopKey marks the context of what the user can stop.
@@ -315,9 +332,10 @@ type stopKey struct{}
 // Stoppable returns the context for a copy, an import or a change of several
 // secrets, which the user can stop: stop is closed when they ask for an end.
 // A list that is read with it looks at that before each page, and reads no
-// other one then. Its error is ErrStopped. A page that is on its way is read,
-// and so is a change finished that is on its way: nothing but a list looks at
-// the stop.
+// other one then, and a change looks at it once more when it is about to
+// leave, see leaving, and does not leave then. The error of both is
+// ErrStopped. A page that is on its way is read, and so is a change finished
+// that is on its way.
 func Stoppable(ctx context.Context, stop <-chan struct{}) context.Context {
 	return context.WithValue(ctx, stopKey{}, stop)
 }
@@ -329,9 +347,9 @@ func Stopped(ctx context.Context) <-chan struct{} {
 	return stop
 }
 
-// ErrStopped is the error of a list that was not read to its end because the
-// user has asked for an end, see Stoppable. Nothing was sent that changes
-// anything. Nobody gets to read it.
+// ErrStopped is the error of a list that was not read to its end, or of a
+// change that did not leave, because the user has asked for an end, see
+// Stoppable. Nothing was sent that changes anything. Nobody gets to read it.
 var ErrStopped = errors.New("stopped")
 
 // inTime reads one page of a list, or waits for a list as Wait says. With a
@@ -522,17 +540,40 @@ func once(ctx context.Context) context.Context {
 // errSentOnce is what a change from once gets in place of a second try.
 var errSentOnce = errors.New("the change has left once, and is not sent again")
 
+// held is the error of a change that was kept from leaving: its session was
+// over, or the user had asked for an end. The SDK does not try again after it.
+type held struct{ error }
+
+func (held) NonRetriable() {}
+
+func (h held) Unwrap() error { return h.error }
+
 // leaving notes that a request leaves with a token, and for read whether a yes
 // has come back. The SDK runs it after its own policy for signing in, which
 // sends a vault's first request without a token to ask which one the vault
-// takes.
-type leaving struct{}
+// takes. It is the last that a change passes before it leaves, with the token
+// that it has waited for, so it is where a change is kept that is not to
+// leave any more.
+type leaving struct{ c *Client }
 
-func (leaving) Do(r *policy.Request) (*http.Response, error) {
+func (l leaving) Do(r *policy.Request) (*http.Response, error) {
 	// A call that was given up, or whose time is over, sends nothing any more.
 	// So such a try has not left, and nobody has to wonder what it changed.
 	if err := r.Raw().Context().Err(); err != nil {
 		return nil, err
+	}
+	// The yes to a change was to one in the session that the user had then,
+	// and what they have stopped is to send nothing more. Both can have come
+	// while the change looked at what is there, or waited for its token, so
+	// each try looks once more here. A try that has left is not touched.
+	if r.Raw().Context().Value(leftKey{}) != nil {
+		select {
+		case <-l.c.Session.Done():
+			return nil, held{errOver}
+		case <-Stopped(r.Raw().Context()):
+			return nil, held{ErrStopped}
+		default:
+		}
 	}
 	// The SDK sends a request again after a 401 that names a sign-in, in
 	// whatever form that 401 comes. Azure's own was no try that has left: see

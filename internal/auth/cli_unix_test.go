@@ -88,6 +88,37 @@ func TestFromCLINotInstalled(t *testing.T) {
 	}
 }
 
+// A session of the Azure CLI asks az for every token that it does not have.
+// If az is gone by then, the session says that the CLI is not installed, as
+// it would have at the sign-in. If az is there and does not start, it says
+// why. Neither names the folder that az is in, which can say who the user is.
+func TestASessionWhoseAzDoesNotStart(t *testing.T) {
+	for what, tt := range map[string]struct {
+		does func(az string) error
+		gone bool
+		says string
+	}{
+		"az is gone":     {os.Remove, true, "the Azure CLI is not installed"},
+		"az may not run": {func(az string) error { return os.Chmod(az, 0o644) }, false, "the Azure CLI could not be started: permission denied"},
+	} {
+		t.Run(what, func(t *testing.T) {
+			token := jwt(t, map[string]any{"tid": string(contoso), "oid": "o1", "upn": "ana@contoso.com"})
+			fakeAz(t, "cat <<'J'\n"+tokenJSON(token, time.Hour)+"\nJ")
+			s, err := FromCLI(t.Context(), contoso)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tt.does(lookIn(os.Getenv("PATH"))); err != nil {
+				t.Fatal(err)
+			}
+			_, err = s.Credential().GetToken(t.Context(), policy.TokenRequestOptions{Scopes: []string{"https://vault.azure.net/.default"}})
+			if err == nil || errors.Is(err, ErrNoCLI) != tt.gone || err.Error() != tt.says {
+				t.Errorf("got %v, want %q", err, tt.says)
+			}
+		})
+	}
+}
+
 // az fails the same way for everything, but names "az login" if that helps.
 func TestFromCLIFails(t *testing.T) {
 	// What az does not expect, such as having no network, it prints like this.

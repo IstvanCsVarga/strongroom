@@ -175,7 +175,10 @@ func TestGrantReadingInPart(t *testing.T) {
 // trying is an Azure where the tries of the roles end one after the other as
 // these words say. After "lost" Azure has made the role, and its answer does
 // not come. A number is what Azure answers in place of making it, with that
-// status. A "yes", and what is tried after the last word, is as Azure answers.
+// status. After "bare" and a number Azure has made the role, and something on
+// the way answers in its place with that status, and not in the form of
+// Azure's errors. A "yes", and what is tried after the last word, is as Azure
+// answers.
 type trying struct {
 	*fakeazure.Azure
 	ends []string
@@ -196,6 +199,13 @@ func (a *trying) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		return nil, &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset by peer")}
 	}
+	if bare, ok := strings.CutPrefix(end, "bare "); ok {
+		if _, err := a.Azure.RoundTrip(r); err != nil {
+			return nil, err
+		}
+		status, _ := strconv.Atoi(bare)
+		return answer(status, "application/json", `{"message":"not now"}`)(), nil
+	}
 	status, _ := strconv.Atoi(end)
 	return answer(status, "application/json", `{"error":{"code":"NotNow","message":"not this time"}}`)(), nil
 }
@@ -204,6 +214,9 @@ func (a *trying) RoundTrip(r *http.Request) (*http.Response, error) {
 // that Azure was too busy for. Azure's no is about the try that it answers. If
 // a try before it has left and got no such no, that one may have made the
 // role, so nobody knows then. Only if Azure says that the role is there, it is.
+// A no that is not in the form of Azure's errors is not Azure's, whatever its
+// status: something on the way can have answered after Azure has made the
+// role, and the SDK tries again after a 408 and a 429 from anybody.
 func TestAzuresNoToALaterTryOfARole(t *testing.T) {
 	const again = "the change was sent more than once, and Azure's no is only about the last time: not this time"
 	for name, tt := range map[string]struct {
@@ -212,14 +225,18 @@ func TestAzuresNoToALaterTryOfARole(t *testing.T) {
 		reason Reason // or none, if the role is given
 		says   string
 	}{
-		"lost, then Azure is busy":            {[]string{"lost", "429", "429"}, true, Unsure, again},
-		"lost, then Azure refuses the token":  {[]string{"lost", "401"}, true, Unsure, again},
-		"lost, then Azure does not allow it":  {[]string{"lost", "403"}, true, Unsure, again},
-		"a fault, then Azure is busy":         {[]string{"503", "429", "429"}, false, Unsure, again},
-		"busy, lost, then busy":               {[]string{"429", "lost", "429"}, true, Unsure, again},
-		"Azure is busy each time":             {[]string{"429", "429", "429"}, false, Throttled, "not this time"},
-		"Azure does not allow it":             {[]string{"403"}, false, Other, "not this time"},
-		"lost, then Azure says that it is so": {[]string{"lost"}, true, "", ""},
+		"lost, then Azure is busy":                                {[]string{"lost", "429", "429"}, true, Unsure, again},
+		"lost, then Azure refuses the token":                      {[]string{"lost", "401"}, true, Unsure, again},
+		"lost, then Azure does not allow it":                      {[]string{"lost", "403"}, true, Unsure, again},
+		"a fault, then Azure is busy":                             {[]string{"503", "429", "429"}, false, Unsure, again},
+		"busy, lost, then busy":                                   {[]string{"429", "lost", "429"}, true, Unsure, again},
+		"a 408 that is not Azure's, then Azure does not allow it": {[]string{"bare 408", "403"}, true, Unsure, again},
+		"a 429 that is not Azure's, then Azure does not allow it": {[]string{"bare 429", "403"}, true, Unsure, again},
+		"a 408 that is not Azure's, then Azure is busy":           {[]string{"bare 408", "429", "429"}, true, Unsure, again},
+		"busy, then a 429 that is not Azure's, then busy":         {[]string{"429", "bare 429", "429"}, true, Unsure, again},
+		"Azure is busy each time":                                 {[]string{"429", "429", "429"}, false, Throttled, "not this time"},
+		"Azure does not allow it":                                 {[]string{"403"}, false, Other, "not this time"},
+		"lost, then Azure says that it is so":                     {[]string{"lost"}, true, "", ""},
 	} {
 		for n, role := range []string{"Key Vault Secrets User", "Key Vault Reader"} {
 			t.Run(name+", to "+role, func(t *testing.T) {

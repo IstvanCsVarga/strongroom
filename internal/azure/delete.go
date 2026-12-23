@@ -358,7 +358,7 @@ func (c *Client) Deleted(ctx context.Context, vault string, kind Kind, name stri
 	if err := CheckItem(name, ""); err != nil {
 		return DeletedItem{}, err
 	}
-	looking, cancel := look(ctx)
+	looking, cancel := c.look(ctx)
 	defer cancel()
 	deleted, unread, err := c.deletedItems(looking, vault, kind)
 	switch {

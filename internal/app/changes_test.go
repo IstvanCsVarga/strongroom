@@ -467,6 +467,71 @@ func TestWhatTheWindowAsksForDoesNotChangeTheQuestion(t *testing.T) {
 	}
 }
 
+// A call of the window can have a read of the list on its way when the
+// question comes, and that read is older than the question. The question
+// waits for it, two minutes at most, and the read that can answer it has two
+// minutes of its own from its beginning. If they shared two minutes, a call
+// of the window just before would leave the answer too little time wherever
+// a list takes more than a minute, and the user would read that nobody could
+// tell where Azure says that it does not list the vault. So for lists that
+// come whole within two minutes the question is the same whatever the window
+// has called, and for slower ones it is the other question either way.
+func TestACallOfTheWindowBeforeTheQuestionDoesNotChangeIt(t *testing.T) {
+	const (
+		doesNotList = "Azure does not list this vault among yours. Open it only if you know it: whoever runs a vault can see who asks it for what."
+		didNotCome  = "Azure did not send the list of your vaults, so Strongroom cannot tell whether this is one of them. Open it only if you know it: whoever runs a vault can see who asks it for what."
+	)
+	for what, tt := range map[string]struct {
+		takes  time.Duration // each page of a list of vaults
+		pages  int           // of each list
+		called bool          // whether the window has asked for the list a second before, and given that up
+		asks   string
+		after  time.Duration
+	}{
+		"lists of 70 seconds":                              {70 * time.Second, 1, false, doesNotList, 70 * time.Second},
+		"lists of 70 seconds, after a call of the window":  {70 * time.Second, 1, true, doesNotList, 139 * time.Second},
+		"lists of 110 seconds, after a call of the window": {110 * time.Second, 1, true, doesNotList, 219 * time.Second},
+		// A read gives up on a page after two minutes, and so on such a list.
+		"a page of 130 seconds":                             {130 * time.Second, 1, false, didNotCome, 2 * time.Minute},
+		"a page of 130 seconds, after a call of the window": {130 * time.Second, 1, true, didNotCome, 239 * time.Second},
+		// Each page comes in time, and the list takes 140 seconds.
+		"two pages of 70 seconds":                             {70 * time.Second, 2, false, didNotCome, 2 * time.Minute},
+		"two pages of 70 seconds, after a call of the window": {70 * time.Second, 2, true, didNotCome, 2 * time.Minute},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := start(t, "")
+				f.azure.Delay = tt.takes
+				f.lists(func(n int, w http.ResponseWriter) {
+					if n%tt.pages != 0 {
+						_, _ = w.Write([]byte(`{"totalRecords":1,"count":0,"data":[],"$skipToken":"more"}`))
+						return
+					}
+					listOf(w, "payments-dev")
+				})
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				f.answer = func(Question) bool { return false }
+				if tt.called {
+					ctx, giveUp := context.WithCancel(t.Context())
+					go func() { _, _ = f.Vaults(ctx) }()
+					time.Sleep(time.Second)
+					giveUp()
+				}
+				from := time.Now()
+				if ok, err := f.AllowVault(t.Context(), "evil-vault"); ok || err != nil {
+					t.Errorf("got %v, %v", ok, err)
+				}
+				if took := time.Since(from); len(f.questions) != 1 || f.questions[0].Text != tt.asks || took != tt.after {
+					t.Errorf("after %v: asked %+v", took, f.questions)
+				}
+				time.Sleep(time.Hour) // every read has ended then
+			})
+		})
+	}
+}
+
 // lists has Azure answer the n-th question for its list of vaults, counted
 // from 1, as say does. What it returns tells how often Azure was asked.
 func (f *fixture) lists(say func(n int, w http.ResponseWriter)) (asked func() int) {
@@ -803,6 +868,63 @@ func TestAChangeToAVaultThatWasOpenedBefore(t *testing.T) {
 				time.Sleep(time.Minute) // every read has ended then
 			})
 		})
+	}
+}
+
+// The list that the session has can be older than a change to a vault
+// itself. A vault that it lacks can be one that Azure lists by now: it was
+// in an earlier list, and was missing from the latest one. Such a vault
+// counts as listed, so the change gets as far as asking where Azure has it,
+// and that is only in a list. The change does not go by the list from before
+// it then. It has the session read, and says that Azure does not list the
+// vault only after a whole list without it. It is the same after signing in
+// again, when the session starts with what the one before it had.
+func TestAChangeDoesNotSayNotListedForAListFromBeforeIt(t *testing.T) {
+	for when, again := range map[string]func(*fixture){
+		"in the same session":    func(*fixture) {},
+		"after signing in again": func(f *fixture) { _, _ = f.SwitchTenant(context.Background(), string(home)) },
+	} {
+		for what, tt := range map[string]struct {
+			now  func(http.ResponseWriter) // what Azure answers by now
+			says string                    // what the window hears, if anything
+		}{
+			"Azure lists the vault again": {func(w http.ResponseWriter) { listOf(w, "payments-dev", "payments-prod") }, ""},
+			"Azure still does not list it": {func(w http.ResponseWriter) { listOf(w, "payments-dev") },
+				`Azure does not list "payments-prod" among your vaults, so Strongroom cannot change it`},
+			"the list does not come": {noList, "Azure's list of your vaults did not come, so the change was not sent: no list for you"},
+		} {
+			t.Run(when+"/"+what, func(t *testing.T) {
+				f := signedIn(t)
+				f.answer = func(Question) bool { return false }
+				asked := f.lists(func(n int, w http.ResponseWriter) {
+					switch n {
+					case 1:
+						listOf(w, "payments-dev", "payments-prod")
+					case 2:
+						listOf(w, "payments-dev")
+					default:
+						tt.now(w)
+					}
+				})
+				for range 2 {
+					if _, err := f.Vaults(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				again(f)
+				before := asked()
+				_, err := f.GrantAccess(t.Context(), "payments-prod")
+				if said := fmt.Sprint(err); (tt.says == "") != (err == nil) || err != nil && said != tt.says {
+					t.Errorf("got %v", err)
+				}
+				if (err == nil) != (len(f.questions) == 1) || len(f.changes()) != 0 {
+					t.Errorf("asked %+v, and sent %q", f.questions, f.changes())
+				}
+				if read := asked() - before; read != 1 {
+					t.Errorf("the session has read %d lists for the change, want 1", read)
+				}
+			})
+		}
 	}
 }
 
@@ -1220,6 +1342,241 @@ func TestAYesThatCameTooLate(t *testing.T) {
 			if done, _ := c.do(f, t.Context()); done || len(f.changes()) != 0 {
 				t.Errorf("sent %v without anybody to ask", f.changes())
 			}
+		})
+	}
+}
+
+// asking runs before ahead of every request, with none of Azure's locks.
+type asking struct {
+	http.RoundTripper
+	before func(*http.Request)
+}
+
+func (a asking) RoundTrip(r *http.Request) (*http.Response, error) {
+	a.before(r)
+	return a.RoundTripper.RoundTrip(r)
+}
+
+// leaves is how the user gets out of the session that they have.
+var leaves = map[string]func(*fixture){
+	"signing out":    func(f *fixture) { f.SignOut(context.Background()) },
+	"another tenant": func(f *fixture) { _, _ = f.SwitchTenant(context.Background(), string(other)) },
+}
+
+// after starts a session in which the user says yes to everything, and does
+// then once: when Azure is asked for the nth thing after a yes that has a
+// token and changes nothing. left tells whether that has come, sent how many
+// requests that change something have left, and before how many of them had
+// when then ran.
+func after(t *testing.T, nth int, then func(*fixture)) (f *fixture, left *bool, sent, before *int) {
+	t.Helper()
+	f = start(t, "")
+	var mu sync.Mutex
+	said, asked := false, 0
+	left, sent, before = new(bool), new(int), new(int)
+	f.o.HTTP = egress.New(asking{f.azure, func(r *http.Request) {
+		mu.Lock()
+		switch {
+		case !said || strings.Contains(r.URL.Path, "ResourceGraph"):
+		case r.Method != http.MethodGet:
+			*sent++
+		case r.Header.Get("Authorization") != "":
+			if asked++; asked == nth {
+				*left, *before = true, *sent
+				mu.Unlock()
+				then(f)
+				return
+			}
+		}
+		mu.Unlock()
+	}})
+	if s := f.Start(t.Context()); !s.SignedIn {
+		t.Fatalf("not signed in: %+v", s)
+	}
+	f.answer = func(Question) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		said = true
+		return true
+	}
+	return f, left, sent, before
+}
+
+// A yes is to a change in the session that the user has. They can leave that
+// session right after it, while Strongroom looks at what it is about to
+// change, as it does after every yes: such a look can take minutes. Nothing
+// leaves for a session that is over, wherever between the yes and the change
+// the user has left it, and the window hears that the change was not sent.
+// Of several, none leaves after that.
+func TestNoChangeLeavesOnceTheUserHasLeftTheSession(t *testing.T) {
+	runs := []string{"many new secrets", "copies of secrets", "a deletion of several", "several switched off"}
+	// These two look at nothing after the yes, so they have no such moment
+	// here. The tests of internal/azure have the moment before a change gets
+	// its token, for every change.
+	blind := []string{"other properties", "a role for a time"}
+	for name, c := range changes {
+		for how, leave := range leaves {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				// They leave at the first thing that Azure is asked for after
+				// the yes, then at the second, until there is no such thing.
+				for nth := 1; ; nth++ {
+					f, left, sent, before := after(t, nth, leave)
+					done, err := c.do(f, t.Context())
+					if !*left {
+						if (nth == 1) != slices.Contains(blind, name) || !done || err != nil || *sent < c.sent {
+							t.Fatalf("with %d looks after the yes: got %v, %v, and sent %d", nth-1, done, err, *sent)
+						}
+						break
+					}
+					if *sent != *before {
+						t.Errorf("the user left at look %d, after %d changes, and then %d left: %v", nth, *before, *sent-*before, f.changes())
+					}
+					if slices.Contains(runs, name) || *before > 0 {
+						continue
+					}
+					if done || reason(err) != azure.Other || err.Error() != "you have signed out or signed in again since, so the change was not sent" {
+						t.Errorf("the user left at look %d: got %v, %v", nth, done, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// eachRun has a copy, an import and the two changes of several secrets, each
+// of two secrets. It tells which of them it has changed and which it has not
+// tried, and why it has ended early.
+var eachRun = map[string]func(*testing.T, *fixture) (done, rest []string, p *Problem, err error){
+	"a copy": func(t *testing.T, f *fixture) ([]string, []string, *Problem, error) {
+		got, err := f.CopySecrets(t.Context(), "payments-prod", []string{"api-key-00", "api-key-01"}, "payments-dev", "")
+		if got == nil {
+			return nil, nil, nil, cmp.Or(err, errors.New("nothing came back"))
+		}
+		return got.Created, got.Rest, got.Problem, err
+	},
+	"an import": func(t *testing.T, f *fixture) ([]string, []string, *Problem, error) {
+		f.opens(t, "name,value\nnew-one,hunter2\nnew-two,hunter3\n")
+		got, err := f.ImportSecrets(t.Context(), "payments-prod")
+		if got == nil {
+			return nil, nil, nil, cmp.Or(err, errors.New("nothing came back"))
+		}
+		return got.Created, got.Rest, got.Problem, err
+	},
+	"a deletion": func(t *testing.T, f *fixture) ([]string, []string, *Problem, error) {
+		got, err := f.DeleteSecrets(t.Context(), "payments-prod", []string{"api-key-00", "api-key-01"})
+		if got == nil {
+			return nil, nil, nil, cmp.Or(err, errors.New("nothing came back"))
+		}
+		return got.Done, got.Rest, got.Problem, err
+	},
+	"switching off": func(t *testing.T, f *fixture) ([]string, []string, *Problem, error) {
+		got, err := f.EnableSecrets(t.Context(), "payments-prod", []string{"api-key-00", "api-key-01"}, false)
+		if got == nil {
+			return nil, nil, nil, cmp.Or(err, errors.New("nothing came back"))
+		}
+		return got.Done, got.Rest, got.Problem, err
+	},
+}
+
+// A copy, an import and a change of several secrets end where the user has
+// left the session: before the next secret, and also while Strongroom looks
+// at one. Nothing is sent for that one. It is with those that were not tried,
+// and the window hears why.
+func TestARunEndsWhereTheUserHasLeftTheSession(t *testing.T) {
+	for what, run := range eachRun {
+		for how, leave := range leaves {
+			t.Run(what+"/"+how, func(t *testing.T) {
+				for nth := 1; ; nth++ {
+					f, left, sent, before := after(t, nth, leave)
+					done, rest, p, err := run(t, f)
+					if !*left {
+						if nth == 1 || len(done) != 2 || len(rest) != 0 || p != nil || err != nil {
+							t.Fatalf("with %d looks after the yes: got %v, %v, %+v, %v", nth-1, done, rest, p, err)
+						}
+						break
+					}
+					if *sent != *before || len(done) != *before || len(done)+len(rest) != 2 || err != nil {
+						t.Errorf("the user left at look %d, after %d changes: sent %d, got %v, %v, %v", nth, *before, *sent, done, rest, err)
+					}
+					// After the last one there is nothing to tell: all were changed.
+					if len(rest) == 0 && p == nil {
+						continue
+					}
+					if len(rest) == 0 || p == nil || p.Reason != azure.Other || p.Message != "you have signed in to something else meanwhile" {
+						t.Errorf("the user left at look %d: got %+v with %v left", nth, p, rest)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A stop ends such a run before its next secret, and while Strongroom looks
+// at one: that look has one page as a rule, so the stop comes while the
+// page is on its way, or right after it. Nothing is sent for that secret
+// then. It is with those that were not tried, and there is no problem to
+// tell.
+func TestAStopWhileARunLooksAtOneSecret(t *testing.T) {
+	for what, run := range eachRun {
+		t.Run(what, func(t *testing.T) {
+			for nth := 1; ; nth++ {
+				f, stopped, sent, before := after(t, nth, func(f *fixture) { f.StopCreating() })
+				done, rest, p, err := run(t, f)
+				if !*stopped {
+					if nth == 1 || len(done) != 2 || len(rest) != 0 || p != nil || err != nil {
+						t.Fatalf("with %d looks after the yes: got %v, %v, %+v, %v", nth-1, done, rest, p, err)
+					}
+					break
+				}
+				if *sent != *before || len(done) != *before || len(done)+len(rest) != 2 || p != nil || err != nil {
+					t.Errorf("stopped at look %d, after %d changes: sent %d, got %v, %v, %+v, %v", nth, *before, *sent, done, rest, p, err)
+				}
+			}
+		})
+	}
+}
+
+// What is looked at after the yes can take minutes, and it ends when the
+// user leaves the session: nobody is to ask Azure in the name of somebody
+// who has signed out, and the window hears at once that nothing was sent.
+func TestTheLookAfterAYesEndsWhenTheUserLeavesTheSession(t *testing.T) {
+	for how, leave := range leaves {
+		t.Run(how, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := start(t, "")
+				var said atomic.Bool
+				var sent atomic.Int32
+				f.o.HTTP = egress.New(asking{stalling{f.azure, func(r *http.Request) bool {
+					return said.Load() && strings.HasSuffix(r.URL.Path, "/versions")
+				}}, func(r *http.Request) {
+					if said.Load() && r.Method != http.MethodGet {
+						sent.Add(1)
+					}
+				}})
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				f.answer = func(Question) bool { said.Store(true); return true }
+				ended := make(chan error, 1)
+				go func() { ended <- errorOf(f.DeleteSecret(t.Context(), "payments-prod", "api-key-00")) }()
+				time.Sleep(time.Second)
+				if !said.Load() {
+					t.Fatal("nobody was asked")
+				}
+				leave(f)
+				from := time.Now()
+				select {
+				case err := <-ended:
+					if reason(err) != azure.Other || err.Error() != "you have signed out or signed in again since, so the change was not sent" {
+						t.Errorf("got %v", err)
+					}
+				case <-time.After(24 * time.Hour):
+					t.Fatal("it has not ended after a day")
+				}
+				if took := time.Since(from); took != 0 || sent.Load() != 0 {
+					t.Errorf("it ended %v after the user had left, and sent %d", took, sent.Load())
+				}
+			})
 		})
 	}
 }

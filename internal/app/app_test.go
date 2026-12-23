@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -1454,6 +1455,113 @@ func TestProtection(t *testing.T) {
 	}
 }
 
+// How a vault is set up, where it is in the portal and which subscription a
+// terminal for it gets are what Azure's list says of the vault. Whoever has
+// opened a vault before reaches it without a list, so the session may have
+// none yet when one of these is asked for, or none with the vault. Then the
+// call waits for the list, as a change to the vault does. That Azure does not
+// list the vault is said only after a whole list without it, from a read
+// that began after the call. Where no list has come, the window hears that
+// and why, with the reason that the list has, and nothing opens: a terminal
+// without the subscription would leave it to az which one to use.
+func TestWhatAzuresListSaysOfAVaultWaitsForTheList(t *testing.T) {
+	const (
+		opened  = `{"opened":["payments-prod"]}`
+		none    = "Azure's list of your vaults did not come, so "
+		theirs  = "00000000-0000-0000-0000-00000000000a"
+		atHome  = "https://portal.azure.com/#@" + string(home)
+		showing = atHome + "/resource/subscriptions/" + theirs + "/resourceGroups/rg%20%28shared%29/providers/Microsoft.KeyVault/vaults/payments-prod"
+	)
+	terminals := func(f *fixture) string {
+		if len(f.terminals) == 0 {
+			return ""
+		}
+		return fmt.Sprintf("%+v", f.terminals)
+	}
+	for what, call := range map[string]struct {
+		call     func(*fixture, context.Context) error
+		reads    time.Duration         // how long it reads once it knows where the vault is
+		did      func(*fixture) string // what it has opened
+		listed   string                // what it opens for a vault that Azure lists
+		unknown  string                // what it says where no list has come
+		unlisted string                // what it says of a vault that Azure does not list
+		without  string                // and what it opens for that one
+	}{
+		"how the vault is set up": {
+			func(f *fixture, ctx context.Context) error { return errorOf(f.Protection(ctx, "payments-prod")) },
+			5 * time.Second, func(*fixture) string { return "" }, "",
+			none + `Strongroom cannot tell how "payments-prod" is set up: `,
+			`Azure does not list "payments-prod" among your vaults, so it does not say how it is set up`, "",
+		},
+		"the vault in the portal": {
+			func(f *fixture, ctx context.Context) error { return f.OpenPortal(ctx, "payments-prod", "", "") },
+			0, func(f *fixture) string { return strings.Join(f.opened, " ") }, showing,
+			none + `Strongroom does not know where "payments-prod" is in the portal: `,
+			`"payments-prod" is not one of the listed vaults`, "",
+		},
+		"a terminal": {
+			func(f *fixture, ctx context.Context) error { return errorOf(f.OpenTerminal(ctx, "payments-prod")) },
+			0, terminals, fmt.Sprintf("%+v", []terminal.Values{{Vault: "payments-prod", Subscription: theirs, Tenant: string(home)}}),
+			none + `Strongroom does not know the subscription of "payments-prod" and has opened no terminal: `,
+			"", fmt.Sprintf("%+v", []terminal.Values{{Vault: "payments-prod", Tenant: string(home)}}),
+		},
+	} {
+		for how, tt := range map[string]struct {
+			azure func(*testing.T, *fixture) // what Azure does with its list
+			err   string                     // what the window hears, if anything
+			as    azure.Reason
+			did   string
+			took  time.Duration
+		}{
+			"the list is on its way": {func(t *testing.T, f *fixture) {
+				go func() { _, _ = f.Vaults(t.Context()) }()
+				time.Sleep(time.Second)
+			}, "", "", call.listed, 4*time.Second + call.reads},
+			"nobody has asked for the list": {func(*testing.T, *fixture) {}, "", "", call.listed, 5*time.Second + call.reads},
+			"Azure refuses the list": {func(t *testing.T, f *fixture) {
+				f.lists(func(_ int, w http.ResponseWriter) { noList(w) })
+				_, _ = f.Vaults(t.Context())
+			}, call.unknown + "no list for you", azure.NotAllowed, "", 5 * time.Second},
+			"the session wants the user to sign in for the list": {func(_ *testing.T, f *fixture) {
+				f.login.mu.Lock()
+				f.login.needs[string(home)] = true
+				f.login.mu.Unlock()
+			}, "Azure wants to check that it is still you", azure.SignIn, "", 0},
+			"a whole list does not have the vault": {func(t *testing.T, f *fixture) {
+				f.lists(func(_ int, w http.ResponseWriter) { listOf(w, "payments-dev") })
+				go func() { _, _ = f.Vaults(t.Context()) }()
+				time.Sleep(time.Second)
+			}, call.unlisted, azure.Other, call.without, 9 * time.Second},
+		} {
+			t.Run(what+"/"+how, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					f := start(t, opened)
+					f.azure.Delay = 5 * time.Second
+					if s := f.Start(t.Context()); !s.SignedIn {
+						t.Fatalf("not signed in: %+v", s)
+					}
+					tt.azure(t, f)
+					from := time.Now()
+					err := call.call(f, t.Context())
+					if said := fmt.Sprint(err); (tt.err == "") != (err == nil) || err != nil && (said != tt.err || reason(err) != tt.as) {
+						t.Errorf("got %v", err)
+					}
+					if took := time.Since(from).Truncate(time.Second); took != tt.took {
+						t.Errorf("it took %v, want %v", took, tt.took)
+					}
+					if did := call.did(f); did != tt.did {
+						t.Errorf("it has opened %q, want %q", did, tt.did)
+					}
+					if len(f.questions) != 0 || len(f.changes()) != 0 {
+						t.Errorf("asked %+v, sent %q", f.questions, f.changes())
+					}
+					time.Sleep(time.Minute) // every read has ended then
+				})
+			})
+		}
+	}
+}
+
 // The window names what it wants Microsoft's advice on, and Go has the address.
 func TestAdvice(t *testing.T) {
 	f := signedIn(t)
@@ -1693,9 +1801,17 @@ func TestSetFolded(t *testing.T) {
 // signed out.
 func TestSigningOutEndsACopy(t *testing.T) {
 	f := signedIn(t)
+	// With Azure's list of vaults there, the next token is the one for the
+	// secret, and the user signs out while the vault is asked for it.
+	if _, err := f.Vaults(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	f.login.during = func() { f.SignOut(t.Context()) }
-	if _, err := f.Copy(t.Context(), "payments-prod", "api-key-01", "", ""); err == nil {
-		t.Error("says that it is on the clipboard")
+	if _, err := f.Copy(t.Context(), "payments-prod", "api-key-01", "", ""); err == nil || err.Error() != "you have signed out since, or changed the tenant" {
+		t.Errorf("got %v, want that the user has signed out since", err)
+	}
+	if asked := f.azure.Requests(); len(asked) == 0 || asked[len(asked)-1] != "GET payments-prod /secrets/api-key-01/" {
+		t.Errorf("the vault was not asked for the secret: %q", asked)
 	}
 	if f.board.text != "" {
 		t.Errorf("the clipboard holds %q", f.board.text)

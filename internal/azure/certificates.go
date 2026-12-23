@@ -169,7 +169,7 @@ func (c *Client) CreateCertificate(ctx context.Context, vault string, spec Certi
 	if err != nil {
 		return Creation{}, err
 	}
-	if err := v.free(ctx, vault, spec.Name, "made"); err != nil {
+	if err := c.free(ctx, v, vault, spec.Name, "made"); err != nil {
 		return Creation{}, err
 	}
 	request, err := c.begin(ctx, vault, spec.Name, policyFor(spec))
@@ -187,14 +187,14 @@ func (c *Client) CreateCertificate(ctx context.Context, vault string, spec Certi
 // and done says what was not: made or imported. The look has an end, as
 // everything has that is read before a change: each page has two minutes,
 // and all of them ten together, as look says.
-func (v *vaultClient) free(ctx context.Context, vault, name, done string) error {
+func (c *Client) free(ctx context.Context, v *vaultClient, vault, name, done string) error {
 	unread := false
 	versions := list("/certificates/"+name+"/versions", v.certificates.NewListCertificatePropertiesVersionsPager(name, nil), func(p azcertificates.ListCertificatePropertiesVersionsResponse) []Item {
 		items := convert(p.Value, certificateItem)
 		unread = p.Value == nil || len(items) != len(p.Value)
 		return items
 	})
-	reading, cancel := look(ctx)
+	reading, cancel := c.look(ctx)
 	defer cancel()
 	for versions.More() {
 		page, err := versions.Next(reading)
