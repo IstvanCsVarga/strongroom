@@ -237,12 +237,13 @@ func (c *connection) where(ctx context.Context, vault string) (v azure.Vault, ok
 }
 
 // until waits for a yes of has, which looks at what the session has of
-// Azure's lists, with c.mu held. A list that is on its way may bring the
-// yes. A no is from a list that Azure was asked for after the call came, and
-// so is the error that says that nobody knows. The read that is on its way
-// once the call has waited for the one before it is such a one, as is the
-// one that began while the call looked: the call takes it, and only if there
-// is none it has the session read.
+// Azure's lists, with c.mu held. A yes that is there when the call comes is
+// the answer. A list that is on its way may bring the yes. A no is from a
+// list that Azure was asked for after the call came, and so is the error
+// that says that nobody knows. The read that is on its way once the call has
+// waited for the one before it is such a one, as is the one that began while
+// the call looked: the call takes it, and only if there is none it has the
+// session read.
 //
 // With a context from azure.ForChange each of the two waits has two minutes:
 // the one for the read from before the call, and the one for the read that
@@ -254,8 +255,13 @@ func (c *connection) until(ctx context.Context, has func() bool) (bool, error) {
 	c.mu.Lock()
 	l, yes := c.listing, has()
 	c.mu.Unlock()
+	if yes {
+		// The call looks no more after this. A read that began before it
+		// could end meanwhile, and the look after that would take its no.
+		return true, nil
+	}
 	var err error
-	if l != nil && !yes {
+	if l != nil {
 		// Only a yes can come from a read that began before the call, so
 		// what went wrong with it is not the answer to the call. The call
 		// goes on when that read has ended, and not before: only then the
