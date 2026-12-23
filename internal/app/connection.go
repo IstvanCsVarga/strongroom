@@ -244,44 +244,49 @@ func (c *connection) where(ctx context.Context, vault string) (v azure.Vault, ok
 // once the call has waited for the one before it is such a one, as is the
 // one that began while the call looked: the call takes it, and only if there
 // is none it has the session read.
+//
+// With a context from azure.ForChange each of the two waits has two minutes:
+// the one for the read from before the call, and the one for the read that
+// can answer it, from where that read began. So a read that some other call
+// has on its way does not take from the time of the answer. What changes
+// something has two minutes for all of its waiting, and so asks from inside
+// azure.Wait: see may.
 func (c *connection) until(ctx context.Context, has func() bool) (bool, error) {
-	yes := func() bool {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		return has()
+	c.mu.Lock()
+	l, yes := c.listing, has()
+	c.mu.Unlock()
+	var err error
+	if l != nil && !yes {
+		// Only a yes can come from a read that began before the call, so
+		// what went wrong with it is not the answer to the call. The call
+		// goes on when that read has ended, and not before: only then the
+		// read that is on its way began after the call came.
+		err = azure.Wait(ctx, func(ctx context.Context) error { return c.ended(ctx, l) })
 	}
-	// The two minutes of a change are for both waits together.
-	err := azure.Wait(ctx, func(ctx context.Context) error {
-		c.mu.Lock()
-		l, there := c.listing, has()
-		c.mu.Unlock()
-		if l != nil && !there {
-			// Only a yes can come from a read that began before the call, so
-			// what went wrong with it is not the answer to the call. The call
-			// goes on when that read has ended, and not before: only then
-			// the read that is on its way began after the call came.
-			if err := c.ended(ctx, l); err != nil {
-				return err
+	if err == nil {
+		err = azure.Wait(ctx, func(ctx context.Context) error {
+			// Whether the yes is there by now and whether a read is on its
+			// way are one look. Between two looks a read could end that has
+			// brought the yes, and the call would have the session read again.
+			c.mu.Lock()
+			if has() {
+				c.mu.Unlock()
+				return nil
 			}
-		}
-		// Whether the yes is there by now and whether a read is on its way
-		// are one look. Between two looks a read could end that has brought
-		// the yes, and the call would have the session read again.
-		c.mu.Lock()
-		if has() {
+			l := c.listing
+			if l == nil {
+				l = &listing{done: make(chan struct{})}
+				c.listing = l
+				go c.readVaults(l)
+			}
 			c.mu.Unlock()
-			return nil
-		}
-		if l = c.listing; l == nil {
-			l = &listing{done: make(chan struct{})}
-			c.listing = l
-			go c.readVaults(l)
-		}
-		c.mu.Unlock()
-		_, err := c.await(ctx, l)
-		return err
-	})
-	if yes() {
+			_, err := c.await(ctx, l)
+			return err
+		})
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if has() {
 		return true, nil
 	}
 	return false, err

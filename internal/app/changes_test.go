@@ -467,6 +467,71 @@ func TestWhatTheWindowAsksForDoesNotChangeTheQuestion(t *testing.T) {
 	}
 }
 
+// A call of the window can have a read of the list on its way when the
+// question comes, and that read is older than the question. The question
+// waits for it, two minutes at most, and the read that can answer it has two
+// minutes of its own from its beginning. If they shared two minutes, a call
+// of the window just before would leave the answer too little time wherever
+// a list takes more than a minute, and the user would read that nobody could
+// tell where Azure says that it does not list the vault. So for lists that
+// come whole within two minutes the question is the same whatever the window
+// has called, and for slower ones it is the other question either way.
+func TestACallOfTheWindowBeforeTheQuestionDoesNotChangeIt(t *testing.T) {
+	const (
+		doesNotList = "Azure does not list this vault among yours. Open it only if you know it: whoever runs a vault can see who asks it for what."
+		didNotCome  = "Azure did not send the list of your vaults, so Strongroom cannot tell whether this is one of them. Open it only if you know it: whoever runs a vault can see who asks it for what."
+	)
+	for what, tt := range map[string]struct {
+		takes  time.Duration // each page of a list of vaults
+		pages  int           // of each list
+		called bool          // whether the window has asked for the list a second before, and given that up
+		asks   string
+		after  time.Duration
+	}{
+		"lists of 70 seconds":                              {70 * time.Second, 1, false, doesNotList, 70 * time.Second},
+		"lists of 70 seconds, after a call of the window":  {70 * time.Second, 1, true, doesNotList, 139 * time.Second},
+		"lists of 110 seconds, after a call of the window": {110 * time.Second, 1, true, doesNotList, 219 * time.Second},
+		// A read gives up on a page after two minutes, and so on such a list.
+		"a page of 130 seconds":                             {130 * time.Second, 1, false, didNotCome, 2 * time.Minute},
+		"a page of 130 seconds, after a call of the window": {130 * time.Second, 1, true, didNotCome, 239 * time.Second},
+		// Each page comes in time, and the list takes 140 seconds.
+		"two pages of 70 seconds":                             {70 * time.Second, 2, false, didNotCome, 2 * time.Minute},
+		"two pages of 70 seconds, after a call of the window": {70 * time.Second, 2, true, didNotCome, 2 * time.Minute},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := start(t, "")
+				f.azure.Delay = tt.takes
+				f.lists(func(n int, w http.ResponseWriter) {
+					if n%tt.pages != 0 {
+						_, _ = w.Write([]byte(`{"totalRecords":1,"count":0,"data":[],"$skipToken":"more"}`))
+						return
+					}
+					listOf(w, "payments-dev")
+				})
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				f.answer = func(Question) bool { return false }
+				if tt.called {
+					ctx, giveUp := context.WithCancel(t.Context())
+					go func() { _, _ = f.Vaults(ctx) }()
+					time.Sleep(time.Second)
+					giveUp()
+				}
+				from := time.Now()
+				if ok, err := f.AllowVault(t.Context(), "evil-vault"); ok || err != nil {
+					t.Errorf("got %v, %v", ok, err)
+				}
+				if took := time.Since(from); len(f.questions) != 1 || f.questions[0].Text != tt.asks || took != tt.after {
+					t.Errorf("after %v: asked %+v", took, f.questions)
+				}
+				time.Sleep(time.Hour) // every read has ended then
+			})
+		})
+	}
+}
+
 // lists has Azure answer the n-th question for its list of vaults, counted
 // from 1, as say does. What it returns tells how often Azure was asked.
 func (f *fixture) lists(say func(n int, w http.ResponseWriter)) (asked func() int) {

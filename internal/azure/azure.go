@@ -242,10 +242,11 @@ func Unsent(ctx context.Context, err error) error {
 }
 
 // Wait is for a call that waits for the list of vaults that its session
-// reads. With a context from ForChange all of that waiting has two minutes,
-// whatever becomes of the read, and the error says so if they are over: no
-// list has come in time then, and nothing was sent. The two minutes are not
-// for each page, as they are for the read: the call does not read.
+// reads. With a context from ForChange all the waiting in wait has two
+// minutes, whatever becomes of the read, and the error says so if they are
+// over: no list has come in time then, and nothing was sent. The two minutes
+// are not for each page, as they are for the read: the call does not read.
+// A Wait inside another one ends with the outer one at the latest.
 func Wait(ctx context.Context, wait func(context.Context) error) error {
 	_, err := inTime(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, wait(ctx) })
 	return err

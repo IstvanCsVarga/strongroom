@@ -1679,38 +1679,54 @@ func TestACallThatHasEndedLooksAtNoList(t *testing.T) {
 // The two minutes of a change are for all of its waiting, and not for each
 // read that it waits for. Here the list that is on its way comes after a
 // minute and a half and does not have the vault, and the read after it
-// stalls.
+// stalls. A change to something in a vault waits to hear whether the window
+// may reach the vault. A change to a vault itself, which the user has opened
+// before, waits to hear where Azure has it.
 func TestTheTwoMinutesOfAChangeAreForAllOfItsWaiting(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		f := start(t, "")
-		lists := 0
-		f.o.HTTP = egress.New(stalling{f.azure, func(r *http.Request) bool {
-			if !strings.Contains(r.URL.Path, "ResourceGraph") {
-				return false
-			}
-			lists++
-			return lists == 2
-		}})
-		if s := f.Start(t.Context()); !s.SignedIn {
-			t.Fatalf("not signed in: %+v", s)
-		}
-		f.azure.Change(func() { f.azure.Delay = 90 * time.Second })
-		f.lists(func(_ int, w http.ResponseWriter) { listOf(w, "payments-dev") })
-		go func() { _, _ = f.Vaults(t.Context()) }()
-		time.Sleep(time.Second)
-		from := time.Now()
-		_, err := f.DeleteSecret(t.Context(), "payments-prod", "api-key-00")
-		if told := (failure{}); !errors.As(err, &told) || told.Reason != azure.Unreachable || told.Message != "Azure did not answer in time, so the change was not sent" {
-			t.Errorf("got %v, want that Azure did not answer", err)
-		}
-		if took := time.Since(from).Truncate(time.Second); took != 2*time.Minute {
-			t.Errorf("it ended after %v, want 2 minutes", took)
-		}
-		if len(f.questions) != 0 || len(f.changes()) != 0 {
-			t.Errorf("asked %+v and sent %q", f.questions, f.changes())
-		}
-		time.Sleep(5 * time.Minute) // the read that the change has left behind has ended then
-	})
+	for what, tt := range map[string]struct {
+		saved  string
+		change func(*fixture, context.Context) error
+	}{
+		"a secret": {"", func(f *fixture, ctx context.Context) error {
+			return errorOf(f.DeleteSecret(ctx, "payments-prod", "api-key-00"))
+		}},
+		"the vault itself": {`{"opened":["payments-prod"]}`, func(f *fixture, ctx context.Context) error {
+			return errorOf(f.GrantAccess(ctx, "payments-prod"))
+		}},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := start(t, tt.saved)
+				lists := 0
+				f.o.HTTP = egress.New(stalling{f.azure, func(r *http.Request) bool {
+					if !strings.Contains(r.URL.Path, "ResourceGraph") {
+						return false
+					}
+					lists++
+					return lists == 2
+				}})
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				f.azure.Change(func() { f.azure.Delay = 90 * time.Second })
+				f.lists(func(_ int, w http.ResponseWriter) { listOf(w, "payments-dev") })
+				go func() { _, _ = f.Vaults(t.Context()) }()
+				time.Sleep(time.Second)
+				from := time.Now()
+				err := tt.change(f, t.Context())
+				if told := (failure{}); !errors.As(err, &told) || told.Reason != azure.Unreachable || told.Message != "Azure did not answer in time, so the change was not sent" {
+					t.Errorf("got %v, want that Azure did not answer", err)
+				}
+				if took := time.Since(from).Truncate(time.Second); took != 2*time.Minute {
+					t.Errorf("it ended after %v, want 2 minutes", took)
+				}
+				if len(f.questions) != 0 || len(f.changes()) != 0 {
+					t.Errorf("asked %+v and sent %q", f.questions, f.changes())
+				}
+				time.Sleep(5 * time.Minute) // the read that the change has left behind has ended then
+			})
+		})
+	}
 }
 
 // The session reads Azure's list of vaults, and no call does. So the call

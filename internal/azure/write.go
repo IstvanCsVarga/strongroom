@@ -301,8 +301,8 @@ type forChangeKey struct{}
 //
 // The vaults that Azure lists, which whatever changes something may have to
 // wait for first, have two minutes for each page whoever waits: see Vaults.
-// With this context a call waits two minutes at most for them, see Wait, and
-// Unsent tells it that its change was not sent.
+// With this context what a call waits for inside Wait has two minutes at
+// most, and Unsent tells it that its change was not sent.
 func ForChange(ctx context.Context) context.Context {
 	return context.WithValue(ctx, forChangeKey{}, true)
 }
