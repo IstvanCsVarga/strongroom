@@ -104,7 +104,7 @@ test.each([
   const reads = go.Items.mock.calls.length;
   const versions = go.Versions.mock.calls.length;
   go.MakeCurrent.mockRejectedValueOnce(trouble(reason));
-  await user.click(details().getByRole("button", { name: "Make current" }));
+  await user.click(await details().findByRole("button", { name: "Make current" }));
   await details().findByRole("alert");
   await later(300);
   expect(go.Items.mock.calls.length > reads).toBe(again);

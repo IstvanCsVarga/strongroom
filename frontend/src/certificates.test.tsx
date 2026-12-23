@@ -48,7 +48,7 @@ const unsure = (made: boolean, more = {}) =>
     throw trouble(Reason.Unsure, more);
   });
 
-/** slowly holds the lists of a kind back until what it returns is called. */
+/** slowly holds the lists of a kind back until what it returns is called. That waits until the vault has asked for one. */
 const slowly = (kind = Kind.Certificate) => {
   const waiting: (() => void)[] = [];
   const real = go.Items.getMockImplementation()!;
@@ -56,7 +56,10 @@ const slowly = (kind = Kind.Certificate) => {
     if (args[1] === kind) await new Promise<void>((resolve) => waiting.push(resolve));
     return real(...args);
   });
-  return () => act(async () => waiting.splice(0).forEach((arrive) => arrive()));
+  return async () => {
+    await waitFor(() => expect(waiting.length).toBeGreaterThan(0)); // the vault has asked for the list by then
+    await act(async () => waiting.splice(0).forEach((arrive) => arrive()));
+  };
 };
 
 /** unread has the list of certificates fail for a reason until what it returns is called. */
@@ -531,11 +534,11 @@ test("once a later reading lists a key or a certificate that the list did not ha
   contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Certificate, "TLS")];
   await user.click(screen.getByRole("button", { name: "Refresh" }));
   await waitFor(() => expect(rows()).toContain("TLS"));
-  expect(says()).toEqual(["The vault lists the certificate TLS now.", noKey]);
+  await waitFor(() => expect(says()).toEqual(["The vault lists the certificate TLS now.", noKey]));
   contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Key, "k1")];
   await user.click(screen.getByRole("button", { name: "Refresh" }));
   await waitFor(() => expect(rows()).toContain("k1"));
-  expect(says()).toEqual(["The vault lists the certificate TLS now.", "The vault lists the key k1 now."]);
+  await waitFor(() => expect(says()).toEqual(["The vault lists the certificate TLS now.", "The vault lists the key k1 now."]));
 });
 
 // A line that says that the vault has a thing is true until a list says otherwise: somebody may delete the thing, and Azure may give up making it.
@@ -826,7 +829,7 @@ test("after no clear answer, a list of certificates that cannot be read says not
   button("Try again").focus();
   await user.keyboard("{Enter}");
   await waitFor(() => expect(box().queryByRole("button", { name: "Try again" })).toBeNull());
-  expect(document.activeElement).toBe(button("Create…"));
+  await waitFor(() => expect(document.activeElement).toBe(button("Create…")));
   await arrive();
   // Nobody knows how long that reading is after the try, and somebody else can have made a certificate of that name
   // by then. So the one that the list has is not told as the one that was made, and the dialog stays.
@@ -848,8 +851,8 @@ test("after no clear answer and a new sign-in, the dialog still says what has co
   works();
   await user.click(change);
   await waitFor(() => expect(off("Create…")).toBe(false));
+  await waitFor(() => expect(line()).toBe(notListed));
   expect(box().queryByRole("alert")).toBeNull();
-  expect(line()).toBe(notListed);
 });
 
 // It may have been too late: Go may have sent the request by then, and Azure may be at it. The answer that comes after all is nobody's.
@@ -1908,7 +1911,7 @@ test("after a new sign-in the dialog goes back to nothing chosen and says that t
   expect(box().getAllByRole("button").map((b) => b.textContent)).toEqual(["Cancel", "Choose a file…"]);
   expect(box().queryByLabelText("Password")).toBeNull();
   expect(written(secret)).toBe(false);
-  expect(document.activeElement).toBe(button("Choose a file…"));
+  await waitFor(() => expect(document.activeElement).toBe(button("Choose a file…")));
   // The file is chosen again, and its password typed again. What the certificate is to be called is still there.
   await user.keyboard("{Enter}");
   await box().findByLabelText("Name");
@@ -2178,7 +2181,7 @@ test("after no clear answer to an import, a list that cannot be read says nothin
   button("Try again").focus();
   await user.keyboard("{Enter}");
   await waitFor(() => expect(box().queryByRole("button", { name: "Try again" })).toBeNull());
-  expect(document.activeElement).toBe(button("Choose a file…")); // the button went away with its alert
+  await waitFor(() => expect(document.activeElement).toBe(button("Choose a file…"))); // the button went away with its alert
   await arrive();
   // By then somebody else can have made a certificate of that name, so the one that the list has is not told as imported.
   await waitFor(() => expect(line()).toBe(theirs()));

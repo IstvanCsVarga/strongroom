@@ -125,6 +125,7 @@ test("who says no keeps what they have typed", async () => {
   const user = await open("payments-prod");
   await create(user);
   await user.click(box().getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(box().getByRole("button", { name: "Create" }).getAttribute("aria-disabled")).toBe("false")); // Go has said the no
   expect(text("Value")).toBe("hunter2");
   expect(box().queryByRole("alert")).toBeNull();
   go.SaveSecret.mockResolvedValue(item(Kind.Secret, "smtp-login"));

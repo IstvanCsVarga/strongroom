@@ -882,7 +882,7 @@ test("where Azure wants a new sign-in for the change, the dialog offers it, and 
   // The dialog is still there with what was ticked, and the keyboard has not gone with the button.
   expect(screen.getAllByRole("dialog")).toHaveLength(1);
   expect(ticked()).toEqual(["Read Secrets", "Read Keys", "Write Keys", "Read Certificates"]);
-  expect(document.activeElement).toBe(send());
+  await waitFor(() => expect(document.activeElement).toBe(send()));
   await later(30_000);
   expect(go.AllowMe).toHaveBeenCalledOnce();
   await user.click(send());
@@ -1011,7 +1011,7 @@ test.each<[string, string, (user: User) => Promise<HTMLElement>, () => { mock: {
   go.AllowMe.mockResolvedValueOnce({ changed: false, message: already });
   await user.click(send());
   await closed();
-  expect(details(name).queryByRole("alert")).toBeNull();
+  await waitFor(() => expect(details(name).queryByRole("alert")).toBeNull());
   expect(status()).toBe(already);
   await later(30_000);
   expect(call().mock.calls).toHaveLength(1);
@@ -1032,7 +1032,7 @@ test.each<[string, string, () => typeof go.KeyDetails | typeof go.CertificateDet
   go.AllowMe.mockResolvedValueOnce({ changed: true, message: changed });
   await user.click(send());
   await closed();
-  expect(details(name).queryByRole("alert")).toBeNull();
+  await waitFor(() => expect(details(name).queryByRole("alert")).toBeNull());
   await waitFor(() => expect(read()).toBeTruthy());
   await later(30_000);
   expect(call().mock.calls).toHaveLength(2);
@@ -1068,9 +1068,13 @@ test("what the details read again after a yes and the vault still refuses is ref
   const user = await open("payments-prod", "signing");
   await user.click(within(await details("signing").findByRole("alert")).getByRole("button", { name: "Give yourself an access policy…" }));
   go.AllowMe.mockResolvedValueOnce({ changed: true, message: changed });
+  let refuse!: () => void;
+  go.KeyDetails.mockImplementationOnce(() => new Promise((_, no) => (refuse = () => no(trouble(Reason.NoPolicy)))) as never);
   await user.click(send());
   await closed();
-  expect(details("signing").queryByRole("alert")).toBeNull(); // until the vault has answered
+  await waitFor(() => expect(details("signing").queryByRole("alert")).toBeNull()); // until the vault has answered
+  await waitFor(() => expect(go.KeyDetails).toHaveBeenCalledTimes(2));
+  await act(async () => refuse());
   expect(within(await details("signing").findByRole("alert")).getAllByRole("button").map((b) => b.textContent)).toEqual(["Give yourself an access policy…", "Try again"]);
   await later(30_000);
   expect(go.KeyDetails).toHaveBeenCalledTimes(2);

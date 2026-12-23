@@ -122,7 +122,7 @@ test("a subscription that was folded away is brought back into view", async () =
   await user.click(name);
   await nav.findByRole("button", { name: /^Production/, expanded: false });
   // Not before its vaults are away: until then the name is still where it sticks.
-  expect(seen).toEqual([[nav.getByRole("group", { name: "Production" }), true]]);
+  await waitFor(() => expect(seen).toEqual([[nav.getByRole("group", { name: "Production" }), true]]));
   seen.length = 0;
   await user.click(name);
   await nav.findByRole("button", { name: "Production", expanded: true });
@@ -1254,6 +1254,8 @@ const slow = async (ask = "payments") => {
   go.Vaults.mockImplementation(() => new Promise((resolve) => (arrive = () => resolve(listed()))));
   const user = start();
   await user.click(await screen.findByRole("button", { name: "build-agents" }));
+  // The vault takes the keyboard once it is in view, a moment later. What is typed before that follows it there.
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Find in build-agents" })));
   await user.type(screen.getByRole("searchbox", { name: "Find a vault" }), `${ask}{Enter}`);
   await later(100);
   return { user, arrive: () => act(async () => arrive()) };

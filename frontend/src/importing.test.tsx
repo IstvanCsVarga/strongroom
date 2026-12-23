@@ -198,6 +198,8 @@ test("an import that runs stays in sight when a search opens its vault late", as
   go.Vaults.mockImplementation(() => new Promise((resolve) => (list = () => resolve(listed()))) as never);
   const user = launch();
   await user.click(await screen.findByRole("button", { name: "build-agents" }));
+  // The vault takes the keyboard once it is in view, a moment later. What is typed before that follows it there.
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Find in build-agents" })));
   await user.type(screen.getByRole("searchbox", { name: "Find a vault" }), "payments{Enter}");
   await later(100);
   await user.click(await screen.findByRole("button", { name: "New secret" }));

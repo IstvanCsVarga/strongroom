@@ -5,7 +5,7 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import { Kind, Reason, type State } from "./api";
 import { Menu } from "./Menu";
 import { ada, contents, days, go, item, next, trouble, vault as listed } from "./test/go";
-import { later, open, start } from "./test/setup";
+import { begun, later, open, start } from "./test/setup";
 
 const settings = { theme: "system", clipboardSeconds: 30, pins: [] as string[], columns: ["expires", "updated"], appId: "", appTenant: "", updates: "tell", canInstall: true, fromStore: false, version: "2.0.0", demo: false, notice: "", folded: {}, paneWidths: {}, columnWidths: {}, rules: { app: false, updates: "", clipboardSeconds: 0, noFiles: false, unclear: "" } };
 
@@ -847,6 +847,7 @@ test("without a list of vaults there is nothing to look inside", async () => {
   go.Settings.mockResolvedValue({ ...settings, pins: ["build-agents"] });
   go.Vaults.mockResolvedValue([]);
   const user = start();
+  await begun(); // a menu closes when something else gets the keyboard
   await rightClick(user, await screen.findByRole("button", { name: "build-agents" }));
   expect(entries()).toEqual(["Open", "Unpin", "Copy name", "Copy address", "Compare with another vault…", "Open a terminal"]);
 });
