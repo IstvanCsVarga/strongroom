@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -159,6 +160,31 @@ func TestOneTerminalASecond(t *testing.T) {
 		f.noTerminal = nil
 		if err := ask(); err == nil || len(f.terminals) != 3 {
 			t.Errorf("right after one that did not start: got %v, and %d terminals", err, len(f.terminals))
+		}
+	})
+}
+
+// A call that opens no terminal because Azure's list of vaults did not come
+// is not counted as one: no program has run for it. So a terminal opens as
+// soon as the list has come, and not a second after that call.
+func TestACallWithoutAListIsNotCountedAsATerminal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := start(t, `{"opened":["payments-prod"]}`)
+		if s := f.Start(t.Context()); !s.SignedIn {
+			t.Fatalf("not signed in: %+v", s)
+		}
+		f.lists(func(n int, w http.ResponseWriter) {
+			if n == 1 {
+				noList(w)
+				return
+			}
+			listOf(w, "payments-prod")
+		})
+		if _, err := f.OpenTerminal(t.Context(), "payments-prod"); err == nil || len(f.terminals) != 0 {
+			t.Fatalf("without a list: got %v, and a terminal for %+v", err, f.terminals)
+		}
+		if _, err := f.OpenTerminal(t.Context(), "payments-prod"); err != nil || len(f.terminals) != 1 {
+			t.Errorf("right after that, with a list: got %v, and %d terminals", err, len(f.terminals))
 		}
 	})
 }
