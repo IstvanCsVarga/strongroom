@@ -1689,6 +1689,21 @@ func TestWhatIsOverAsksForNoFile(t *testing.T) {
 			t.Errorf("%s, for a call that is over: %d dialogs for a file, asked %+v", name, *dialogs, f.questions)
 		}
 	}
+	// What goes into a file is read from Azure first, and a call that is over
+	// gets no answer from it. But the window can give up while the last
+	// answer comes. No dialog opens for where to save the file then either,
+	// in the session that goes on, and nothing is written.
+	f := signedIn(t)
+	dialogs := counted(f)
+	c, err := f.current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, giveUp := context.WithCancel(t.Context())
+	giveUp()
+	if path, err := f.export(ctx, c, "Save", "a.pem", []byte("x")); path != "" || err != nil || *dialogs != 0 {
+		t.Errorf("a file to save, for a call that is over: got %q, %v after %d dialogs", path, err, *dialogs)
+	}
 }
 
 // A script could open so many dialogs that somebody clicks the wrong one.

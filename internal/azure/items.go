@@ -155,9 +155,13 @@ func (c *Client) Versions(ctx context.Context, vault string, kind Kind, name str
 // two minutes, as a page of the lists of ForChange has: after them nothing is
 // sent. They are for a page and not for the list, because an item can have
 // many versions and Azure can be slow or busy over each page. Such a list
-// would never be read in time, however often somebody tried.
+// would never be read in time, however often somebody tried. All its pages
+// have ten minutes together, as look says, so that pages that keep coming do
+// not keep the change.
 func (c *Client) allVersions(ctx context.Context, vault string, kind Kind, name string) ([]Item, error) {
-	versions, unread, err := c.readVersions(ForChange(ctx), vault, kind, name)
+	looking, cancel := look(ctx)
+	defer cancel()
+	versions, unread, err := c.readVersions(looking, vault, kind, name)
 	if err == nil && unread {
 		return nil, &finding{Intercepted, "what came back for the versions of " + name + " is not a list as Azure sends it, so nothing was changed"}
 	}

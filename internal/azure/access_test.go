@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -111,14 +113,21 @@ func TestGrantReadingInPart(t *testing.T) {
 		code   string
 		none   func(context.Context) error // or what the session has in place of a token for it
 		says   string
+		as     Reason
 	}{
-		"Azure does not allow it": {http.StatusForbidden, "AuthorizationFailed", nil, inPart + "not that one"},
-		"Azure is busy":           {http.StatusTooManyRequests, "TooManyRequests", nil, inPart + "not that one"},
-		"Azure does not take it":  {http.StatusBadRequest, "BadRequest", nil, inPart + "not that one"},
-		"its token does not come": {0, "", waits, inPart + "Azure did not answer in time, so the change was not sent"},
+		"Azure does not allow it": {http.StatusForbidden, "AuthorizationFailed", nil, inPart + "not that one", Unsure},
+		"Azure is busy":           {http.StatusTooManyRequests, "TooManyRequests", nil, inPart + "not that one", Unsure},
+		"Azure does not take it":  {http.StatusBadRequest, "BadRequest", nil, inPart + "not that one", Unsure},
+		"its token does not come": {0, "", waits, inPart + "Azure did not answer in time, so the change was not sent", Unsure},
 		"the session wants the user": {0, "", func(context.Context) error {
 			return &auth.SignInRequiredError{Request: policy.TokenRequestOptions{Claims: "more proof"}, Err: errors.New("Azure wants to check that it is still you")}
-		}, inPart + "Azure wants to check that it is still you"},
+		}, inPart + "Azure wants to check that it is still you", SignIn},
+		// The window offers to go on with the other account, or to sign in with
+		// the browser, and it only does so if it hears which of the two it is.
+		"the Azure CLI has another user": {0, "", func(context.Context) error {
+			return &auth.OtherUserError{Name: "bob@contoso.com"}
+		}, inPart + "the Azure CLI is now signed in as bob@contoso.com", OtherUser},
+		"the Azure CLI is gone": {0, "", func(context.Context) error { return auth.ErrNoCLI }, inPart + "the Azure CLI is not installed", NoCLI},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -155,11 +164,141 @@ func TestGrantReadingInPart(t *testing.T) {
 					}
 					return
 				}
-				if p := Explain(err); p == nil || p.Reason != Unsure || p.Intercepted || p.Message != tt.says || name == "the session wants the user" {
+				if p := Explain(err); p == nil || p.Reason != tt.as || p.Intercepted || p.Message != tt.says || name == "the session wants the user" {
 					t.Errorf("got %+v", p)
 				}
 			})
 		})
+	}
+}
+
+// trying is an Azure where the tries of the roles end one after the other as
+// these words say. After "lost" Azure has made the role, and its answer does
+// not come. A number is what Azure answers in place of making it, with that
+// status. A "yes", and what is tried after the last word, is as Azure answers.
+type trying struct {
+	*fakeazure.Azure
+	ends []string
+}
+
+func (a *trying) RoundTrip(r *http.Request) (*http.Response, error) {
+	if !writes(r) || len(a.ends) == 0 {
+		return a.Azure.RoundTrip(r)
+	}
+	end := a.ends[0]
+	a.ends = a.ends[1:]
+	switch end {
+	case "yes":
+		return a.Azure.RoundTrip(r)
+	case "lost":
+		if _, err := a.Azure.RoundTrip(r); err != nil {
+			return nil, err
+		}
+		return nil, &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset by peer")}
+	}
+	status, _ := strconv.Atoi(end)
+	return answer(status, "application/json", `{"error":{"code":"NotNow","message":"not this time"}}`)(), nil
+}
+
+// The SDK sends a role again after a try that got no answer, and after one
+// that Azure was too busy for. Azure's no is about the try that it answers. If
+// a try before it has left and got no such no, that one may have made the
+// role, so nobody knows then. Only if Azure says that the role is there, it is.
+func TestAzuresNoToALaterTryOfARole(t *testing.T) {
+	const again = "the change was sent more than once, and Azure's no is only about the last time: not this time"
+	for name, tt := range map[string]struct {
+		ends   []string
+		made   bool   // whether Azure has made the role
+		reason Reason // or none, if the role is given
+		says   string
+	}{
+		"lost, then Azure is busy":            {[]string{"lost", "429", "429"}, true, Unsure, again},
+		"lost, then Azure refuses the token":  {[]string{"lost", "401"}, true, Unsure, again},
+		"lost, then Azure does not allow it":  {[]string{"lost", "403"}, true, Unsure, again},
+		"a fault, then Azure is busy":         {[]string{"503", "429", "429"}, false, Unsure, again},
+		"busy, lost, then busy":               {[]string{"429", "lost", "429"}, true, Unsure, again},
+		"Azure is busy each time":             {[]string{"429", "429", "429"}, false, Throttled, "not this time"},
+		"Azure does not allow it":             {[]string{"403"}, false, Other, "not this time"},
+		"lost, then Azure says that it is so": {[]string{"lost"}, true, "", ""},
+	} {
+		for n, role := range []string{"Key Vault Secrets User", "Key Vault Reader"} {
+			t.Run(name+", to "+role, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					v := vault("myvault")
+					v.RBAC = new(true)
+					az := &trying{Azure: fakeazure.New(v)}
+					client := New(&fakeCredential{}, egress.New(az))
+					client.Tenant = fakeazure.Tenant
+					vaults, err := client.Vaults(t.Context())
+					if err != nil || len(vaults) != 1 {
+						t.Fatalf("got %v, %v", vaults, err)
+					}
+					az.ends = append(slices.Repeat([]string{"yes"}, n), tt.ends...)
+					p := Explain(client.GrantReading(t.Context(), vaults[0], user))
+					if len(az.ends) != 0 {
+						t.Fatalf("%v was not tried", az.ends)
+					}
+					if tt.reason == "" {
+						if p != nil || len(v.Roles) != 2 {
+							t.Errorf("got %+v, and the user has the roles %v", p, v.Roles)
+						}
+						return
+					}
+					want := Problem{Reason: tt.reason, Message: tt.says}
+					if n > 0 && tt.reason == Unsure {
+						want.Message = "You have the role Key Vault Secrets User now. Whether you have Key Vault Reader as well is not clear: " + tt.says
+					} else if n > 0 {
+						want = Problem{Reason: Unsure, Message: "You have the role Key Vault Secrets User now, but not Key Vault Reader: " + tt.says}
+					}
+					if p == nil || *p != want {
+						t.Errorf("got %+v", p)
+					}
+					has := n
+					if tt.made {
+						has++
+					}
+					if len(v.Roles) != has {
+						t.Errorf("the user has the roles %v", v.Roles)
+					}
+				})
+			})
+		}
+	}
+}
+
+// If a try of a role has left without Azure's no, nobody knows whether the
+// role is there, whatever the session says when the SDK asks it for the token
+// of the next try. So that is what is told, and not what the session wants.
+func TestATokenThatDoesNotComeForALaterTryOfARole(t *testing.T) {
+	const unread = "the change was sent, but no answer to it could be read"
+	for name, none := range map[string]func(context.Context) error{
+		"the session wants the user": func(context.Context) error {
+			return &auth.SignInRequiredError{Err: errors.New("Azure wants to check that it is still you")}
+		},
+		"the Azure CLI has another user": func(context.Context) error { return &auth.OtherUserError{Name: "bob@contoso.com"} },
+		"the Azure CLI is gone":          func(context.Context) error { return auth.ErrNoCLI },
+	} {
+		for n, says := range []string{unread, "You have the role Key Vault Secrets User now. Whether you have Key Vault Reader as well is not clear: " + unread} {
+			synctest.Test(t, func(t *testing.T) {
+				v := vault("myvault")
+				v.RBAC = new(true)
+				az := &trying{Azure: fakeazure.New(v)}
+				client := New(&noToken{&fakeCredential{short: true}, n + 2, none}, egress.New(az)) // every request asks for a token
+				client.Tenant = fakeazure.Tenant
+				vaults, err := client.Vaults(t.Context())
+				if err != nil || len(vaults) != 1 {
+					t.Fatalf("got %v, %v", vaults, err)
+				}
+				az.ends = append(slices.Repeat([]string{"yes"}, n), "lost")
+				err = client.GrantReading(t.Context(), vaults[0], user)
+				if p := Explain(err); p == nil || p.Reason != Unsure || p.Message != says || errors.As(err, new(*auth.SignInRequiredError)) {
+					t.Errorf("%s, role %d: got %+v", name, n+1, p)
+				}
+				if len(az.ends) != 0 || len(v.Roles) != n+1 {
+					t.Errorf("%s, role %d: %v was not tried, and the user has the roles %v", name, n+1, az.ends, v.Roles)
+				}
+			})
+		}
 	}
 }
 

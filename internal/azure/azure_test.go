@@ -170,6 +170,15 @@ func TestAnAnswerThatIsNotAllOfTheListOfVaults(t *testing.T) {
 			`{"totalRecords":3,"count":1,"resultTruncated":"true","data":[{"name":"myvault"}],"$skipToken":"more"}`,
 			`{"totalRecords":3,"count":1,"resultTruncated":"false","data":[{"name":"other-vault"}]}`,
 		}, Other, noRest, 0},
+		// A vault that comes twice has come once: the other row is not the
+		// vault that is missing.
+		"2 of 2 rows, both the same vault": {[]string{
+			`{"totalRecords":2,"count":1,"data":[{"id":"/vaults/myvault","name":"myvault"}],"$skipToken":"more"}`,
+			`{"totalRecords":2,"count":1,"data":[{"id":"/vaults/myvault","name":"myvault"}]}`,
+		}, Other, noRest, 0},
+		"2 of 2 rows, the same vault spelled in two ways": {[]string{
+			`{"totalRecords":2,"count":2,"data":[{"id":"/vaults/myvault","name":"myvault"},{"id":"/Vaults/MyVault","name":"MyVault"}]}`,
+		}, Other, noRest, 0},
 		// No number: Azure's other word decides, and only "false" is a whole list.
 		"no number, called cut short": {[]string{`{"count":1,"resultTruncated":"true","data":[{"name":"myvault"}]}`}, Other, noRest, 0},
 		"no number and no word":       {[]string{`{"data":[{"name":"myvault"}]}`}, Intercepted, noList, 0},
@@ -185,6 +194,11 @@ func TestAnAnswerThatIsNotAllOfTheListOfVaults(t *testing.T) {
 			`{"totalRecords":2,"count":1,"resultTruncated":"false","data":[{"name":"other-vault"}]}`,
 		}, "", "", 2},
 		"no number, called whole": {[]string{`{"count":1,"resultTruncated":"false","data":[{"name":"myvault"}]}`}, "", "", 1},
+		// The list has a vault once, however often it came.
+		"3 rows of 2, one vault twice": {[]string{
+			`{"totalRecords":2,"count":2,"data":[{"id":"/vaults/myvault","name":"myvault"},{"id":"/vaults/other-vault","name":"other-vault"}],"$skipToken":"more"}`,
+			`{"totalRecords":2,"count":1,"data":[{"id":"/vaults/myvault","name":"myvault"}]}`,
+		}, "", "", 2},
 		// A row whose name is no vault's is left out, and is a row all the same.
 		"all of three, one of them a vault": {[]string{
 			`{"totalRecords":3,"count":3,"resultTruncated":"false","data":[{"name":"myvault"},{"name":"no vault!"},null]}`,
