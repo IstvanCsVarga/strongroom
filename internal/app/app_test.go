@@ -1801,9 +1801,17 @@ func TestSetFolded(t *testing.T) {
 // signed out.
 func TestSigningOutEndsACopy(t *testing.T) {
 	f := signedIn(t)
+	// With Azure's list of vaults there, the next token is the one for the
+	// secret, and the user signs out while the vault is asked for it.
+	if _, err := f.Vaults(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	f.login.during = func() { f.SignOut(t.Context()) }
-	if _, err := f.Copy(t.Context(), "payments-prod", "api-key-01", "", ""); err == nil {
-		t.Error("says that it is on the clipboard")
+	if _, err := f.Copy(t.Context(), "payments-prod", "api-key-01", "", ""); err == nil || err.Error() != "you have signed out since, or changed the tenant" {
+		t.Errorf("got %v, want that the user has signed out since", err)
+	}
+	if asked := f.azure.Requests(); len(asked) == 0 || asked[len(asked)-1] != "GET payments-prod /secrets/api-key-01/" {
+		t.Errorf("the vault was not asked for the secret: %q", asked)
 	}
 	if f.board.text != "" {
 		t.Errorf("the clipboard holds %q", f.board.text)
