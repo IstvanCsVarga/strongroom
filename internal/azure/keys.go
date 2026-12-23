@@ -64,7 +64,8 @@ func CheckKey(spec KeySpec) error {
 // about the versions of the name is a list, an empty one where the name is
 // free, and each entry says which key it is about. The SDK also takes an
 // answer without a list, and an entry that says nothing. Neither tells that
-// the name is free, so nothing is sent then.
+// the name is free, so nothing is sent then. That list is read as look says:
+// each page has two minutes, and all of them ten together.
 func (c *Client) CreateKey(ctx context.Context, vault string, spec KeySpec) (Item, error) {
 	if err := CheckKey(spec); err != nil {
 		return Item{}, err
@@ -79,7 +80,7 @@ func (c *Client) CreateKey(ctx context.Context, vault string, spec KeySpec) (Ite
 		unread = p.Value == nil || len(items) != len(p.Value)
 		return items
 	})
-	reading, cancel := context.WithTimeout(ctx, patience)
+	reading, cancel := look(ctx)
 	defer cancel()
 	for versions.More() {
 		page, err := versions.Next(reading)
@@ -87,7 +88,7 @@ func (c *Client) CreateKey(ctx context.Context, vault string, spec KeySpec) (Ite
 			break
 		}
 		if err != nil {
-			return Item{}, late(reading, err)
+			return Item{}, err
 		}
 		if unread {
 			return Item{}, &finding{Intercepted, "what came back for the versions of " + spec.Name + " is not a list as Azure sends it, so the key was not made"}

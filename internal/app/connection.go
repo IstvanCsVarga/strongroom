@@ -22,8 +22,10 @@ type connection struct {
 	session *auth.Session
 	azure   *azure.Client
 
-	// listing is full while Azure is asked for its list of vaults: see turn.
-	listing chan struct{}
+	// ctx is over when the session is, and leave ends it. What the session
+	// reads for all its calls is read with it: see readVaults.
+	ctx   context.Context
+	leave context.CancelFunc
 
 	creating   sync.Mutex // held while secrets are copied to another vault or imported from a file, and while several are deleted or switched
 	comparing  sync.Mutex // held while the values of two vaults are compared
@@ -31,6 +33,8 @@ type connection struct {
 	allowing   sync.Mutex // held from the look at the user's access policy until Azure has answered to its change
 
 	mu       sync.Mutex
+	listing  *listing // the read of Azure's list of vaults that is on its way, if one is
+	wanted   *listing // the read after that one, if a call waits for it
 	vaults   []azure.Vault
 	seen     map[string]bool                // every vault that was ever listed
 	open     map[string]*openList           // by vault and kind
@@ -43,7 +47,7 @@ type connection struct {
 	far      Progress                       // of a copy, an import or a change to several secrets: how far that has come
 	doing    string                         // what happens to those secrets, in a word: copied, imported, deleted or switched off
 	each     string                         // and what one of them is then: created, deleted or switched off
-	stop     bool                           // the user wants that to end
+	stop     chan struct{}                  // closed when the user wants that to end
 	read     Progress                       // of a comparison of values: how far that has come
 	roles    map[string]offered             // by handle: the roles that the window may ask to activate
 }
@@ -54,11 +58,25 @@ type openList struct {
 	next string // stands for the page to get next; empty while getting one
 }
 
+// errOver is what a call hears that has waited for the list of a session
+// that is over: the user has signed out, signed in again or gone to another
+// tenant since.
+var errOver = errors.New("you have signed in again or signed out since")
+
+// listing is one read of Azure's list of vaults. When it has ended, done is
+// closed, and it has the list or the reason why there is none.
+type listing struct {
+	done   chan struct{}
+	vaults []azure.Vault
+	err    error
+}
+
 func newConnection(s *auth.Session, client *http.Client) *connection {
 	c := &connection{
-		session: s, azure: azure.New(s.Credential(), client), listing: make(chan struct{}, 1),
+		session: s, azure: azure.New(s.Credential(), client),
 		seen: map[string]bool{}, open: map[string]*openList{}, texts: map[string]map[string][]string{}, roles: map[string]offered{},
 	}
+	c.ctx, c.leave = context.WithCancel(context.Background())
 	c.azure.Tenant = s.Tenant
 	return c
 }
@@ -80,65 +98,162 @@ func (c *connection) remember(old *connection) {
 	}
 }
 
-func (c *connection) listVaults(ctx context.Context) ([]azure.Vault, error) {
-	if err := c.turn(ctx); err != nil {
-		return nil, err
-	}
-	defer func() { <-c.listing }()
-	return c.updateVaults(ctx)
-}
-
-// turn waits until no other call asks Azure for its list of vaults, and takes
-// c.listing. Whoever has it gives it back when Azure has answered. That can
-// take as long as the other call waits, so this one waits no longer than it
-// would for the list itself: until it is given up, and with a context from
-// azure.ForChange for two minutes. The other call goes on reading.
-func (c *connection) turn(ctx context.Context) error {
-	return azure.Wait(ctx, func(ctx context.Context) error {
-		select {
-		case c.listing <- struct{}{}:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	})
-}
-
-// updateVaults needs c.listing.
-func (c *connection) updateVaults(ctx context.Context) ([]azure.Vault, error) {
-	vaults, err := c.azure.Vaults(ctx)
-	if err != nil {
-		return nil, err
-	}
+// listVaults returns Azure's list of vaults, from a read that began after the
+// call came. A list that is on its way then can be older than what the call
+// asks about, so the call waits for the next read, with every other call that
+// does.
+//
+// The session reads the list, and no call: one read at a time, see
+// readVaults. A call that is given up only stops waiting, and a change waits
+// two minutes at most: see ended.
+func (c *connection) listVaults(ctx context.Context) (vaults []azure.Vault, err error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.vaults = vaults
-	for _, v := range vaults {
-		c.seen[strings.ToLower(v.Name)] = true
+	l := c.wanted
+	if l == nil {
+		l = &listing{done: make(chan struct{})}
+		if c.listing == nil {
+			c.listing = l
+			go c.readVaults(l)
+		} else {
+			c.wanted = l
+		}
 	}
-	return vaults, nil
+	c.mu.Unlock()
+	err = azure.Wait(ctx, func(ctx context.Context) error {
+		vaults, err = c.await(ctx, l)
+		return err
+	})
+	return vaults, err
 }
 
-// lists tells whether Azure has listed the vault, now or before. If not, the
-// vault may be new, or the first list is still on its way.
+// ended waits until the read has ended. It has an error if the call is given
+// up before that, or the session ends. So it has if the user stops the copy,
+// the import or the change of several secrets that waits: that one waits no
+// longer, and the read goes on.
+//
+// The read has an end of its own, but nothing here relies on it: a request
+// can stay away for longer than its two minutes, because what gets its token
+// does not always heed that it was given up. So whoever calls this for a
+// change does it inside azure.Wait, which gives all the waiting of the call
+// two minutes.
+func (c *connection) ended(ctx context.Context, l *listing) error {
+	select {
+	case <-l.done:
+		return nil
+	case <-c.ctx.Done():
+		return azure.Unsent(ctx, errOver)
+	case <-azure.Stopped(ctx):
+		return azure.ErrStopped
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// await returns what the read has brought when it has ended, or the error of
+// ended. A call with a context from azure.ForChange hears as well that its
+// change was not sent, if no list has come.
+func (c *connection) await(ctx context.Context, l *listing) ([]azure.Vault, error) {
+	if err := c.ended(ctx, l); err != nil {
+		return nil, err
+	}
+	return l.vaults, azure.Unsent(ctx, l.err)
+}
+
+// readVaults asks Azure for its list of vaults, and once more for as long as
+// a call waits for the read after this one. No call can end it. It ends by
+// itself, because each page has two minutes and the list has an end, as
+// azure.Vaults says. What it brings is kept for the session, whoever still
+// waits for it.
+//
+// If Azure sends no list, the calls that wait for the next read still get
+// that one: they came after this read began, and it is not the answer to
+// them. None of them waits for good for it, see ended.
+//
+// A read ends with its session, and what still comes for one that is over
+// is not kept.
+func (c *connection) readVaults(l *listing) {
+	for l != nil {
+		if c.ctx.Err() == nil { // Azure is asked for nothing for a session that is over
+			l.vaults, l.err = c.ask()
+		}
+		c.mu.Lock()
+		if c.ctx.Err() != nil {
+			l.vaults, l.err = nil, errOver
+		}
+		if l.err == nil {
+			c.vaults = l.vaults
+			for _, v := range l.vaults {
+				c.seen[strings.ToLower(v.Name)] = true
+			}
+		}
+		close(l.done)
+		l = c.wanted
+		c.listing, c.wanted = l, nil
+		c.mu.Unlock()
+	}
+}
+
+// errFailed is what a call hears that has waited for a read which a panic
+// has ended. What the panic says can be anything, so it is not passed on.
+var errFailed = errors.New("Strongroom failed while it read Azure's list of your vaults")
+
+// ask asks Azure for its list of vaults. No call of the window runs this, so
+// nothing else would catch a panic in it, and Strongroom would end. Here it
+// ends the read, as it would end the call.
+func (c *connection) ask() (vaults []azure.Vault, err error) {
+	defer func() {
+		if recover() != nil {
+			vaults, err = nil, errFailed
+		}
+	}()
+	return c.azure.Vaults(c.ctx)
+}
+
+// lists tells whether Azure has listed the vault, now or before. A list that
+// is on its way may have it, and that is enough for a yes. A no is from a
+// list that Azure was asked for after the call came, and so is the error
+// that says that nobody knows. The read that is on its way once the call has
+// waited for the one before it is such a one, as is the one that began while
+// the call looked: the call takes it, and only if there is none it has the
+// session read. A vault that Azure has listed stays listed, whatever becomes
+// of a read after that.
 func (c *connection) lists(ctx context.Context, vault string) (bool, error) {
 	seen := func() bool {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		return c.seen[strings.ToLower(vault)]
 	}
+	// The two minutes of a change are for both waits together.
+	err := azure.Wait(ctx, func(ctx context.Context) error {
+		c.mu.Lock()
+		l := c.listing
+		c.mu.Unlock()
+		if l != nil && !seen() {
+			// Only a yes can come from a read that began before the call, so
+			// what went wrong with it is not the answer to the call. The call
+			// goes on when that read has ended, and not before: only then
+			// the read that is on its way began after the call came.
+			if err := c.ended(ctx, l); err != nil {
+				return err
+			}
+		}
+		if seen() {
+			return nil
+		}
+		c.mu.Lock()
+		if l = c.listing; l == nil {
+			l = &listing{done: make(chan struct{})}
+			c.listing = l
+			go c.readVaults(l)
+		}
+		c.mu.Unlock()
+		_, err := c.await(ctx, l)
+		return err
+	})
 	if seen() {
 		return true, nil
 	}
-	if err := c.turn(ctx); err != nil {
-		return false, err
-	}
-	defer func() { <-c.listing }()
-	if seen() {
-		return true, nil
-	}
-	_, err := c.updateVaults(ctx)
-	return seen(), err
+	return false, err
 }
 
 // listed finds a vault in the latest list.

@@ -49,19 +49,22 @@ func (s *Service) ImportSecrets(ctx context.Context, vault string) (*Imported, e
 	if err != nil {
 		return nil, err
 	}
-	if err := c.begin("imported", "created"); err != nil {
+	ctx, err = c.begin(ctx, "imported", "created")
+	if err != nil {
 		return nil, s.fail(c, err)
 	}
 	defer c.end()
 	// Nobody can give up on an import. So if the session has to ask Azure for
-	// its list of vaults first, each page of that list has two minutes. The
-	// list has an end as well, for whoever reads it: see azure.Vaults.
-	if err := s.may(azure.ForChange(ctx), c, vault); err != nil || s.o.OpenPath == nil {
-		return nil, err
-	}
-	// Whoever has stopped it meanwhile is not asked for a file either.
+	// its list of vaults first, the import waits two minutes at most for that:
+	// see azure.Wait.
+	err = s.may(azure.ForChange(ctx), c, vault)
+	// Whoever has stopped it meanwhile waits for no list, and is not asked for
+	// a file either.
 	if c.ends(0, 0) {
 		return nil, nil
+	}
+	if err != nil || s.o.OpenPath == nil {
+		return nil, err
 	}
 	path, err := s.openPath(ctx, c, "Import secrets into "+vault, ".csv")
 	if err != nil || path == "" {
@@ -75,15 +78,16 @@ func (s *Service) ImportSecrets(ctx context.Context, vault string) (*Imported, e
 	// Nobody can give up on an import, so these lists have an end of their own.
 	taken, deleted := map[string]bool{}, map[string]bool{}
 	all, err := c.azure.Secrets(ctx, vault)
+	// A stop is looked at between two lists and between two pages of each, so
+	// that nobody waits for the rest.
+	if c.ends(0, 0) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, s.fail(c, err)
 	}
 	for _, i := range all {
 		taken[strings.ToLower(i.Name)] = true
-	}
-	// A stop is looked at between two lists, so that nobody waits for both.
-	if c.ends(0, 0) {
-		return nil, nil
 	}
 	// Not every vault has these, and Azure would refuse the names anyway. A
 	// vault that does not answer is another matter, and so is a list that
@@ -150,6 +154,12 @@ func (s *Service) ImportSecrets(ctx context.Context, vault string) (*Imported, e
 		s.sending.Add(1)
 		_, err := c.azure.CreateSecret(ctx, vault, e.name, e.value, azure.Properties{Enabled: true, ContentType: e.contentType})
 		s.sending.Add(-1)
+		// A stop between two pages of the look whether the name is free:
+		// nothing was sent for this one.
+		if errors.Is(err, azure.ErrStopped) {
+			done.Rest = fresh[n:]
+			break
+		}
 		p := s.explain(c, err, "")
 		switch {
 		case p == nil:

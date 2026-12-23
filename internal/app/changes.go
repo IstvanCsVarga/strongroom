@@ -102,9 +102,8 @@ func (s *Service) AllowVault(ctx context.Context, vault string) (bool, error) {
 	if err := azure.CheckVault(vault); err != nil {
 		return false, s.fail(c, err)
 	}
-	// The window does not give up on this, and whoever reads Azure's list of
-	// vaults keeps every other call of the session from it. So each page of
-	// that list has two minutes here, as before a change.
+	// The window does not give up on this, as on many a change. So it waits
+	// as a change does: two minutes at most for Azure's list of vaults.
 	listed, err := s.allowed(azure.ForChange(ctx), c, vault)
 	if listed {
 		return true, nil
@@ -134,9 +133,9 @@ func (s *Service) allowed(ctx context.Context, c *connection, vault string) (boo
 // so a script could otherwise send a secret to a vault of its own.
 //
 // Whether the window may can take Azure's list of vaults, if the session has
-// none yet. The window does not give up on every change, so what changes
-// something asks with a context from azure.ForChange: each page of that list
-// has two minutes then, and the change ends if they are over.
+// none yet. The window does not give up on every change. So what changes
+// something asks with a context from azure.ForChange: it waits two minutes at
+// most for that list, and hears then that it was not sent.
 func (s *Service) with(ctx context.Context, vault string) (*connection, error) {
 	c, err := s.current()
 	if err != nil {
@@ -160,13 +159,24 @@ func (s *Service) may(ctx context.Context, c *connection, vault string) error {
 	return s.fail(c, err)
 }
 
-// withListed is for changes to the vault itself, which need to know where it is.
+// withListed is for changes to the vault itself, which need to know where it
+// is. Azure's list says that. Whoever has opened the vault before has got
+// here without a list, so the session may have none yet, or none with the
+// vault. Then the call waits as lists says. That Azure does not list the
+// vault is said only after a whole list without it, and where no list has
+// come the call hears that.
 func (s *Service) withListed(ctx context.Context, vault string) (*connection, azure.Vault, error) {
 	c, err := s.with(ctx, vault)
 	if err != nil {
 		return nil, azure.Vault{}, err
 	}
 	v, ok := c.listed(vault)
+	if !ok {
+		if _, err := c.lists(ctx, vault); err != nil {
+			return nil, v, s.fail(c, err)
+		}
+		v, ok = c.listed(vault)
+	}
 	if !ok {
 		return nil, v, s.fail(c, fmt.Errorf("Azure does not list %q among your vaults, so Strongroom cannot change it", vault))
 	}

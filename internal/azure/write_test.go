@@ -2251,9 +2251,10 @@ func (u *unhurried) RoundTrip(r *http.Request) (*http.Response, error) {
 // What is looked at before a change is the list of all versions of the thing,
 // and that can have more pages than a few, with an Azure that is slow or busy
 // over each of them. So the two minutes of such a look are for each page. A
-// list whose pages all come is read to its end, however long that takes, and
-// the change goes on: trying again would take as long. A page that does not
-// come still ends the look two minutes later, and nothing is sent.
+// list whose pages all come is read to its end, which can take more than two
+// minutes, and the change goes on: trying again would take as long. A page
+// that does not come still ends the look two minutes later, and nothing is
+// sent.
 func TestALookAtManyVersionsHasTwoMinutesForEachPage(t *testing.T) {
 	const many = 700 // 28 pages
 	id := func(n int) string { return fmt.Sprintf("%032x", n) }
@@ -2330,6 +2331,157 @@ func TestALookAtManyVersionsHasTwoMinutesForEachPage(t *testing.T) {
 						t.Errorf("got %+v, and sent %v", p, az.wrote)
 					case took != time.Duration(az.stuck-1)*az.each+2*time.Minute:
 						t.Errorf("it ended after %v, want 2 minutes after page %d was asked for", took, az.stuck)
+					}
+				})
+			})
+		}
+	}
+}
+
+// endlessly is an Azure whose lists of versions and of what is deleted have
+// a page a second, and always a next one.
+type endlessly struct {
+	*fakeazure.Azure
+	pages int
+	wrote []string
+}
+
+func (e *endlessly) RoundTrip(r *http.Request) (*http.Response, error) {
+	if writes(r) {
+		e.wrote = append(e.wrote, r.Method+" "+r.URL.Path)
+	}
+	if r.Header.Get("Authorization") == "" || !strings.HasSuffix(r.URL.Path, "/versions") && !strings.HasPrefix(r.URL.Path, "/deleted") {
+		return e.Azure.RoundTrip(r)
+	}
+	select {
+	case <-time.After(time.Second):
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	}
+	e.pages++
+	return answer(http.StatusOK, "application/json", `{"value":[],"nextLink":"https://myvault.vault.azure.net`+r.URL.Path+`?api-version=7.5&$skiptoken=`+strconv.Itoa(e.pages)+`"}`)(), nil
+}
+
+// Nobody can stop the change of one thing. Each page of what is looked at
+// before it has two minutes, and the list has a last page that it may have,
+// but that is forty thousand pages: a list whose pages keep coming in time
+// would keep the change for half a day. So all the pages of such a look have
+// ten minutes together. Then it ends as it does after a page that did not
+// come, and nothing is sent.
+func TestALookWhosePagesKeepComingHasAnEnd(t *testing.T) {
+	for name, look := range map[string]func(context.Context, *Client) error{
+		"Changeable": func(ctx context.Context, c *Client) error { return c.Changeable(ctx, "myvault", "a") },
+		"Deletable": func(ctx context.Context, c *Client) error {
+			_, err := c.Deletable(ctx, "myvault", "a")
+			return err
+		},
+		"Enable":       func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", inList("a"), false) },
+		"DeleteListed": func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", inList("a")) },
+		"DeletableKey": func(ctx context.Context, c *Client) error {
+			_, err := c.DeletableKey(ctx, "myvault", "k")
+			return err
+		},
+		"DeletableCertificate": func(ctx context.Context, c *Client) error {
+			_, err := c.DeletableCertificate(ctx, "myvault", "cert")
+			return err
+		},
+		"Purge": func(ctx context.Context, c *Client) error { return c.Purge(ctx, "myvault", Secret, "a", DeletedItem{}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				az := &endlessly{Azure: fakeazure.New(vault("myvault"))}
+				from := time.Now()
+				err := look(t.Context(), New(&fakeCredential{}, egress.New(az)))
+				took := time.Since(from).Truncate(time.Second)
+				if p := Explain(err); p == nil || p.Reason != Unreachable || p.Message != "Azure did not answer in time, so the change was not sent" || len(az.wrote) != 0 {
+					t.Errorf("got %+v, and sent %v", p, az.wrote)
+				}
+				if took != 10*time.Minute {
+					t.Errorf("it ended after %v and %d pages, want 10 minutes", took, az.pages)
+				}
+			})
+		})
+	}
+}
+
+// emptily is an Azure whose list of the versions of the name new has empty
+// pages, each after five seconds.
+type emptily struct {
+	*fakeazure.Azure
+	last  int // the page that names no next one, if any
+	stuck int // the page that never comes, if any
+	pages int
+	wrote []string
+}
+
+func (e *emptily) RoundTrip(r *http.Request) (*http.Response, error) {
+	if writes(r) {
+		e.wrote = append(e.wrote, r.Method+" "+r.URL.Path)
+	}
+	if r.Header.Get("Authorization") == "" || !strings.HasSuffix(r.URL.Path, "/new/versions") {
+		return e.Azure.RoundTrip(r)
+	}
+	e.pages++
+	wait := time.After(5 * time.Second)
+	if e.pages == e.stuck {
+		wait = nil
+	}
+	select {
+	case <-wait:
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	}
+	next := `"https://myvault.vault.azure.net` + r.URL.Path + `?api-version=7.5&$skiptoken=` + strconv.Itoa(e.pages) + `"`
+	if e.pages == e.last {
+		next = "null"
+	}
+	return answer(http.StatusOK, "application/json", `{"value":[],"nextLink":`+next+`}`)(), nil
+}
+
+// Whether a name is free is a list as well: the versions of that name, which
+// Azure can send in pages that have nothing. It is read as the versions of a
+// thing are before a change: each page has two minutes, and all of them ten
+// together. So a list whose pages all come is read to its end, and the thing
+// is made. A page that does not come ends the look two minutes later, pages
+// that keep coming end it after ten, and nothing is sent then.
+func TestTheLookForAFreeNameHasTwoMinutesForEachPage(t *testing.T) {
+	item := func(_ Item, err error) error { return err }
+	for name, make := range map[string]func(context.Context, *Client) error{
+		"CreateSecret": func(ctx context.Context, c *Client) error {
+			return item(c.CreateSecret(ctx, "myvault", "new", "hunter2", Properties{Enabled: true}))
+		},
+		"CopySecret": func(ctx context.Context, c *Client) error {
+			return item(c.CopySecret(ctx, "myvault", "a", "myvault", "new"))
+		},
+		"CreateKey":         keyChanges["CreateKey"].do,
+		"CreateCertificate": keyChanges["CreateCertificate"].do,
+		"ImportCertificate": keyChanges["ImportCertificate"].do,
+	} {
+		for how, az := range map[string]emptily{
+			"thirty pages, and the last": {last: 30},
+			"a page that does not come":  {stuck: 3},
+			"pages that keep coming":     {},
+		} {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					v := vault("myvault")
+					v.Secrets = []*fakeazure.Object{secret("a")}
+					az.Azure = fakeazure.New(v)
+					from := time.Now()
+					err := make(t.Context(), New(&fakeCredential{}, egress.New(&az)))
+					took := time.Since(from).Truncate(time.Second)
+					late := Explain(err) != nil && Explain(err).Reason == Unreachable && Explain(err).Message == "Azure did not answer in time, so the change was not sent" && len(az.wrote) == 0
+					switch {
+					case az.last > 0:
+						if err != nil || len(az.wrote) != 1 || took < 150*time.Second {
+							t.Errorf("got %+v after %v and %d pages, and sent %v", Explain(err), took, az.pages, az.wrote)
+						}
+					case !late:
+						t.Errorf("got %+v, and sent %v", Explain(err), az.wrote)
+					case az.stuck > 0 && took != 2*time.Minute+10*time.Second:
+						t.Errorf("it ended after %v, want 2 minutes after page %d was asked for", took, az.stuck)
+					case az.stuck == 0 && took != 10*time.Minute:
+						t.Errorf("it ended after %v and %d pages, want 10 minutes", took, az.pages)
 					}
 				})
 			})
@@ -2467,8 +2619,8 @@ func TestAReadForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 // that gets new secrets, and a copy reads which vaults Azure lists. Nobody can
 // give up on any of these, so a page of such a list that stalls has the same
 // end. A long list that is only slow is read to its end: the two minutes are
-// for each page. The window can give up on the lists that it reads itself, and
-// no change waits for them, so those have no such end.
+// for each page. The window can give up on the lists of a vault that it reads
+// itself, and no change waits for them, so those have no such end.
 func TestAListForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 	// 60 secrets, as many deleted ones and four vaults: three pages of each or more.
 	many := func() *fakeazure.Azure {
@@ -2501,12 +2653,9 @@ func TestAListForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 			return len(got), err
 		}},
 		"the vaults": {"/providers/Microsoft.ResourceGraph/resources", 4, func(ctx context.Context, c *Client) (int, error) {
-			got, err := c.Vaults(ForChange(ctx))
-			return len(got), err
-		}, func(ctx context.Context, c *Client) (int, error) {
 			got, err := c.Vaults(ctx)
-			return len(got), err
-		}},
+			return len(got), Unsent(ForChange(ctx), err)
+		}, nil},
 	} {
 		// stuck is an Azure whose answer with this page of the list never ends.
 		stuck := func(page int) *losing {
@@ -2585,6 +2734,39 @@ func TestAListForAChangeWhoseAnswerNeverEnds(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A session reads Azure's list of vaults once for every call that waits for
+// it, and a call that is given up does not end that read. So it ends by
+// itself, whether a change waits for it or not: each page has two minutes.
+// After them the window hears that Azure did not answer, and nothing about a
+// change.
+func TestTheListOfVaultsHasAnEndWithoutAChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		az := &losing{Azure: fakeazure.New(vault("myvault")), lost: func(*http.Request) bool { return false }}
+		az.stuck = func(r *http.Request) bool { return strings.Contains(r.URL.Path, "ResourceGraph") }
+		client := New(&fakeCredential{}, egress.New(az))
+		ctx, giveUp := context.WithCancel(t.Context())
+		defer giveUp()
+		start, ended := time.Now(), make(chan error, 1)
+		go func() {
+			_, err := client.Vaults(ctx)
+			ended <- err
+		}()
+		select {
+		case err := <-ended:
+			if p := Explain(Unsent(ctx, err)); p == nil || p.Reason != Unreachable || p.Message != "Azure did not answer in time" || Late(err) {
+				t.Errorf("got %+v from %T, want that Azure did not answer", p, err)
+			}
+			if took := time.Since(start).Truncate(time.Second); took != 2*time.Minute {
+				t.Errorf("it ended after %v, want 2 minutes", took)
+			}
+		case <-time.After(24 * time.Hour):
+			t.Error("it has not ended after a day")
+			giveUp()
+			<-ended
+		}
+	})
 }
 
 // Azure gets the value of a secret, and its no can repeat what it was sent,

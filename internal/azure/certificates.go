@@ -185,7 +185,8 @@ func (c *Client) CreateCertificate(ctx context.Context, vault string, spec Certi
 // certificate it is about. An answer without a list, or with an entry that
 // says nothing, does not tell that the name is free, so nothing is sent then,
 // and done says what was not: made or imported. The look has an end, as
-// everything has that is read before a change.
+// everything has that is read before a change: each page has two minutes,
+// and all of them ten together, as look says.
 func (v *vaultClient) free(ctx context.Context, vault, name, done string) error {
 	unread := false
 	versions := list("/certificates/"+name+"/versions", v.certificates.NewListCertificatePropertiesVersionsPager(name, nil), func(p azcertificates.ListCertificatePropertiesVersionsResponse) []Item {
@@ -193,7 +194,7 @@ func (v *vaultClient) free(ctx context.Context, vault, name, done string) error 
 		unread = p.Value == nil || len(items) != len(p.Value)
 		return items
 	})
-	reading, cancel := context.WithTimeout(ctx, patience)
+	reading, cancel := look(ctx)
 	defer cancel()
 	for versions.More() {
 		page, err := versions.Next(reading)
@@ -201,7 +202,7 @@ func (v *vaultClient) free(ctx context.Context, vault, name, done string) error 
 			break
 		}
 		if err != nil {
-			return late(reading, err)
+			return err
 		}
 		if unread {
 			return &finding{Intercepted, "what came back for the versions of " + name + " is not a list as Azure sends it, so the certificate was not " + done}

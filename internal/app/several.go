@@ -150,19 +150,22 @@ func (s *Service) several(ctx context.Context, vault string, names []string, how
 	if err != nil {
 		return nil, err
 	}
-	if err := c.begin(how.doing, how.doing); err != nil {
+	ctx, err = c.begin(ctx, how.doing, how.doing)
+	if err != nil {
 		return nil, s.fail(c, err)
 	}
 	defer c.end()
 	// Nobody can give up on this. So if the session has to ask Azure for its
-	// list of vaults first, each page of that list has two minutes. The list
-	// has an end as well, for whoever reads it: see azure.Vaults.
-	if err := s.may(azure.ForChange(ctx), c, vault); err != nil {
-		return nil, err
-	}
-	// Whoever has stopped it meanwhile does not wait for the list of the vault.
+	// list of vaults first, it waits two minutes at most for that: see
+	// azure.Wait.
+	err = s.may(azure.ForChange(ctx), c, vault)
+	// Whoever has stopped it meanwhile waits for no list: a stop ends that
+	// wait, and it is looked at between two pages of the list of the vault.
 	if c.ends(0, 0) {
 		return nil, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	for _, name := range names {
 		if err := azure.CheckItem(name, ""); err != nil {
@@ -171,6 +174,9 @@ func (s *Service) several(ctx context.Context, vault string, names []string, how
 	}
 
 	left, can, err := c.sorted(ctx, vault, names, how.stays)
+	if errors.Is(err, azure.ErrStopped) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, s.fail(c, err)
 	}
@@ -193,12 +199,16 @@ func (s *Service) several(ctx context.Context, vault string, names []string, how
 	for _, i := range can {
 		asked[i.Name] = i
 	}
-	done, can, err := c.sorted(ctx, vault, names, how.stays)
+	done, now, err := c.sorted(ctx, vault, names, how.stays)
+	if errors.Is(err, azure.ErrStopped) { // as before the first secret: none was tried
+		left.Rest = namesOf(can)
+		return left, nil
+	}
 	if err != nil {
 		return nil, s.fail(c, err)
 	}
 	var todo []string
-	for _, i := range can {
+	for _, i := range now {
 		if was, ok := asked[i.Name]; ok && was.Created.Equal(i.Created) && was.Updated.Equal(i.Updated) && was.Enabled == i.Enabled && was.Recovery() == i.Recovery() {
 			todo = append(todo, i.Name)
 		} else {
@@ -217,6 +227,12 @@ func (s *Service) several(ctx context.Context, vault string, names []string, how
 		s.sending.Add(1)
 		err := how.sends(ctx, c.azure, asked[name])
 		s.sending.Add(-1)
+		// A stop between two pages of the look at it: nothing was sent for
+		// this one.
+		if errors.Is(err, azure.ErrStopped) {
+			done.Rest = todo[n:]
+			break
+		}
 		// A secret can have changed since the list was read, and a long run takes
 		// its time. Nobody has said yes to what it is by now.
 		var stays *azure.NotChanged

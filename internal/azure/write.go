@@ -35,7 +35,8 @@ type Properties struct {
 // Key Vault itself would add a version to the secret that is there. As for a
 // new key, an answer about the versions of the name that has no list, or an
 // entry that says nothing, does not tell that the name is free, so nothing is
-// sent then.
+// sent then. That list is read as look says: each page has two minutes, and
+// all of them ten together.
 func (c *Client) CreateSecret(ctx context.Context, vault, name, value string, p Properties) (Item, error) {
 	v, err := c.open(vault)
 	if err != nil {
@@ -50,7 +51,7 @@ func (c *Client) CreateSecret(ctx context.Context, vault, name, value string, p 
 		unread = p.Value == nil || len(items) != len(p.Value)
 		return items
 	})
-	reading, cancel := context.WithTimeout(ctx, patience)
+	reading, cancel := look(ctx)
 	defer cancel()
 	for versions.More() {
 		page, err := versions.Next(reading)
@@ -58,7 +59,7 @@ func (c *Client) CreateSecret(ctx context.Context, vault, name, value string, p 
 			break
 		}
 		if err != nil {
-			return Item{}, late(reading, err)
+			return Item{}, err
 		}
 		if unread {
 			return Item{}, &finding{Intercepted, "what came back for the versions of " + name + " is not a list as Azure sends it, so the secret was not made"}
@@ -246,7 +247,8 @@ func gone(vault, name string) error {
 }
 
 // patience is how long Azure has for a secret that is saved, and for each
-// thing that CreateSecret and CopySecret read before that. It answers within
+// thing that CreateSecret and CopySecret read before that: the value, and
+// each page of the list that tells whether the name is free. It answers within
 // seconds, and the connection gives up if no answer begins within a minute. But
 // an answer that has begun can stall, and nothing else would end that: a copy
 // and an import do not give up on a secret that is on its way, and they end
@@ -277,22 +279,72 @@ func Late(err error) bool { return errors.Is(err, errLate) }
 type forChangeKey struct{}
 
 // ForChange returns the context for the other lists that are read before
-// something changes: the vaults that Azure lists, which whatever changes
-// something may have to read first, and for a copy and an import the deleted
-// secrets of a vault. Nobody can give up on those either, so each page of a
-// list that is read with it has two minutes, as in Secrets. Whether the window
-// may open a vault is asked with it as well: the window does not give up on
-// that. So is the page of a vault's secrets that tells which address the
-// vault sees, before a rule for it goes into the firewall. The window's own
-// lists are read without it: the window can give up on them, and no change
-// waits for them.
+// something changes: for a copy and an import the deleted secrets of a vault.
+// Nobody can give up on those either, so each page of a list that is read
+// with it has two minutes, as in Secrets. So has the page of a vault's secrets
+// that tells which address the vault sees, before a rule for it goes into the
+// firewall. The window's own lists of a vault are read without it: the window
+// can give up on them, and no change waits for them.
+//
+// The vaults that Azure lists, which whatever changes something may have to
+// wait for first, have two minutes for each page whoever waits: see Vaults.
+// With this context a call waits two minutes at most for them, see Wait, and
+// Unsent tells it that its change was not sent.
 func ForChange(ctx context.Context) context.Context {
 	return context.WithValue(ctx, forChangeKey{}, true)
 }
 
-// inTime reads one page of a list. With a context from ForChange the page has
-// patience, and its error says so if that is over.
+// lookTime is how long all the pages of a list have together that is read
+// before one thing changes: the versions of a thing, what is deleted in a
+// vault, and whether a name is free. Nobody can stop such a change. Each page
+// has two minutes, and a list has a last page that it may have, but a list
+// whose pages keep coming in time would still keep the change for hours. At a
+// page a second, ten minutes are 15000 versions.
+const lookTime = 10 * time.Minute
+
+// look returns the context for such a list: ForChange, and lookTime for all
+// of it. After that the error of its next page is that Azure did not answer
+// in time, and nothing is sent.
+func look(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ForChange(ctx), lookTime)
+}
+
+// stopKey marks the context of what the user can stop.
+type stopKey struct{}
+
+// Stoppable returns the context for a copy, an import or a change of several
+// secrets, which the user can stop: stop is closed when they ask for an end.
+// A list that is read with it looks at that before each page, and reads no
+// other one then. Its error is ErrStopped. A page that is on its way is read,
+// and so is a change finished that is on its way: nothing but a list looks at
+// the stop.
+func Stoppable(ctx context.Context, stop <-chan struct{}) context.Context {
+	return context.WithValue(ctx, stopKey{}, stop)
+}
+
+// Stopped returns what tells that the user has asked for an end, and nil for
+// a context that is not from Stoppable.
+func Stopped(ctx context.Context) <-chan struct{} {
+	stop, _ := ctx.Value(stopKey{}).(<-chan struct{})
+	return stop
+}
+
+// ErrStopped is the error of a list that was not read to its end because the
+// user has asked for an end, see Stoppable. Nothing was sent that changes
+// anything. Nobody gets to read it.
+var ErrStopped = errors.New("stopped")
+
+// inTime reads one page of a list, or waits for a list as Wait says. With a
+// context from ForChange that has patience, and its error says so if that is
+// over. With one from Stoppable it reads nothing once the user has asked for
+// an end.
 func inTime[P any](ctx context.Context, read func(context.Context) (P, error)) (P, error) {
+	select {
+	case <-Stopped(ctx):
+		var none P
+		return none, ErrStopped
+	default:
+	}
 	if ctx.Value(forChangeKey{}) == nil {
 		return read(ctx)
 	}
@@ -441,13 +493,20 @@ func tags(now, from, to map[string]string) map[string]*string {
 	return all
 }
 
-// leftKey is where a change keeps whether it has left for Azure.
+// leftKey is where a change keeps what has become of its tries.
 type leftKey struct{}
 
+// tries is what a change keeps of its tries.
+type tries struct {
+	left bool // one has left for Azure
+	open bool // one that left did not get Azure's no, so it may have made the change
+}
+
 // watched returns the context for a request that changes something. From it,
-// unsure reads whether the request has left for Azure.
+// unsure reads whether the request has left for Azure. The SDK sends such a
+// request again if Azure is busy or does not answer.
 func watched(ctx context.Context) context.Context {
-	return context.WithValue(ctx, leftKey{}, new(bool))
+	return context.WithValue(ctx, leftKey{}, new(tries))
 }
 
 // onceKey marks the context of a change that Azure is to get once.
@@ -479,8 +538,8 @@ func (leaving) Do(r *policy.Request) (*http.Response, error) {
 	// whatever form that 401 comes. Azure's own was no try that has left: see
 	// tokenRefused. Any other can hide a change that was made, so a change
 	// from once does not leave a second time, and unsure says that nobody knows.
-	left, _ := r.Raw().Context().Value(leftKey{}).(*bool)
-	if left != nil && *left && r.Raw().Context().Value(onceKey{}) != nil {
+	tried, _ := r.Raw().Context().Value(leftKey{}).(*tries)
+	if tried != nil && tried.left && r.Raw().Context().Value(onceKey{}) != nil {
 		return nil, errSentOnce
 	}
 	resp, err := r.Next()
@@ -493,8 +552,14 @@ func (leaving) Do(r *policy.Request) (*http.Response, error) {
 	// SDK may try again, so this is about each try: one that has left stays so.
 	var elsewhere *egress.InterceptedError
 	away := errors.As(err, &elsewhere) && !errors.Is(err, egress.ErrWebPage)
-	if left != nil && r.Raw().Header.Get("Authorization") != "" && !away && !tokenRefused(resp, err) {
-		*left = true
+	if tried != nil && r.Raw().Header.Get("Authorization") != "" && !away && !tokenRefused(resp, err) {
+		tried.left = true
+		// Azure's no is about the try that it answers. Whatever else a try ends
+		// with leaves open whether Azure has made the change, and so it stays
+		// when the SDK tries again.
+		if err != nil || resp.StatusCode/100 != 4 || errorCode(runtime.NewResponseError(resp)) == "" {
+			tried.open = true
+		}
 	}
 	return resp, err
 }
@@ -516,13 +581,18 @@ func tokenRefused(resp *http.Response, err error) bool {
 // and so does what went wrong after Azure has refused a try for its token. If
 // the time of the change is over by then, as when its token does not come, it
 // is that Azure did not answer in time and that the change was not sent.
-// After that only Azure's no is as clear, which comes in the form of its errors.
+// After that only Azure's no is as clear, which comes in the form of its errors,
+// and only if every try that left before it got such a no as well: the SDK
+// sends a change from watched again, and Azure's no to a later try says
+// nothing about one before it. Azure's answer stays in the error then, for
+// whoever takes one of its codes for more than a no.
 // Everything else may hide a change that was made. A proxy can pass a change on
 // and keep what Azure says about it, and HTTP/2 can give up an answer that has
 // begun. What comes back can hold a secret, so the error quotes Azure's errors
 // and those of the network, and nothing else.
 func unsure(ctx context.Context, err error) error {
-	if left, _ := ctx.Value(leftKey{}).(*bool); err == nil || left == nil || !*left {
+	tried, _ := ctx.Value(leftKey{}).(*tries)
+	if err == nil || tried == nil || !tried.left {
 		return late(ctx, err)
 	}
 	p := Explain(err)
@@ -535,8 +605,10 @@ func unsure(ctx context.Context, err error) error {
 		message, network = p.Message, true
 	case errors.As(err, &answer) && errorCode(err) == "":
 		message, network = "the answer was "+inWords(answer.StatusCode), answer.StatusCode/100 == 4
-	case answer != nil && answer.StatusCode/100 == 4:
+	case answer != nil && answer.StatusCode/100 == 4 && !tried.open:
 		return err // Azure's no
+	case answer != nil && answer.StatusCode/100 == 4:
+		return errors.Join(&finding{Unsure, "the change was sent more than once, and Azure's no is only about the last time: " + p.Message}, err)
 	case answer != nil, p.Reason == Unreachable:
 		message = p.Message
 	}

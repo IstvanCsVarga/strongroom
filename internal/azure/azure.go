@@ -99,45 +99,72 @@ const vaultQuery = `resources
 // on and on from keeping Strongroom, and a change that waits for the list.
 const maxVaultPages = 1000
 
+// These are what Vaults says where Azure has answered, and what has come is
+// no list of the vaults, or none in time. Unsent adds what that means for a
+// change that has waited for it.
+var (
+	errNoAnswer = &finding{Unreachable, "Azure did not answer in time"}
+	errNoList   = &finding{Intercepted, "what came back for the list of your vaults is not a list as Azure sends it"}
+	errPart     = &finding{Other, "Azure sent only a part of the list of your vaults, and no way to read the rest"}
+	errNoEnd    = &finding{Other, "Azure's list of your vaults did not end"}
+)
+
 // Vaults lists every vault in the tenant that the user can see, by name. Azure
 // leaves out vaults where the user has only data roles, such as Key Vault
-// Secrets User. With a context from ForChange each page of the list has two
-// minutes. The list has maxVaultPages pages at most.
+// Secrets User.
+//
+// A session reads this list for all its calls that wait for it, and a call
+// that is given up does not end the read. So the read ends by itself: each
+// page of the list has two minutes, and the list has maxVaultPages pages at
+// most.
 //
 // Whoever gets the list goes by the vaults that it has and by those that it
 // does not have. So it is all of the list or an error. A page without a list
 // is no empty one. At the end of the list, where Azure names no next page, the
 // number of rows decides: Azure says with each page how many rows there are
 // in all, and the list is a part if fewer have come in all its pages, counted
-// as Azure sent them. Azure also says of a page whether it was cut short, and
+// as Azure sent them. A vault that comes twice has come once, and the list has
+// it once: Azure's rows are told apart by their ID, and the second row is not
+// the vault that is missing. Azure also says of a page whether it was cut short, and
 // by Microsoft's text on paging it can say so of one that has all there is. So
 // that word decides only where the number is missing: the list is whole then
 // if the word is "false", and an answer with neither is not Azure's.
 //
 // A row whose name cannot be a vault's is left out, and an empty list is the
 // list of somebody who has no vault.
+//
+// The error is for all those calls as well, so Azure's no comes as Strongroom
+// has sorted it. Every other error is what it was: who has to sign in is told
+// by its type.
 func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 	graph, err := armresourcegraph.NewClient(c.cred, c.armOptions())
 	if err != nil {
 		return nil, err
 	}
-	// A change that waits for the list hears that it was not sent.
-	forChange := ""
-	if ctx.Value(forChangeKey{}) != nil {
-		forChange = ", so the change was not sent"
-	}
 	vaults, sent := []Vault{}, int64(0) // sent counts the rows as they came
+	came := map[string]bool{}           // the IDs of those rows
 	options := &armresourcegraph.QueryRequestOptions{ResultFormat: new(armresourcegraph.ResultFormatObjectArray)}
 	for pages := 1; ; pages++ {
-		page, err := inTime(ctx, func(ctx context.Context) (armresourcegraph.ClientResourcesResponse, error) {
-			return graph.Resources(ctx, armresourcegraph.QueryRequest{Query: new(vaultQuery), Options: options}, nil)
-		})
+		page, err := func() (armresourcegraph.ClientResourcesResponse, error) {
+			ctx, cancel := context.WithTimeout(ctx, patience)
+			defer cancel()
+			page, err := graph.Resources(ctx, armresourcegraph.QueryRequest{Query: new(vaultQuery), Options: options}, nil)
+			if err != nil && ctx.Err() == context.DeadlineExceeded {
+				err = errNoAnswer
+			}
+			return page, err
+		}()
+		// Every call that waits for this list asks what went wrong, and the
+		// SDK's error reads Azure's answer again each time it is asked. That is
+		// not for many at once, so the answer is sorted here, once.
+		if refused := (*azcore.ResponseError)(nil); errors.As(err, &refused) {
+			return nil, &retold{*explainResponse(refused)}
+		}
 		if err != nil {
 			return nil, err
 		}
-		noList := &finding{Intercepted, "what came back for the list of your vaults is not a list as Azure sends it" + forChange}
 		if page.Data == nil {
-			return nil, noList
+			return nil, errNoList
 		}
 		raw, err := json.Marshal(page.Data)
 		if err != nil {
@@ -147,8 +174,14 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 		if err := json.Unmarshal(raw, &rows); err != nil {
 			return nil, fmt.Errorf("could not read the list of vaults: %w", err)
 		}
-		sent += int64(len(rows))
 		for _, v := range rows {
+			if id := strings.ToLower(v.ID); id != "" { // Azure does not go by the case of an ID
+				if came[id] {
+					continue
+				}
+				came[id] = true
+			}
+			sent++
 			if _, err := vaultURL(v.Name); err != nil {
 				continue
 			}
@@ -158,14 +191,14 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 		if page.SkipToken == nil || *page.SkipToken == "" {
 			switch total, cut := page.TotalRecords, value(page.ResultTruncated); {
 			case total != nil && sent < *total, total == nil && cut == armresourcegraph.ResultTruncatedTrue:
-				return nil, errors.New("Azure sent only a part of the list of your vaults, and no way to read the rest" + forChange)
+				return nil, errPart
 			case total == nil && cut != armresourcegraph.ResultTruncatedFalse:
-				return nil, noList
+				return nil, errNoList
 			}
 			break
 		}
 		if pages == maxVaultPages {
-			return nil, errors.New("Azure's list of your vaults did not end" + forChange)
+			return nil, errNoEnd
 		}
 		options.SkipToken = page.SkipToken
 	}
@@ -175,10 +208,34 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 	return vaults, nil
 }
 
-// Wait is for a call that needs a list while another call reads it, and waits
-// for that one first. With a context from ForChange the wait has two minutes,
-// as a page of the list has, and its error says so if they are over: the list
-// has not come in time then either.
+// Unsent is for the reason why a list of the vaults has not come, and a call
+// that has waited for that list with a context from ForChange. Whatever the
+// reason is, the call hears as well that its change was not sent, and the
+// reason stays what it was. Only an error that tells who has to sign in goes
+// back as it is: the window goes by what it is, as after every other change.
+func Unsent(ctx context.Context, err error) error {
+	if err == nil || ctx.Value(forChangeKey{}) == nil {
+		return err
+	}
+	if need, other := (*auth.SignInRequiredError)(nil), (*auth.OtherUserError)(nil); errors.As(err, &need) || errors.As(err, &other) || errors.Is(err, auth.ErrNoCLI) {
+		return err
+	}
+	switch none, _ := err.(*finding); {
+	case none == errNoAnswer:
+		return errLate // which says the same, and Late knows it
+	case none != nil: // Strongroom's own words
+		return &finding{none.reason, none.message + ", so the change was not sent"}
+	}
+	p := *Explain(err)
+	p.Message = "Azure's list of your vaults did not come, so the change was not sent: " + p.Message
+	return &retold{p}
+}
+
+// Wait is for a call that waits for the list of vaults that its session
+// reads. With a context from ForChange all of that waiting has two minutes,
+// whatever becomes of the read, and the error says so if they are over: no
+// list has come in time then, and nothing was sent. The two minutes are not
+// for each page, as they are for the read: the call does not read.
 func Wait(ctx context.Context, wait func(context.Context) error) error {
 	_, err := inTime(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, wait(ctx) })
 	return err
