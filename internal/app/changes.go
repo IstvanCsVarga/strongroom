@@ -161,21 +161,19 @@ func (s *Service) may(ctx context.Context, c *connection, vault string) error {
 
 // withListed is for changes to the vault itself, which need to know where it
 // is. Azure's list says that. Whoever has opened the vault before has got
-// here without a list, so the session may have none yet, or none with the
-// vault. Then the call waits as lists says. That Azure does not list the
-// vault is said only after a whole list without it, and where no list has
-// come the call hears that.
+// here without a list, and so has whoever asks about a vault that Azure has
+// listed once: the session may have no list yet, or its latest one may lack
+// the vault. Then the call waits as where says. That Azure does not list the
+// vault is said only after a whole list without it that Azure was asked for
+// after the call came, and where no list has come the call hears that.
 func (s *Service) withListed(ctx context.Context, vault string) (*connection, azure.Vault, error) {
 	c, err := s.with(ctx, vault)
 	if err != nil {
 		return nil, azure.Vault{}, err
 	}
-	v, ok := c.listed(vault)
-	if !ok {
-		if _, err := c.lists(ctx, vault); err != nil {
-			return nil, v, s.fail(c, err)
-		}
-		v, ok = c.listed(vault)
+	v, ok, err := c.where(ctx, vault)
+	if err != nil {
+		return nil, v, s.fail(c, err)
 	}
 	if !ok {
 		return nil, v, s.fail(c, fmt.Errorf("Azure does not list %q among your vaults, so Strongroom cannot change it", vault))

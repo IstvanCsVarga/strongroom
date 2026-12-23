@@ -806,6 +806,63 @@ func TestAChangeToAVaultThatWasOpenedBefore(t *testing.T) {
 	}
 }
 
+// The list that the session has can be older than a change to a vault
+// itself. A vault that it lacks can be one that Azure lists by now: it was
+// in an earlier list, and was missing from the latest one. Such a vault
+// counts as listed, so the change gets as far as asking where Azure has it,
+// and that is only in a list. The change does not go by the list from before
+// it then. It has the session read, and says that Azure does not list the
+// vault only after a whole list without it. It is the same after signing in
+// again, when the session starts with what the one before it had.
+func TestAChangeDoesNotSayNotListedForAListFromBeforeIt(t *testing.T) {
+	for when, again := range map[string]func(*fixture){
+		"in the same session":    func(*fixture) {},
+		"after signing in again": func(f *fixture) { _, _ = f.SwitchTenant(context.Background(), string(home)) },
+	} {
+		for what, tt := range map[string]struct {
+			now  func(http.ResponseWriter) // what Azure answers by now
+			says string                    // what the window hears, if anything
+		}{
+			"Azure lists the vault again": {func(w http.ResponseWriter) { listOf(w, "payments-dev", "payments-prod") }, ""},
+			"Azure still does not list it": {func(w http.ResponseWriter) { listOf(w, "payments-dev") },
+				`Azure does not list "payments-prod" among your vaults, so Strongroom cannot change it`},
+			"the list does not come": {noList, "Azure's list of your vaults did not come, so the change was not sent: no list for you"},
+		} {
+			t.Run(when+"/"+what, func(t *testing.T) {
+				f := signedIn(t)
+				f.answer = func(Question) bool { return false }
+				asked := f.lists(func(n int, w http.ResponseWriter) {
+					switch n {
+					case 1:
+						listOf(w, "payments-dev", "payments-prod")
+					case 2:
+						listOf(w, "payments-dev")
+					default:
+						tt.now(w)
+					}
+				})
+				for range 2 {
+					if _, err := f.Vaults(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				again(f)
+				before := asked()
+				_, err := f.GrantAccess(t.Context(), "payments-prod")
+				if said := fmt.Sprint(err); (tt.says == "") != (err == nil) || err != nil && said != tt.says {
+					t.Errorf("got %v", err)
+				}
+				if (err == nil) != (len(f.questions) == 1) || len(f.changes()) != 0 {
+					t.Errorf("asked %+v, and sent %q", f.questions, f.changes())
+				}
+				if read := asked() - before; read != 1 {
+					t.Errorf("the session has read %d lists for the change, want 1", read)
+				}
+			})
+		}
+	}
+}
+
 // failing is an Azure whose first list of vaults makes what reads it panic.
 type failing struct {
 	http.RoundTripper
