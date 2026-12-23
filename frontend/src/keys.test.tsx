@@ -1505,6 +1505,19 @@ test("a deletion without a clear answer stays in doubt until the vault has been 
   expect(screen.queryByText(/was deleted/)).toBeNull();
 });
 
+// To Azure a name is the same one in any capitals, and the list has it as Azure spells it.
+test("a deletion without a clear answer is not told as made while the list has the thing in other capitals", async () => {
+  const user = await open("payments-prod", "signing");
+  go.DeleteKey.mockImplementationOnce(async (vault, called) => {
+    contents[vault] = contents[vault].map((i) => (i.name === called ? { ...i, name: "Signing" } : i));
+    throw trouble(Reason.Unsure);
+  });
+  await user.click(await details("signing").findByRole("button", { name: "Delete key" }));
+  await waitFor(() => expect(rows()).toContain("Signing"));
+  await later(100);
+  expect(screen.queryByText(/was deleted/)).toBeNull();
+});
+
 // The answer can come minutes after the yes. The details of the item say what went wrong, and they are not open then.
 test("what goes wrong with a new version or a deletion while something else is open is said in the vault, and then by the item", async () => {
   const user = await open("payments-prod");

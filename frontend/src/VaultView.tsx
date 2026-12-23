@@ -634,7 +634,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
   const maybe = removal?.problem?.reason === Reason.Unsure ? removal.item : undefined;
   const its = maybe && lists[maybe.kind];
   useEffect(() => {
-    if (maybe && known(maybe.kind) && !its!.items.some((i) => i.name === maybe.name)) deleted(maybe);
+    if (maybe && known(maybe.kind) && !its!.items.some((i) => i.name.toLowerCase() === maybe.name.toLowerCase())) deleted(maybe);
   }, [its, again]);
   // Go asks the user before it deletes anything.
   const remove = (gone: Item) => {
