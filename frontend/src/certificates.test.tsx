@@ -1016,6 +1016,24 @@ test("a key is told as created under a name that only the key of a certificate h
   expect(screen.getByRole("region", { name: "web" })).toBeTruthy();
 });
 
+// An access policy can allow the keys and not the certificates. Nobody can tell then that a key is a certificate's,
+// and the list shows it as a key. What the vault says of a name is what its list shows.
+test("the key of a certificate that the list shows as a key is a key of that name in what the vault says", async () => {
+  contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Certificate, "web"), item(Kind.Key, "web", { managed: true })];
+  unread(Reason.NoPolicy);
+  const user = await open("payments-prod");
+  await waitFor(() => expect(rows()).toContain("web"));
+  go.CreateKey.mockImplementationOnce(never); // Go's question is open
+  await key(user, "web");
+  await user.click(button("Create"));
+  await user.click(button("Cancel"));
+  await closed();
+  expect(await screen.findByText("The vault was read again. It has a key called web, and it had one of that name before.")).toBeTruthy();
+  await later(100);
+  expect(rows()).toContain("web");
+  expect(screen.queryByText(/lists no key called web/)).toBeNull();
+});
+
 // Go has looked, and says whose the key of that name is. The list of keys has that key, so it is not behind.
 test("a name that Go says the key of a certificate has does not have the vault read again", async () => {
   contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Certificate, "web"), item(Kind.Key, "web", { managed: true })];

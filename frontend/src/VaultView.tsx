@@ -573,8 +573,10 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
   // tells that when a try begins, if it is whole: one that is still on its way, or that could not be read, can only
   // tell that the vault has the thing. A whole one can be old, so it does not tell that the name was free.
   // The key and the secret that Azure keeps for a certificate are the certificate's, under its name, and the list
-  // shows neither. Such a key is not the key of that name that somebody has asked for.
-  const entry = ({ kind, name: called }: Pick<Item, "kind" | "name">) => lists[kind].items.find((i) => !i.managed && i.name.toLowerCase() === called.toLowerCase());
+  // shows neither beside it. Such a key is not the key of that name that somebody has asked for. Where the list
+  // shows it as a key, because the certificates cannot be read, nobody can tell whose it is, and it is a key of
+  // that name: what the vault says of a name is what its list shows.
+  const entry = ({ kind, name: called }: Pick<Item, "kind" | "name">) => everything.find((i) => i.kind === kind && i.name.toLowerCase() === called.toLowerCase());
   const holds = (of: Doubt) => !!entry(of) || (lists[of.kind].whole ? false : undefined);
   const doubt = (of: Doubt) => {
     doubting((old) => [...old, of]);
