@@ -235,7 +235,7 @@ test("a look that cannot start says why, and what the last one has found stays",
   const { user, box } = await ask("token");
   await user.click(await box.findByRole("button", { name: "Look again" }));
   expect((await box.findByRole("alert")).textContent).toContain("No answer from Azure");
-  expect(found(box)).toEqual(tokens);
+  await waitFor(() => expect(found(box)).toEqual(tokens));
   expect(status(box)).toBe(`3 of 3 vaults answered in full, ${moment(before.at)}.`);
 
   // The next try starts without the trouble of the last.

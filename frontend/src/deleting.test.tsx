@@ -347,6 +347,8 @@ test.each([
   ["a bring-back without a clear answer, closed", "Bring db-password back", go.RecoverSecret, Reason.Unsure, false, false],
   ["a bring-back that finds no such secret, closed", "Bring db-password back", go.RecoverSecret, Reason.NotFound, false, false],
   ["a bring-back that the vault refuses, closed", "Bring db-password back", go.RecoverSecret, Reason.NoPolicy, true, false],
+  ["a purge that ends without a word of Go's, in front of it", "Purge db-password", go.PurgeSecret, null, false, true],
+  ["a bring-back that ends without a word of Go's, closed", "Bring db-password back", go.RecoverSecret, null, false, false],
 ] as const)("a purge or a bring-back that leaves open what has become of the secret ends the news that it can be brought back, and a clear no leaves it: %s", async (_, change, call, reason, stays, waits) => {
   const user = await open("payments-prod", "db-password");
   await user.click(await remove());
@@ -363,7 +365,7 @@ test.each([
     await closed();
     expect(screen.getByText(was)).toBeTruthy(); // which is still so
   }
-  await act(async () => answer(trouble(reason)));
+  await act(async () => answer(reason ? trouble(reason) : new Error("runtime error: index out of range")));
   if (waits) {
     await box().findByRole("alert");
     await leave(user);
@@ -867,6 +869,27 @@ test.each([
   await leave(user);
   await closed();
   expect(screen.queryByText(/went wrong/)).toBeNull();
+  expect(go.PurgeSecret.mock.calls.length + go.RecoverSecret.mock.calls.length).toBe(1);
+});
+
+// What comes back without a word of Go's, such as a crash in Go, is no answer of Go's: nobody knows how far the change has come.
+test.each([
+  ["a purge", "Purge old-login", go.PurgeSecret, "It is not clear whether old-login was purged. The deleted items say more.", /^It is not clear whether that worked\s*The secret may be purged/],
+  ["a bring-back", "Bring old-login back", go.RecoverSecret, "It is not clear whether old-login is back. The deleted items say more.", /^It is not clear whether that worked\s*The secret may be back/],
+] as const)("%s that ends without a word of Go's is one without a clear answer, in what the vault says and in the deleted items", async (_, name, call, said, why) => {
+  const user = await open("payments-prod");
+  await bin(user);
+  let answer!: (e: Error) => void;
+  call.mockImplementationOnce(() => new Promise((_, reject) => (answer = reject)));
+  await user.click(box().getByRole("button", { name }));
+  await leave(user);
+  await closed();
+  await act(async () => answer(new Error("runtime error: index out of range")));
+  const line = screen.getByText(said).closest("p")!;
+  expect(line.closest("[role=status]")).toBeTruthy();
+  expect(screen.queryByText(/went wrong/)).toBeNull();
+  await user.click(within(line).getByRole("button", { name: "Deleted items" }));
+  expect(box().getByRole("alert").textContent).toMatch(why);
   expect(go.PurgeSecret.mock.calls.length + go.RecoverSecret.mock.calls.length).toBe(1);
 });
 

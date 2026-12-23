@@ -872,8 +872,8 @@ test("after no clear answer and a new sign-in, the dialog still says what has co
   go.Items.mockImplementation(real);
   await user.click(change);
   await waitFor(() => expect(create().getAttribute("aria-disabled")).toBe("false"));
+  await waitFor(() => expect(box().getByRole("status").textContent).toBe("The vault was read again, and it lists no key called tls-signing."));
   expect(box().queryByRole("alert")).toBeNull();
-  expect(box().getByRole("status").textContent).toBe("The vault was read again, and it lists no key called tls-signing.");
 });
 
 // A button of an alert goes away with it. Without a mouse, somebody would be nowhere in the dialog then.
@@ -904,7 +904,7 @@ test("when an alert of the key dialog goes away with the button that was pressed
       fireEvent.click(button);
     }
     await waitFor(() => expect(box().queryByRole("button", { name: label })).toBeNull());
-    expect(document.activeElement, label).toBe(at());
+    await waitFor(() => expect(document.activeElement, label).toBe(at()));
     await arrive();
     await waitFor(() => expect(create().getAttribute("aria-disabled")).toBe("false"));
     expect(document.activeElement, label).toBe(at());
@@ -1522,7 +1522,7 @@ test("what is not there any more when it is to be deleted or to get a new versio
   expect(screen.queryByText(/was deleted|has a new version/)).toBeNull();
 });
 
-/** lists holds every list of the vault back from now on, until what it returns is called for its kind, or for all. */
+/** lists holds every list of the vault back from now on, until what it returns is called for its kind, or for all. That waits until the vault has asked for one. */
 const lists = () => {
   const waiting: Record<string, (() => void)[]> = { [Kind.Secret]: [], [Kind.Key]: [], [Kind.Certificate]: [] };
   const real = go.Items.getMockImplementation()!;
@@ -1530,7 +1530,11 @@ const lists = () => {
     await new Promise<void>((resolve) => waiting[args[1]].push(resolve));
     return real(...args);
   });
-  return (...kinds: Kind[]) => act(async () => (kinds.length ? kinds : [Kind.Secret, Kind.Key, Kind.Certificate]).forEach((k) => waiting[k].splice(0).forEach((arrive) => arrive())));
+  return async (...kinds: Kind[]) => {
+    const asked = kinds.length ? kinds : [Kind.Secret, Kind.Key, Kind.Certificate];
+    await waitFor(() => expect(asked.flatMap((k) => waiting[k])).not.toEqual([])); // the vault has asked for one by then
+    await act(async () => asked.forEach((k) => waiting[k].splice(0).forEach((arrive) => arrive())));
+  };
 };
 /** vanishes has Go say once that nobody knows whether Azure has deleted the thing. The made-up vault has deleted it. */
 const vanishes = (call: typeof go.DeleteKey, called: string) =>
@@ -1552,6 +1556,7 @@ test("a deletion without a clear answer that has worked is told by the vault as 
   ] as const) {
     await user.click(await row(called));
     vanishes(call, called);
+    const read = go.Items.mock.calls.length;
     await user.click(await details(called).findByRole("button", { name: label }));
     expect((await details(called).findByRole("alert")).textContent).toMatch(/^It is not clear whether that worked/);
     expect(screen.queryByText(/was deleted/)).toBeNull(); // only the vault can tell
@@ -1563,8 +1568,9 @@ test("a deletion without a clear answer that has worked is told by the vault as 
     expect(notice.closest("[role=status]")).toBeTruthy();
     expect(notice.className).toBe("partly done");
     expect(within(notice).getByRole("button", { name: "Deleted items" })).toBeTruthy();
+    // What was deleted is taken out of the lists, and they are read once more.
+    await waitFor(() => expect(go.Items.mock.calls.length).toBe(read + 6));
     await arrive();
-    await arrive(); // what was deleted is taken out of the lists, and they are read once more
     expect(rows()).not.toContain(called);
     expect(call).toHaveBeenCalledOnce();
   }

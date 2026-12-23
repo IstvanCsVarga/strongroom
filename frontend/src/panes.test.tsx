@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Reason } from "./api";
 import { go, trouble } from "./test/go";
-import { later, open, start } from "./test/setup";
+import { begun, later, open, start } from "./test/setup";
 
 const vaults = () => screen.findByRole("separator", { name: "Width of the list of vaults" });
 const details = () => screen.findByRole("separator", { name: "Width of the details" });
@@ -283,6 +283,7 @@ test("a key at the limit of a small window keeps nothing in place of what was ch
   await resize(1000);
   const edge = await vaults();
   expect(sidebar()).toBe("340px");
+  await begun();
   edge.focus();
   await user.keyboard("{ArrowRight}{End}");
   // Nor for a drag that ends where it began. With more room, the list is as wide as it was chosen.
@@ -364,6 +365,7 @@ test("the edge follows a held key at once, and Go gets one width at a time", asy
       ),
   );
   const user = start();
+  await begun();
   (await vaults()).focus();
   await user.keyboard("{ArrowRight>4/}");
   expect(sidebar()).toBe("320px");
@@ -400,6 +402,7 @@ test("a width that waits for Go is saved also if the one before it cannot be", a
       ),
   );
   const user = start();
+  await begun();
   (await vaults()).focus();
   await user.keyboard("{ArrowRight}{ArrowRight}");
   await act(async () => answers[0](true));

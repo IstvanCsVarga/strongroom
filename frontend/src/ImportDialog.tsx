@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { problem, service, type Imported, type Problem } from "./api";
+import { Reason, service, tried, type Imported, type Problem } from "./api";
 import { Dialog } from "./Dialog";
 import { useFar } from "./hooks";
 import { Trouble } from "./Trouble";
@@ -41,8 +41,12 @@ export function ImportDialog({ vault, changed, close }: Props) {
         changed();
       },
       (e) => {
+        // What Go refuses comes with its reason, and has created nothing. Anything else is no answer of Go's, so
+        // nobody knows how far the import has come.
+        const why = tried(e);
         setBusy(false);
-        setTrouble(problem(e));
+        setTrouble(why);
+        if (why.reason === Reason.Unsure) changed();
       },
     );
   };

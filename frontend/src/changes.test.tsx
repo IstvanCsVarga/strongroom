@@ -125,6 +125,7 @@ test("who says no keeps what they have typed", async () => {
   const user = await open("payments-prod");
   await create(user);
   await user.click(box().getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(box().getByRole("button", { name: "Create" }).getAttribute("aria-disabled")).toBe("false")); // Go has said the no
   expect(text("Value")).toBe("hunter2");
   expect(box().queryByRole("alert")).toBeNull();
   go.SaveSecret.mockResolvedValue(item(Kind.Secret, "smtp-login"));
@@ -455,6 +456,15 @@ test("a save that something else has answered says who it was", async () => {
   go.SaveSecret.mockRejectedValueOnce(trouble(Reason.Unsure));
   await user.click(box().getByRole("button", { name: "Create" }));
   await waitFor(() => expect(box().getByRole("alert").textContent).toMatch(/^It is not clear whether that worked\s*The secret may have been saved\./));
+});
+
+// What comes back without a word of Go's, such as a crash in Go, is no answer of Go's: nobody knows how far the save has come.
+test("a save that ends without a word of Go's is one without a clear answer", async () => {
+  go.SaveSecret.mockRejectedValueOnce(new Error("runtime error: index out of range"));
+  const user = await open("payments-prod");
+  await create(user);
+  await user.click(box().getByRole("button", { name: "Create" }));
+  expect((await box().findByRole("alert")).textContent).toMatch(/^It is not clear whether that worked\s*The secret may have been saved\./);
 });
 
 test("having to sign in again does not lose what was typed", async () => {
@@ -1039,6 +1049,29 @@ test.each([
   await user.click(button);
   expect((await screen.findByText(says)).closest("[role=alert]")).toBeTruthy();
   expect(go.Items.mock.calls.length).toBeGreaterThan(before); // only the vault knows
+  expect(screen.queryByText(/Waiting/)).toBeNull();
+  expect(await screen.findByRole("button", { name: label })).toBeTruthy();
+});
+
+// What comes back without a word of Go's, such as a crash in Go, is no answer of Go's either. Go has named no address
+// then, so the window names the one that the vault has refused: the rule would have been for that one.
+test.each([
+  ["Give yourself access", "GrantAccess", trouble(Reason.NoRole), "Azure may have made the change, or a part of it. You can safely try again."],
+  [
+    "Let this address through",
+    "AllowAddress",
+    trouble(Reason.Firewall, { address: "203.0.113.7", public: true }),
+    "The firewall may have a rule for 203.0.113.7 by now. The vault's networking in the Azure portal shows which rules it has: look at them before you try again.",
+  ],
+] as const)("a change of who can use the vault that ends without a word of Go's is one without a clear answer: %s", async (label, call, problem, says) => {
+  go.Items.mockRejectedValue(problem);
+  go[call].mockRejectedValue(new Error("runtime error: index out of range"));
+  const user = await open("payments-prod");
+  const button = await screen.findByRole("button", { name: label });
+  const before = go.Items.mock.calls.length;
+  await user.click(button);
+  expect((await screen.findByText(says)).closest("[role=alert]")!.textContent).toMatch(/^It is not clear whether that worked/);
+  await waitFor(() => expect(go.Items.mock.calls.length).toBeGreaterThan(before)); // only the vault knows
   expect(screen.queryByText(/Waiting/)).toBeNull();
   expect(await screen.findByRole("button", { name: label })).toBeTruthy();
 });

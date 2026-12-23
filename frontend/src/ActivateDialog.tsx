@@ -119,8 +119,12 @@ export function ActivateDialog({ vault, found, secrets, values, unasked, hold, a
   const said = answer && last?.name === answer.role.name && last.where === answer.role.where && minutes === answer.minutes && why === answer.why ? answer.got : null;
   // Whether the roles are read once more, because Go did not know the one that was asked for. That begins a moment
   // after the dialog has asked for it. Until then they are not the roles that Go has found when it looked again.
+  // The moment is over once the dialog has been drawn with what it asked for: from then on the roles are being read,
+  // or Go has answered already, which it can before anything is drawn while they are being read.
   const [again, setAgain] = useState<"" | "asked" | "begun">("");
-  if (again === "asked" && (found.busy || !roles.length)) setAgain("begun");
+  useEffect(() => {
+    if (again === "asked") setAgain("begun");
+  }, [again]);
   const unsure = useRef(false); // whether a request has got no clear answer here, so that a role may be active
   const submit = useRef<HTMLButtonElement>(null);
   const done = useRef<HTMLButtonElement>(null);

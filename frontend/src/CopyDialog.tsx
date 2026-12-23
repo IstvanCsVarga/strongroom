@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from "react";
-import { problem, service, type Copied, type Problem, type Vault } from "./api";
+import { Reason, service, tried, type Copied, type Problem, type Vault } from "./api";
 import { Dialog } from "./Dialog";
 import { useFar } from "./hooks";
 import * as Icon from "./icons";
@@ -68,8 +68,12 @@ export function CopyDialog({ vault, names, one, picked, vaults, changed, close, 
         changed(to);
       },
       (e) => {
+        // What Go refuses comes with its reason, and has copied nothing. Anything else is no answer of Go's, so
+        // nobody knows how far the copy has come.
+        const why = tried(e);
         setBusy(false);
-        setTrouble(problem(e));
+        setTrouble(why);
+        if (why.reason === Reason.Unsure) changed(to);
       },
     );
   };
@@ -140,7 +144,7 @@ export function CopyDialog({ vault, names, one, picked, vaults, changed, close, 
             </Field>
           )}
         </fieldset>
-        {trouble && <Trouble problem={trouble} change="copy" />}
+        {trouble && <Trouble problem={trouble} vault={trouble.reason === Reason.Unsure ? to : undefined} change="copy" />}
         <div role="status" className="outcome">
           {busy && <p>{!stopping ? "Copying…" : far?.of ? "Stopping after the secret that is on its way…" : "Stopping…"}</p>}
           {early && <p>No secrets were copied to {to} before you stopped it.</p>}
