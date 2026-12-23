@@ -239,10 +239,14 @@ func (c *connection) lists(ctx context.Context, vault string) (bool, error) {
 				return err
 			}
 		}
-		if seen() {
+		// Whether the vault is listed by now and whether a read is on its
+		// way are one look. Between two looks a read could end that has
+		// listed the vault, and the call would have the session read again.
+		c.mu.Lock()
+		if c.seen[strings.ToLower(vault)] {
+			c.mu.Unlock()
 			return nil
 		}
-		c.mu.Lock()
 		if l = c.listing; l == nil {
 			l = &listing{done: make(chan struct{})}
 			c.listing = l
