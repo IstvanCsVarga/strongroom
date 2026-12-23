@@ -23,7 +23,9 @@ type connection struct {
 	azure   *azure.Client
 
 	// ctx is over when the session is, and leave ends it. What the session
-	// reads for all its calls is read with it: see readVaults.
+	// reads for all its calls is read with it: see readVaults. The client
+	// for Azure has it as well, and sends no change after it: see
+	// azure.Client.Session.
 	ctx   context.Context
 	leave context.CancelFunc
 
@@ -77,7 +79,7 @@ func newConnection(s *auth.Session, client *http.Client) *connection {
 		seen: map[string]bool{}, open: map[string]*openList{}, texts: map[string]map[string][]string{}, roles: map[string]offered{},
 	}
 	c.ctx, c.leave = context.WithCancel(context.Background())
-	c.azure.Tenant = s.Tenant
+	c.azure.Tenant, c.azure.Session = s.Tenant, c.ctx
 	return c
 }
 

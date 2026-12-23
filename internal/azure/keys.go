@@ -80,7 +80,7 @@ func (c *Client) CreateKey(ctx context.Context, vault string, spec KeySpec) (Ite
 		unread = p.Value == nil || len(items) != len(p.Value)
 		return items
 	})
-	reading, cancel := look(ctx)
+	reading, cancel := c.look(ctx)
 	defer cancel()
 	for versions.More() {
 		page, err := versions.Next(reading)

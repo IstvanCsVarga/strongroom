@@ -387,7 +387,7 @@ func (c *Client) ImportCertificate(ctx context.Context, vault, name string, file
 	if len(file.cer) == 0 {
 		return Item{}, errors.New("there is no file to import")
 	}
-	if err := v.free(ctx, vault, name, "imported"); err != nil {
+	if err := c.free(ctx, v, vault, name, "imported"); err != nil {
 		return Item{}, err
 	}
 	p := azcertificates.ImportCertificateParameters{

@@ -154,10 +154,15 @@ func (s *Service) ImportSecrets(ctx context.Context, vault string) (*Imported, e
 		s.sending.Add(1)
 		_, err := c.azure.CreateSecret(ctx, vault, e.name, e.value, azure.Properties{Enabled: true, ContentType: e.contentType})
 		s.sending.Add(-1)
-		// A stop between two pages of the look whether the name is free:
-		// nothing was sent for this one.
+		// A stop while it was looked at whether the name is free, or when the
+		// secret was about to leave: nothing was sent for this one.
 		if errors.Is(err, azure.ErrStopped) {
 			done.Rest = fresh[n:]
+			break
+		}
+		// Or the session was over before this one left, as before a secret.
+		if azure.Over(err) {
+			done.Rest, done.Problem = fresh[n:], s.explain(c, errMeanwhile, "")
 			break
 		}
 		p := s.explain(c, err, "")

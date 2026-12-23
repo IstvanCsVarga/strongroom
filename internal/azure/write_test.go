@@ -2166,6 +2166,206 @@ func TestAChangeWhoseTokenDoesNotCome(t *testing.T) {
 	}
 }
 
+// atToken is a credential that runs do as the nth change asks it for its
+// token, and gives it that token like every other one. With tokens that have
+// run out as soon as they are there, that is after everything the change has
+// looked at, and before it leaves.
+type atToken struct {
+	*fakeCredential
+	nth int
+	do  func()
+}
+
+func (c *atToken) GetToken(ctx context.Context, o policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	if ctx.Value(leftKey{}) != nil {
+		if c.nth--; c.nth == 0 {
+			c.do()
+		}
+	}
+	return c.fakeCredential.GetToken(ctx, o)
+}
+
+// The user's yes is to a change in the session that they have. They can sign
+// out or sign in to something else right after it: while Strongroom still
+// looks at what it is about to change, or while the session gets the token
+// for the change. So the session is looked at once more when the change is
+// about to leave, with its token. Nothing leaves for a session that is over,
+// and the error says that the change was not sent.
+func TestNoChangeLeavesForASessionThatIsOver(t *testing.T) {
+	for name, change := range everyChange(t) {
+		t.Run(name, func(t *testing.T) {
+			az := &losing{Azure: fakeazure.New(changing()), lost: func(*http.Request) bool { return false }}
+			session, leave := context.WithCancel(context.Background())
+			defer leave()
+			// Every request asks for a token of its own, and the session ends as the change asks for its.
+			client := New(&atToken{&fakeCredential{short: true}, 1, leave}, egress.New(az))
+			client.Tenant, client.Session = fakeazure.Tenant, session
+			vaults, err := client.Vaults(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = change.do(client, vaults[0])
+			if p := Explain(err); p == nil || p.Reason != Other || p.Message != "you have signed out or signed in again since, so the change was not sent" || !Over(err) {
+				t.Errorf("got %+v", p)
+			}
+			if session.Err() == nil || len(az.wrote) != 0 {
+				t.Errorf("the session is over: %v, and sent %v", session.Err() != nil, az.wrote)
+			}
+		})
+	}
+}
+
+// The two roles are two changes, and the SDK sends each one again if Azure is
+// busy. A session that is over gets neither the second role nor a second
+// try, and the SDK does not go on trying. What has left before is told as it
+// is: the first role is there, and a try that Azure was too busy for may have
+// been made.
+func TestNoRoleLeavesForASessionThatIsOver(t *testing.T) {
+	for name, tt := range map[string]struct {
+		nth   int  // the change that the session ends before
+		busy  bool // whether Azure is too busy for the first try
+		says  string
+		as    Reason
+		wrote int
+	}{
+		"the second role":   {2, false, "You have the role Key Vault Secrets User now, but not Key Vault Reader: you have signed out or signed in again since, so the change was not sent", Unsure, 1},
+		"the second try":    {2, true, "the change was sent, but no answer to it could be read", Unsure, 1},
+		"the first of them": {1, false, "you have signed out or signed in again since, so the change was not sent", Other, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				v := vault("myvault")
+				v.RBAC = new(true)
+				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
+				if tt.busy {
+					az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+						if writes(r) {
+							w.WriteHeader(http.StatusServiceUnavailable)
+							_, _ = w.Write([]byte(`{"error":{"code":"ServiceUnavailable","message":"not now"}}`))
+						}
+						return writes(r)
+					}
+				}
+				session, leave := context.WithCancel(context.Background())
+				defer leave()
+				client := New(&atToken{&fakeCredential{short: true}, tt.nth, leave}, egress.New(az))
+				client.Tenant, client.Session = fakeazure.Tenant, session
+				vaults, err := client.Vaults(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				from := time.Now()
+				err = client.GrantReading(t.Context(), vaults[0], user)
+				if p := Explain(err); p == nil || p.Reason != tt.as || p.Message != tt.says {
+					t.Errorf("got %+v", p)
+				}
+				if session.Err() == nil || len(az.wrote) != tt.wrote {
+					t.Errorf("the session is over: %v, and sent %v", session.Err() != nil, az.wrote)
+				}
+				// The SDK waits half a second or so before a second try.
+				if took := time.Since(from); took > time.Second {
+					t.Errorf("it ended after %v, so the SDK went on trying", took)
+				}
+			})
+		})
+	}
+}
+
+// What is read before a change ends with the session as well. Such a list
+// can take ten minutes, and nobody is to ask Azure that long for somebody
+// who has signed out. A page that is on its way is given up, the error says
+// that the change was not sent, and nothing is sent.
+func TestALookBeforeAChangeEndsWithItsSession(t *testing.T) {
+	item := func(_ Item, err error) error { return err }
+	for name, look := range map[string]func(context.Context, *Client) error{
+		"Changeable": func(ctx context.Context, c *Client) error { return c.Changeable(ctx, "myvault", "a") },
+		"Deletable": func(ctx context.Context, c *Client) error {
+			_, err := c.Deletable(ctx, "myvault", "a")
+			return err
+		},
+		"Enable":       func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", inList("a"), false) },
+		"DeleteListed": func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", inList("a")) },
+		"DeletableKey": func(ctx context.Context, c *Client) error {
+			_, err := c.DeletableKey(ctx, "myvault", "k")
+			return err
+		},
+		"DeletableCertificate": func(ctx context.Context, c *Client) error {
+			_, err := c.DeletableCertificate(ctx, "myvault", "cert")
+			return err
+		},
+		"Purge": func(ctx context.Context, c *Client) error { return c.Purge(ctx, "myvault", Secret, "a", DeletedItem{}) },
+		"CreateSecret": func(ctx context.Context, c *Client) error {
+			return item(c.CreateSecret(ctx, "myvault", "new", "hunter2", Properties{Enabled: true}))
+		},
+		"CopySecret": func(ctx context.Context, c *Client) error {
+			return item(c.CopySecret(ctx, "myvault", "a", "myvault", "new"))
+		},
+		"CreateKey":         keyChanges["CreateKey"].do,
+		"CreateCertificate": keyChanges["CreateCertificate"].do,
+		"ImportCertificate": keyChanges["ImportCertificate"].do,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				v := vault("myvault")
+				v.Secrets = []*fakeazure.Object{secret("a")}
+				az := &endlessly{Azure: fakeazure.New(v)}
+				session, leave := context.WithCancel(context.Background())
+				defer leave()
+				client := New(&fakeCredential{}, egress.New(az))
+				client.Session = session
+				time.AfterFunc(90*time.Second+time.Second/2, leave)
+				from := time.Now()
+				err := look(t.Context(), client)
+				if p := Explain(err); p == nil || p.Reason != Other || p.Message != "you have signed out or signed in again since, so the change was not sent" || !Over(err) || len(az.wrote) != 0 {
+					t.Errorf("got %+v, and sent %v", p, az.wrote)
+				}
+				if took := time.Since(from); took != 90*time.Second+time.Second/2 {
+					t.Errorf("it ended after %v and %d pages, want when the session did", took, az.pages)
+				}
+			})
+		})
+	}
+}
+
+// A copy, an import and a change of several secrets can be stopped. A list
+// looks at the stop before each of its pages, and the look at one secret has
+// one page as a rule. So the stop is looked at once more when the change is
+// about to leave: a stop that has come by then keeps it, and nothing is sent
+// for that secret.
+func TestAStopBetweenTheLookAndTheChange(t *testing.T) {
+	item := func(_ Item, err error) error { return err }
+	for name, send := range map[string]func(context.Context, *Client) error{
+		"CreateSecret": func(ctx context.Context, c *Client) error {
+			return item(c.CreateSecret(ctx, "myvault", "new", "hunter2", Properties{Enabled: true}))
+		},
+		"CopySecret": func(ctx context.Context, c *Client) error {
+			return item(c.CopySecret(ctx, "myvault", "a", "myvault", "new"))
+		},
+		"Enable":       func(ctx context.Context, c *Client) error { return c.Enable(ctx, "myvault", inList("a"), false) },
+		"DeleteListed": func(ctx context.Context, c *Client) error { return c.DeleteListed(ctx, "myvault", inList("a")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := vault("myvault")
+			v.Secrets = []*fakeazure.Object{secret("a")}
+			az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
+			stop := make(chan struct{})
+			client := New(&atToken{&fakeCredential{short: true}, 1, func() { close(stop) }}, egress.New(az))
+			err := send(Stoppable(t.Context(), stop), client)
+			if !errors.Is(err, ErrStopped) {
+				t.Errorf("got %v, want that it was stopped", err)
+			}
+			select {
+			case <-stop:
+			default:
+				t.Error("nobody has stopped it")
+			}
+			if len(az.wrote) != 0 {
+				t.Errorf("sent %v", az.wrote)
+			}
+		})
+	}
+}
+
 // slowly is an Azure that takes its time over each answer.
 type slowly struct {
 	*fakeazure.Azure

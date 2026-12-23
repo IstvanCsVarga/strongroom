@@ -35,6 +35,14 @@ type Client struct {
 	// a vault that belongs to another one.
 	Tenant auth.TenantID
 
+	// Session is over when the user has signed out, or signed in to something
+	// else: a client is for one session, and the user's yes to a change was
+	// to a change in that one. Nothing that changes anything leaves after
+	// that, see leaving, and what is read before a change ends with it, see
+	// look. The error says then that the change was not sent, see Over. A
+	// change that is on its way to Azure is left alone.
+	Session context.Context
+
 	cred    azcore.TokenCredential
 	client  *http.Client
 	options policy.ClientOptions
@@ -60,20 +68,22 @@ type vaultClient struct {
 func init() { azlog.SetListener(nil) }
 
 func New(cred azcore.TokenCredential, client *http.Client) *Client {
-	return &Client{
-		cred:   cred,
-		client: client,
+	c := &Client{
+		Session: context.Background(),
+		cred:    cred,
+		client:  client,
 		options: policy.ClientOptions{
 			Cloud:     cloud.AzurePublic,
 			Transport: client,
 			Retry:     policy.RetryOptions{MaxRetries: 2, RetryDelay: 500 * time.Millisecond, MaxRetryDelay: 10 * time.Second},
 			// Shows up in the vault owner's audit log.
 			Telemetry: policy.TelemetryOptions{ApplicationID: "strongroom"},
-			// The SDK runs these after its own policy, which signs in.
-			PerRetryPolicies: []policy.Policy{leaving{}},
 		},
 		vaults: map[string]*vaultClient{},
 	}
+	// The SDK runs these after its own policy, which signs in.
+	c.options.PerRetryPolicies = []policy.Policy{leaving{c}}
+	return c
 }
 
 // Vault is a Key Vault in a subscription the user can see.

@@ -159,7 +159,7 @@ func (c *Client) Versions(ctx context.Context, vault string, kind Kind, name str
 // have ten minutes together, as look says, so that pages that keep coming do
 // not keep the change.
 func (c *Client) allVersions(ctx context.Context, vault string, kind Kind, name string) ([]Item, error) {
-	looking, cancel := look(ctx)
+	looking, cancel := c.look(ctx)
 	defer cancel()
 	versions, unread, err := c.readVersions(looking, vault, kind, name)
 	if err == nil && unread {

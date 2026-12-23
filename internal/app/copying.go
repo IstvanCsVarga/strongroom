@@ -196,10 +196,15 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 		s.sending.Add(1)
 		_, err := c.azure.CopySecret(ctx, from, name, to, there)
 		s.sending.Add(-1)
-		// A stop between two pages of the look whether the name is free:
-		// nothing was sent for this one.
+		// A stop while it was looked at whether the name is free, or when the
+		// secret was about to leave: nothing was sent for this one.
 		if errors.Is(err, azure.ErrStopped) {
 			done.Rest = found.fresh[n:]
+			break
+		}
+		// Or the session was over before this one left, as before a secret.
+		if azure.Over(err) {
+			done.Rest, done.Problem = found.fresh[n:], s.explain(c, errMeanwhile, "")
 			break
 		}
 		// A secret can have changed since the lists were read.
@@ -231,14 +236,16 @@ func (s *Service) CopySecrets(ctx context.Context, from string, names []string, 
 // begin is for a copy and for an import of secrets, and for a change to
 // several of them. Only one of them runs at a time in a session, so that a stop
 // and the progress are about that one. Whoever signs in again has another
-// session, and what still runs in the old one ends before its next secret.
+// session, and what still runs in the old one ends before its next secret,
+// and sends nothing for the one that it looks at: see azure.Client.Session.
 // Without an error, end has to follow. doing is what happens to the secrets,
 // and each what one of them is then, for whoever wants to quit meanwhile.
 //
 // It comes before Azure is asked for anything. The window shows its stop from
 // the moment it asks for one of them, and a stop is for the one that has begun.
-// The context that it returns is the one for all that this one reads: each
-// list looks at the stop before each of its pages, as azure.Stoppable says.
+// The context that it returns is the one for all that this one reads and
+// sends: each list looks at the stop before each of its pages, and each
+// change when it is about to leave, as azure.Stoppable says.
 func (c *connection) begin(ctx context.Context, doing, each string) (context.Context, error) {
 	if !c.creating.TryLock() {
 		return ctx, errors.New("Strongroom is already copying, importing or changing secrets")
