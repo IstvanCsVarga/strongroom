@@ -88,6 +88,18 @@ test("a file that is no use, and no file", async () => {
   expect(choose()).toBeTruthy();
 });
 
+// What comes back without a word of Go's, such as a crash in Go, is no answer of Go's: nobody knows how far the import has come.
+test("an import that ends without a word of Go's is one without a clear answer, and the list shows what the vault has then", async () => {
+  const user = await start();
+  go.ImportSecrets.mockImplementationOnce(async (vault) => {
+    contents[vault] = [...contents[vault], item(Kind.Secret, "smtp-login")]; // one was created
+    throw new Error("runtime error: index out of range");
+  });
+  await user.click(choose());
+  expect((await box().findByRole("alert")).textContent).toMatch(/^It is not clear whether that worked\s*The secret may have been created\. To make sure and to go on, import the file once more/);
+  await waitFor(() => expect(rows()).toContain("smtp-login"));
+});
+
 // Whoever closes the dialog would never hear what was created, and a change that is on its way would be cut off.
 test("an import that runs stays in sight, and ends when people stop it", async () => {
   const user = await start();

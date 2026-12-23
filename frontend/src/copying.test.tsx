@@ -190,6 +190,25 @@ test("a copy that Azure or Strongroom refuses, and a no", async () => {
   expect(to().value).toBe("sandbox");
 });
 
+// What comes back without a word of Go's, such as a crash in Go, is no answer of Go's: nobody knows how far the copy has come.
+test("a copy that ends without a word of Go's is one without a clear answer, and the vault that it went to shows what it has then", async () => {
+  const user = await open("sandbox");
+  await screen.findByText("This vault is empty");
+  await user.click(screen.getByRole("button", { name: "payments-prod" }));
+  await ready();
+  await user.click(await all());
+  await user.selectOptions(to(), "sandbox");
+  go.CopySecrets.mockImplementationOnce(async () => {
+    contents.sandbox = [item(Kind.Secret, "api-token")]; // one has arrived
+    throw new Error("runtime error: index out of range");
+  });
+  await user.click(copy());
+  expect((await box().findByRole("alert")).textContent).toMatch(/^It is not clear whether that worked\s*The secret may have been created in sandbox\./);
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  await user.click(screen.getByRole("tab", { name: "sandbox" }));
+  await waitFor(() => expect(rows()).toEqual(["api-token"]));
+});
+
 // The secret that may be there by now has the new name, and is in the vault that it came from.
 test("an unclear answer about a copy under another name is about that name and its vault", async () => {
   const user = await one();

@@ -457,6 +457,15 @@ test("a save that something else has answered says who it was", async () => {
   await waitFor(() => expect(box().getByRole("alert").textContent).toMatch(/^It is not clear whether that worked\s*The secret may have been saved\./));
 });
 
+// What comes back without a word of Go's, such as a crash in Go, is no answer of Go's: nobody knows how far the save has come.
+test("a save that ends without a word of Go's is one without a clear answer", async () => {
+  go.SaveSecret.mockRejectedValueOnce(new Error("runtime error: index out of range"));
+  const user = await open("payments-prod");
+  await create(user);
+  await user.click(box().getByRole("button", { name: "Create" }));
+  expect((await box().findByRole("alert")).textContent).toMatch(/^It is not clear whether that worked\s*The secret may have been saved\./);
+});
+
 test("having to sign in again does not lose what was typed", async () => {
   go.SaveSecret.mockRejectedValueOnce(trouble(Reason.SignIn, { signIn: "again" }));
   const user = await open("payments-prod");

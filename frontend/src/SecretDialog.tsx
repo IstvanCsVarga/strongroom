@@ -1,5 +1,5 @@
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
-import { problem, service, until, type Item, type Problem } from "./api";
+import { service, tried, until, type Item, type Problem } from "./api";
 import { AppContext } from "./context";
 import { Dialog } from "./Dialog";
 import { ends, first, last, local, moment } from "./format";
@@ -85,7 +85,7 @@ export function SecretDialog({ vault, item, edit, older, saved, many, close }: P
       (e) => {
         if (stop.signal.aborted) return;
         setBusy(false);
-        setTrouble(problem(e));
+        setTrouble(tried(e));
       },
     );
   };
