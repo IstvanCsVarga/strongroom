@@ -536,6 +536,38 @@ test("after no clear answer, a key that the list has then is shown as the one th
   expect(go.CreateKey).toHaveBeenCalledOnce();
 });
 
+// Where the dialog had the name of the key, the vault says as news that it was created. That is true for as long
+// as the lists have the key, as every line is that says that the vault has a thing.
+test("the news that a key was created goes when a later reading has no key of that name any more", async () => {
+  const user = await open("payments-prod");
+  const refresh = () => user.click(screen.getByRole("button", { name: "Refresh" }));
+  const real = go.Items.getMockImplementation()!;
+  for (const called of ["shop", "shop-2"]) {
+    await begin(user, called);
+    if (called === "shop-2") unsure(true); // told by the reading after no clear answer
+    await user.click(create());
+    await closed();
+    const news = `The key ${called} was created.`;
+    await waitFor(() => expect(said(news)).toBeTruthy());
+    // A reading that has the key leaves the news, and so does a list that cannot be read: it says nothing.
+    await refresh();
+    await later(100);
+    expect([rows().includes(called), !!said(news)]).toEqual([true, true]);
+    contents["payments-prod"] = contents["payments-prod"].filter((i) => i.name !== called); // somebody deletes the key
+    go.Items.mockImplementation(async (...args) => {
+      if (args[1] === Kind.Key) throw trouble(Reason.Unreachable);
+      return real(...args);
+    });
+    await refresh();
+    await screen.findByText(/^Keys are missing\./);
+    expect(said(news)).toBeTruthy();
+    go.Items.mockImplementation(real);
+    await refresh();
+    await waitFor(() => expect(rows()).not.toContain(called));
+    expect(screen.queryByText(news)).toBeNull();
+  }
+});
+
 // What has kept the answer away often keeps the list away as well.
 test("after no clear answer, a list that cannot be read says nothing about the key", async () => {
   const user = await open("payments-prod");

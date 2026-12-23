@@ -129,8 +129,9 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
   const [unseen, setUnseen] = useState<string[]>([]); // keys that may have a new version since their versions were read: there was no clear answer
   // What has come of something that the user wanted. Go's words about a change that Azure takes a moment to act on
   // are news until then at most. News of a deletion says that what was deleted can be brought back, and offers the
-  // deleted items for it: bin is what that is about.
-  const [news, setNews] = useState<{ text: string; bin?: string[]; wrong?: boolean; until?: number } | null>(null);
+  // deleted items for it: bin is what that is about. News that a key or a certificate was made says that the vault
+  // has it: has is that thing.
+  const [news, setNews] = useState<{ text: string; bin?: string[]; has?: Pick<Item, "kind" | "name">; wrong?: boolean; until?: number } | null>(null);
   // That is over once one of them is back or purged, wherever the user is by then and whatever else says so.
   const out = (kind: Kind, name: string) => setNews((old) => (old?.bin?.includes(thing({ kind, name })) ? null : old));
   // What the deleted items say while they are not on screen: what is on its way there, or what has come of it. That can
@@ -562,7 +563,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
   const forged = (made: Item, says = outcome({ kind: made.kind, name: made.name, had: false, sent: true, item: made })) => {
     changed(made);
     present(made.name, made.kind);
-    setNews({ text: says });
+    setNews({ text: says, has: made });
     setLines((old) => old.filter((t) => thing(t) !== thing(made))); // what was said of it before is over
   };
   // Azure may have made a key or a certificate if there was no clear answer to it, or if somebody gave up while Go
@@ -604,8 +605,10 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
   // has made it. Once a whole list from a later reading has the thing, the line is not true any more. The vault says
   // then that it lists the thing, which is so whatever Azure lists of what it is still making. Nothing is opened for it.
   // A line that says that the vault has a thing is not true any more once such a list is without it: somebody has
-  // deleted the thing, or Azure has given up making it. That line goes, and the list shows what is there.
+  // deleted the thing, or Azure has given up making it. That line goes, and the list shows what is there. So does
+  // the news that a thing was made, which says the same where a dialog had the name of the thing.
   useEffect(() => {
+    setNews((old) => (old?.has && known(old.has.kind) && !entry(old.has) ? null : old));
     setLines((old) =>
       old.flatMap((line) => {
         if (line.has === undefined || !known(line.kind)) return line;

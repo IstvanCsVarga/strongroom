@@ -600,6 +600,27 @@ test("what the vault has said of a key or a certificate that it has goes when a 
   expect(screen.getByRole("row", { selected: true }).textContent).toContain("db-password");
 });
 
+// Where the dialog had the name of the certificate, the vault says as news that it was made. That says that the vault has it, as those lines do.
+test("the news that a certificate was made or imported goes when a later reading has no certificate of that name any more", async () => {
+  const user = await open("payments-prod");
+  const refresh = () => user.click(screen.getByRole("button", { name: "Refresh" }));
+  for (const news of ["Azure has made the certificate tls.", "The certificate tls was imported."]) {
+    if (news.startsWith("Azure")) await begin(user);
+    else await bring(user, "tls", secret);
+    await user.click(button(news.startsWith("Azure") ? "Create…" : "Import…"));
+    await closed();
+    await waitFor(() => expect(said(news)).toBeTruthy());
+    // The keys are without the name all along: they say nothing about a certificate.
+    await refresh();
+    await later(100);
+    expect([rows().includes("tls"), !!said(news)]).toEqual([true, true]);
+    contents["payments-prod"] = contents["payments-prod"].filter((i) => i.name !== "tls"); // somebody deletes the certificate
+    await refresh();
+    await waitFor(() => expect(rows()).not.toContain("tls"));
+    expect(screen.queryByText(news)).toBeNull();
+  }
+});
+
 test("what Go refuses about the name or about a host name is said at that field, and the keyboard goes there", async () => {
   const user = await open("payments-prod");
   await begin(user);
