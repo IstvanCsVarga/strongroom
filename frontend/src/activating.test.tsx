@@ -1,6 +1,10 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { createElement, useState } from "react";
 import { expect, onTestFinished, test, vi } from "vitest";
+import { ActivateDialog } from "./ActivateDialog";
 import { Kind, Outcome, Place, Reason, Refusal, type Activation, type Eligibility, type EligibleRole, type Problem } from "./api";
+import { AppContext, type App } from "./context";
 import { date } from "./format";
 import { ada, cancelled, contents, days, go, item, next, role, trouble, vault } from "./test/go";
 import { later, open, start } from "./test/setup";
@@ -1495,6 +1499,28 @@ test("the role that the dialog showed as chosen stays the chosen one when the ro
   go.EligibleRoles.mockResolvedValue({ roles: [reader, { ...narrow, handle: "Aa11Bb" }, wide], problem: null });
   await user.click(send());
   await waitFor(() => expect(said()).toBe(lookedAgain));
+  expect(chosen()).toEqual(["Key Vault Secrets User"]);
+  await user.click(send());
+  expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Aa11Bb", 60, ""]);
+});
+
+// The window draws when it gets to it, and Go can have answered by then. The dialog alone shows that: here what Go
+// finds is there as soon as it is asked for, so nothing is ever drawn while the roles are being read.
+test("roles that Go has found again before anybody saw them being read are offered, and the dialog says to check", async () => {
+  const anew: Eligibility = { roles: [role("Key Vault Reader", { handle: "Ee33Ff" }), { ...narrow, handle: "Aa11Bb" }, wide], problem: null };
+  function Alone() {
+    const [value, setValue] = useState<Eligibility>({ roles: [narrow, wide], problem: null });
+    const found = { value, busy: false, reload: () => setValue(anew) };
+    const app = { session: { connection: 1 }, gone: { at: 0 } } as unknown as App;
+    return createElement(AppContext.Provider, { value: app }, createElement(ActivateDialog, { vault: "payments-prod", found, secrets: true, values: false, hold: () => {}, active: () => {}, close: () => {} }));
+  }
+  render(createElement(Alone));
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  expect(chosen()).toEqual(["Key Vault Secrets User"]);
+  go.ActivateRole.mockRejectedValueOnce(trouble(Reason.UnknownRole));
+  await user.click(send());
+  await waitFor(() => expect(time().closest("fieldset")!.disabled).toBe(false));
+  expect(said()).toBe(lookedAgain);
   expect(chosen()).toEqual(["Key Vault Secrets User"]);
   await user.click(send());
   expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Aa11Bb", 60, ""]);
