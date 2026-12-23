@@ -276,6 +276,104 @@ test("once something is back or purged, the vault does not go on saying that it 
   }
 });
 
+// The deleted items say which thing was purged. A key can have the name of a secret, and to Azure a name is the same one in any capitals.
+test("what is purged ends the news of the deletion of that thing alone, of its kind, in whichever capitals the deleted items name it", async () => {
+  const user = await open("payments-prod", "db-password");
+  await user.click(await remove());
+  const was = "db-password was deleted. For a while it can be brought back.";
+  const notice = (await screen.findByText(was)).closest("p")!;
+  go.DeletedSecrets.mockResolvedValue([
+    { name: "old-login", deleted: days(-3), until: days(87), protected: false },
+    { name: "DB-Password", deleted: days(0), until: days(90), protected: false },
+  ]);
+  go.DeletedKeys.mockResolvedValue([{ name: "db-password", deleted: days(-2), until: days(88), protected: false }]);
+  await user.click(within(notice).getByRole("button", { name: "Deleted items" }));
+  for (const [purge, done, there] of [
+    ["Purge old-login", "old-login was purged. Its name is free again.", true],
+    ["Purge the key db-password", "The key db-password was purged. Its name is free again.", true],
+    ["Purge DB-Password", "DB-Password was purged. Its name is free again.", false],
+  ] as const) {
+    await user.click(await box().findByRole("button", { name: purge }));
+    await waitFor(() => expect(box().getByRole("status").textContent).toBe(done));
+    expect(!!screen.queryByText(was), purge).toBe(there);
+  }
+});
+
+// Somebody else can bring it back as well, from another window. Only the list tells that: a whole one that has the
+// secret again. Azure can list a deleted thing for a moment, so the reading that the deletion has asked for does not count.
+test("a later list that has the secret again ends the news that it was deleted and can be brought back, and the reading after the deletion does not", async () => {
+  const user = await open("payments-prod", "db-password");
+  const refresh = () => user.click(screen.getByRole("button", { name: "Refresh" }));
+  const was = "db-password was deleted. For a while it can be brought back.";
+  go.DeleteSecret.mockResolvedValueOnce(true); // Azure has deleted it, and still lists it
+  await user.click(await remove());
+  await screen.findByText(was);
+  await waitFor(() => expect(rows()).toContain("db-password"));
+  await later(100);
+  expect(screen.getByText(was)).toBeTruthy();
+  // A reading without it leaves the news, and so does a list that cannot be read: it says nothing.
+  const kept = contents["payments-prod"];
+  contents["payments-prod"] = kept.filter((i) => i.name !== "db-password");
+  await refresh();
+  await waitFor(() => expect(rows()).not.toContain("db-password"));
+  await later(100);
+  expect(screen.getByText(was)).toBeTruthy();
+  contents["payments-prod"] = kept; // somebody brings it back
+  const real = go.Items.getMockImplementation()!;
+  go.Items.mockImplementation(async (...args) => {
+    if (args[1] !== Kind.Secret) return real(...args);
+    if (args[2]) throw trouble(Reason.Unreachable);
+    return { ...(await real(...args)), next: "more" }; // the first page has it, and the next one does not come
+  });
+  await refresh();
+  await screen.findByText(/^Secrets are incomplete\./);
+  await later(100);
+  expect(screen.getByText(was)).toBeTruthy();
+  go.Items.mockImplementation(real);
+  await refresh();
+  await waitFor(() => expect(rows()).toContain("db-password"));
+  await waitFor(() => expect(screen.queryByText(/was deleted/)).toBeNull());
+});
+
+// A purge or a bring-back without a clear answer may have worked, and one that finds no such deleted secret says that
+// somebody else has purged it or brought it back. Nobody knows then whether it can still be brought back.
+test.each([
+  ["a purge without a clear answer, in front of it", "Purge db-password", go.PurgeSecret, Reason.Unsure, false, true],
+  ["a purge without a clear answer, closed", "Purge db-password", go.PurgeSecret, Reason.Unsure, false, false],
+  ["a purge that finds no such secret, in front of it", "Purge db-password", go.PurgeSecret, Reason.NotFound, false, true],
+  ["a purge that goes wrong without a reason of Go's, closed", "Purge db-password", go.PurgeSecret, Reason.Other, false, false],
+  ["a purge that the vault refuses, in front of it", "Purge db-password", go.PurgeSecret, Reason.NoPolicy, true, true],
+  ["a bring-back without a clear answer, in front of it", "Bring db-password back", go.RecoverSecret, Reason.Unsure, false, true],
+  ["a bring-back without a clear answer, closed", "Bring db-password back", go.RecoverSecret, Reason.Unsure, false, false],
+  ["a bring-back that finds no such secret, closed", "Bring db-password back", go.RecoverSecret, Reason.NotFound, false, false],
+  ["a bring-back that the vault refuses, closed", "Bring db-password back", go.RecoverSecret, Reason.NoPolicy, true, false],
+] as const)("a purge or a bring-back that leaves open what has become of the secret ends the news that it can be brought back, and a clear no leaves it: %s", async (_, change, call, reason, stays, waits) => {
+  const user = await open("payments-prod", "db-password");
+  await user.click(await remove());
+  const was = "db-password was deleted. For a while it can be brought back.";
+  const notice = (await screen.findByText(was)).closest("p")!;
+  go.DeletedSecrets.mockResolvedValue([{ name: "db-password", deleted: days(0), until: days(90), protected: false }]);
+  await user.click(within(notice).getByRole("button", { name: "Deleted items" }));
+  let answer!: (e: Error) => void;
+  call.mockImplementationOnce(() => new Promise((_, reject) => (answer = reject)));
+  await user.click(await box().findByRole("button", { name: change }));
+  // Somebody waits in front of the deleted items, or has closed them before the answer is there.
+  if (!waits) {
+    await leave(user);
+    await closed();
+    expect(screen.getByText(was)).toBeTruthy(); // which is still so
+  }
+  await act(async () => answer(trouble(reason)));
+  if (waits) {
+    await box().findByRole("alert");
+    await leave(user);
+    await closed();
+  }
+  await later(100);
+  expect(rows()).not.toContain("db-password"); // no list has it
+  expect(!!screen.queryByText(was)).toBe(stays);
+});
+
 // What is done afterwards says nothing about the bring-back before it, which may have got through.
 test("closing looks at the vault after a bring-back that may have worked, whatever came after it", async () => {
   const user = await open("payments-prod");
@@ -580,6 +678,69 @@ test("what the deleted items tell the vault stays until they are opened, and tak
   await leave(user);
   await closed();
   expect(screen.queryByText(wrong)).toBeNull();
+});
+
+// That a thing is back is not so once it is deleted again, and a name is not free once something has it.
+test("that a thing is back, or that its name is free again, goes with the next thing that happens to its name, and not with another thing", async () => {
+  const user = await open("payments-prod", "db-password");
+  /** late has Go answer a call when what it returns is called. */
+  const late = (call: typeof go.RecoverSecret) => {
+    let answer!: () => void;
+    const real = call.getMockImplementation()!;
+    call.mockImplementationOnce((...args) => new Promise((resolve) => (answer = () => resolve(real(...args)))));
+    return () => act(async () => answer());
+  };
+  const was = (secret: string) => `${secret} was deleted. For a while it can be brought back.`;
+  await user.click(await remove());
+  go.DeletedSecrets.mockResolvedValue([{ name: "db-password", deleted: days(0), until: days(90), protected: false }]);
+  go.DeletedKeys.mockResolvedValue([{ name: "shop", deleted: days(-1), until: days(89), protected: false }]);
+  await user.click(within((await screen.findByText(was("db-password"))).closest("p")!).getByRole("button", { name: "Deleted items" }));
+  let answer = late(go.RecoverSecret);
+  await user.click(await box().findByRole("button", { name: "Bring db-password back" }));
+  await leave(user);
+  await closed();
+  await answer();
+  const back = "db-password is back.";
+  expect(await screen.findByText(back)).toBeTruthy();
+  // Another secret that is deleted leaves it, and this one takes it away.
+  for (const [secret, stays] of [["api-token", true], ["db-password", false]] as const) {
+    await user.click(await screen.findByRole("row", { name: new RegExp(`^${secret}`) }));
+    await user.click(await remove());
+    await screen.findByText(was(secret));
+    expect(!!screen.queryByText(back), secret).toBe(stays);
+  }
+  const secret = async (called: string) => {
+    await user.click(screen.getByRole("button", { name: "New secret" }));
+    await user.type(box().getByLabelText("Name"), called);
+    await user.type(box().getByLabelText("Value"), "x");
+    await user.click(box().getByRole("button", { name: "Create" }));
+    await closed();
+  };
+  const key = async (called: string) => {
+    await user.click(screen.getByRole("button", { name: "Create something else" }));
+    await user.click(screen.getByRole("menuitem", { name: "New key…" }));
+    await user.type(box().getByLabelText("Name"), called);
+    await user.click(box().getByRole("button", { name: "Create" }));
+    await closed();
+  };
+  // A secret and a key of one name are two things. To Azure a name is the same one in any capitals.
+  go.DeletedSecrets.mockResolvedValue([{ name: "old-login", deleted: days(-3), until: days(87), protected: false }]);
+  for (const [purge, call, free, other, same] of [
+    ["Purge the key shop", go.PurgeKey, "The key shop was purged. Its name is free again.", () => secret("shop"), () => key("Shop")],
+    ["Purge old-login", go.PurgeSecret, "old-login was purged. Its name is free again.", () => key("old-login"), () => secret("Old-Login")],
+  ] as const) {
+    await user.click(screen.getByTitle("Deleted items"));
+    answer = late(call);
+    await user.click(await box().findByRole("button", { name: purge }));
+    await leave(user);
+    await closed();
+    await answer();
+    expect(await screen.findByText(free)).toBeTruthy();
+    await other();
+    expect(screen.getByText(free)).toBeTruthy();
+    await same();
+    expect(screen.queryByText(free)).toBeNull();
+  }
 });
 
 // Azure can take minutes, and the dialog is closed by then. Without a word in the vault nobody would know that something is still going on.

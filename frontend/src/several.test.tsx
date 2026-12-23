@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { expect, onTestFinished, test } from "vitest";
 import { Kind, Reason } from "./api";
@@ -251,12 +251,41 @@ test("several secrets are deleted after one question of Go, and the window says 
   expect(screen.getByRole("dialog", { name: "Deleted items in payments-prod" })).toBeTruthy();
 });
 
-// It says that they can be brought back, which is not so of one that is back.
+// It says that they can be brought back, which is not so of one that is back, whichever of them it is. The deleted
+// items say so, and no list has to: the lists are still on their way here.
 test("once one of several deleted secrets is back, the vault does not go on saying that they were deleted and can be brought back", async () => {
+  const all = contents["payments-prod"];
+  const lists = go.Items.getMockImplementation()!;
+  for (const secret of ["api-token", "db-password"]) {
+    contents["payments-prod"] = all;
+    go.Items.mockImplementation(lists);
+    const user = await some("db-password", "api-token");
+    await user.click(button("Delete…"));
+    const was = "2 secrets were deleted. For a while they can be brought back.";
+    const notice = (await screen.findByText(was)).closest("p")!;
+    go.DeletedSecrets.mockResolvedValue([{ name: secret, deleted: days(0), until: days(90), protected: false }]);
+    await user.click(within(notice).getByRole("button", { name: "Deleted items" }));
+    let answer!: () => void;
+    const real = go.RecoverSecret.getMockImplementation()!;
+    go.RecoverSecret.mockImplementationOnce((...args) => new Promise((resolve) => (answer = () => resolve(real(...args)))) as never);
+    await user.click(await box().findByRole("button", { name: `Bring ${secret} back` }));
+    await user.click(box().getByRole("button", { name: "Close" })); // before it is back
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByText(was), secret).toBeTruthy();
+    go.Items.mockImplementation(() => new Promise(() => {}));
+    await act(async () => answer());
+    expect(screen.getByText(`${secret} is back.`).closest("[role=status]"), secret).toBeTruthy();
+    expect(screen.queryByText(was), secret).toBeNull();
+    cleanup();
+  }
+});
+
+// That it is back is not so of a secret that is deleted once more, alone or as one of several.
+test("once a secret that is back is deleted again as one of several, the vault does not go on saying that it is back", async () => {
+  contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Secret, "smtp-login"), item(Kind.Secret, "smtp-password")];
   const user = await some("db-password", "api-token");
   await user.click(button("Delete…"));
-  const was = "2 secrets were deleted. For a while they can be brought back.";
-  const notice = (await screen.findByText(was)).closest("p")!;
+  const notice = (await screen.findByText("2 secrets were deleted. For a while they can be brought back.")).closest("p")!;
   go.DeletedSecrets.mockResolvedValue([{ name: "api-token", deleted: days(0), until: days(90), protected: false }]);
   await user.click(within(notice).getByRole("button", { name: "Deleted items" }));
   let answer!: () => void;
@@ -265,10 +294,18 @@ test("once one of several deleted secrets is back, the vault does not go on sayi
   await user.click(await box().findByRole("button", { name: "Bring api-token back" }));
   await user.click(box().getByRole("button", { name: "Close" })); // before it is back
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(screen.getByText(was)).toBeTruthy();
   await act(async () => answer());
-  expect(screen.getByText("api-token is back.").closest("[role=status]")).toBeTruthy();
-  expect(screen.queryByText(was)).toBeNull();
+  const back = "api-token is back.";
+  expect(await screen.findByText(back)).toBeTruthy();
+  // Others that are deleted leave it.
+  await pick(user, "smtp-login", "smtp-password");
+  await user.click(button("Delete…"));
+  await screen.findByText("2 secrets were deleted. For a while they can be brought back.");
+  expect(screen.getByText(back)).toBeTruthy();
+  await pick(user, "old-token", "api-token");
+  await user.click(button("Delete…"));
+  await screen.findByText("2 secrets were deleted. For a while they can be brought back.");
+  expect(screen.queryByText(back)).toBeNull();
 });
 
 test("one secret among the selected rows is deleted by its name", async () => {

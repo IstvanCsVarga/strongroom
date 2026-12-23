@@ -1436,10 +1436,11 @@ test.each([
     "a deletion",
     "db-password was deleted. For a while it can be brought back.",
     async (user: ReturnType<typeof start>) => {
-      let answer!: (yes: boolean) => void;
-      go.DeleteSecret.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+      let answer!: () => void;
+      const real = go.DeleteSecret.getMockImplementation()!; // which takes it out of the vault: a later list that had it would say that it is back
+      go.DeleteSecret.mockImplementationOnce((...args) => new Promise((resolve) => (answer = () => resolve(real(...args)))));
       await user.click(await screen.findByRole("button", { name: "Delete secret" }));
-      return () => answer(true);
+      return () => answer();
     },
   ],
   [
