@@ -928,6 +928,35 @@ func TestAChangeDoesNotSayNotListedForAListFromBeforeIt(t *testing.T) {
 	}
 }
 
+// A vault that the session's list has when a call comes is the answer to
+// that call, and the call looks no more. A read from before the call can end
+// right after that look, and its list can lack the vault. Here that list is
+// put in place from inside the look, with the session's lock held, so that
+// nothing comes between the two. The call does not take it for Azure's no,
+// and does not have the session read again.
+func TestAVaultThatIsListedWhenACallComesIsNotAskedAboutAgain(t *testing.T) {
+	f := signedIn(t)
+	if _, err := f.Vaults(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	asked := f.lists(func(_ int, w http.ResponseWriter) { listOf(w, "payments-dev") })
+	c, err := f.current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	looks := 0
+	listed, err := c.until(t.Context(), func() bool {
+		yes := slices.ContainsFunc(c.vaults, func(v azure.Vault) bool { return v.Name == "payments-prod" })
+		if looks++; looks == 1 {
+			c.vaults = []azure.Vault{{Name: "payments-dev"}} // as the read from before the call brings it
+		}
+		return yes
+	})
+	if !listed || err != nil || looks != 1 || asked() != 0 {
+		t.Errorf("got %v, %v after %d looks, and Azure was asked for %d lists", listed, err, looks, asked())
+	}
+}
+
 // failing is an Azure whose first list of vaults makes what reads it panic.
 type failing struct {
 	http.RoundTripper
