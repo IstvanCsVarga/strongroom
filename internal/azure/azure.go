@@ -252,6 +252,15 @@ func Wait(ctx context.Context, wait func(context.Context) error) error {
 	return err
 }
 
+// ForWaits is ForChange for a call that waits for the list of vaults more
+// than once before it changes anything, as a copy does. With this context
+// all of its Waits have two minutes together, from now on, and each says
+// that Azure did not answer in time if they are over. It is for those waits
+// and for nothing else of the call.
+func ForWaits(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ForChange(ctx), patience)
+}
+
 var (
 	vaultName = regexp.MustCompile(`^[A-Za-z](-?[A-Za-z0-9])+$`)
 	itemName  = regexp.MustCompile(`^[0-9A-Za-z-]{1,127}$`)

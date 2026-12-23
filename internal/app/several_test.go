@@ -1729,6 +1729,75 @@ func TestTheTwoMinutesOfAChangeAreForAllOfItsWaiting(t *testing.T) {
 	}
 }
 
+// slowly is an Azure that takes so long for each list of its vaults, and no
+// time for anything else.
+type slowly struct {
+	http.RoundTripper
+	takes time.Duration
+}
+
+func (s slowly) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.Contains(r.URL.Path, "ResourceGraph") {
+		select {
+		case <-time.After(s.takes):
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
+	}
+	return s.RoundTripper.RoundTrip(r)
+}
+
+// A copy waits for Azure's list of vaults twice: to hear whether the window
+// may reach the vault that the secrets are in, and to hear which vaults Azure
+// lists now. Its two minutes are for both waits together. Here a list is on
+// its way that does not have the vault, so the copy waits for that one, for
+// the one after it, which has the vault, and then for a third.
+func TestTheTwoMinutesOfACopyAreForBothOfItsWaits(t *testing.T) {
+	for what, tt := range map[string]struct {
+		takes time.Duration // each list
+		asks  int
+		after time.Duration
+	}{
+		// 29 seconds, 30 and 30.
+		"lists that come in time": {30 * time.Second, 1, 89 * time.Second},
+		// 49 seconds and 50, and the third list would come 29 seconds late.
+		"lists that take too long together": {50 * time.Second, 0, 2 * time.Minute},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := start(t, "")
+				f.o.HTTP = egress.New(slowly{f.azure, tt.takes})
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				f.lists(func(n int, w http.ResponseWriter) {
+					if n == 1 {
+						listOf(w, "payments-dev")
+						return
+					}
+					listOf(w, "payments-dev", "payments-prod")
+				})
+				f.answer = func(Question) bool { return false }
+				go func() { _, _ = f.Vaults(t.Context()) }()
+				time.Sleep(time.Second)
+				from := time.Now()
+				got, err := f.CopySecrets(t.Context(), "payments-prod", []string{"api-key-00"}, "payments-dev", "")
+				if tt.asks == 0 {
+					if told := (failure{}); got != nil || !errors.As(err, &told) || told.Reason != azure.Unreachable || told.Message != "Azure did not answer in time, so the change was not sent" {
+						t.Errorf("got %+v, %v, want that Azure did not answer", got, err)
+					}
+				} else if err != nil {
+					t.Errorf("got %+v, %v", got, err)
+				}
+				if took := time.Since(from); took != tt.after || len(f.questions) != tt.asks || len(f.changes()) != 0 {
+					t.Errorf("it ended after %v, asked %+v and sent %q", took, f.questions, f.changes())
+				}
+				time.Sleep(5 * time.Minute) // the read that the copy has left behind has ended then
+			})
+		})
+	}
+}
+
 // The session reads Azure's list of vaults, and no call does. So the call
 // that asked for it first can be given up as well: it ends then, the read goes
 // on, and the session keeps what it brings for whoever comes next.
