@@ -191,6 +191,24 @@ test("advice that cannot be opened says why", async () => {
   await waitFor(() => expect(dialog.queryByRole("alert")).toBeNull());
 });
 
+// Go can wait minutes for Azure's list of vaults before it knows where the vault is in the portal, and a press is not held back.
+test("the dialog's button for the portal is marked while a call of its own is on its way, until the last of them has ended", async () => {
+  const { user, dialog } = await look();
+  const portal = () => dialog.getByRole("button", { name: "Open in the Azure portal" });
+  const marked = () => portal().getAttribute("aria-busy") === "true";
+  const answers: [() => void, (e: Error) => void][] = [];
+  go.OpenPortal.mockImplementation(() => new Promise<void>((yes, no) => answers.push([yes, no])));
+  expect(marked()).toBe(false);
+  await user.click(portal());
+  await user.click(portal());
+  expect(marked()).toBe(true);
+  await act(async () => answers[0][0]());
+  expect(marked()).toBe(true); // the other one is still on its way
+  await act(async () => answers[1][1](trouble(Reason.Other, { message: "Azure's list of your vaults did not come" })));
+  expect(marked()).toBe(false);
+  expect(dialog.getByText("Azure's list of your vaults did not come")).toBeTruthy();
+});
+
 // Azure only says how a vault is set up to those for whom it lists it.
 test("a vault that Azure does not list has no such button", async () => {
   go.Settings.mockResolvedValue({ ...(await go.Settings()), pins: ["build-agents"] });

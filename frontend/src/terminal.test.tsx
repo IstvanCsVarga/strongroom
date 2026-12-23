@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { createElement } from "react";
 import { expect, test, vi } from "vitest";
@@ -68,6 +68,31 @@ test("a terminal that does not open says why, as the portal does", async () => {
   await waitFor(() => expect(said("payments-prod")).toHaveLength(1));
   await user.click(button());
   await waitFor(() => expect(said("payments-prod")).toEqual([]));
+});
+
+// Go waits for Azure's list of vaults where it has none with the vault, and that can take minutes. A press is not
+// held back, so several calls can be on their way at once.
+test("the buttons for a terminal and for the portal are marked while a call of their own is on its way, until the last of them has ended", async () => {
+  const user = await open("payments-prod");
+  const portal = () => screen.getByRole("button", { name: "Open in the Azure portal" });
+  const marked = () => [button(), portal()].map((b) => b.getAttribute("aria-busy") === "true");
+  const answers: [(names: string[]) => void, (e: Error) => void][] = [];
+  go.OpenTerminal.mockImplementation(() => new Promise((yes, no) => answers.push([yes, no])));
+  expect(marked()).toEqual([false, false]);
+  press(); // the key goes the same way as the button
+  expect(marked()).toEqual([true, false]);
+  await user.click(button());
+  expect(go.OpenTerminal).toHaveBeenCalledTimes(2);
+  await act(async () => answers[0][0](["KEY_VAULT_NAME"]));
+  expect(marked()).toEqual([true, false]); // the other one is still on its way
+  await act(async () => answers[1][1](trouble(Reason.Other, { message: "Azure's list of your vaults did not come" })));
+  expect(marked()).toEqual([false, false]);
+  let opened!: () => void;
+  go.OpenPortal.mockImplementation(() => new Promise<void>((yes) => (opened = yes)));
+  await user.click(portal());
+  expect(marked()).toEqual([false, true]);
+  await act(async () => opened());
+  expect(marked()).toEqual([false, false]);
 });
 
 test("Ctrl and T open a terminal for the vault in front", async () => {
