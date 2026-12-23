@@ -708,7 +708,7 @@ test("a change that ends without an answer of Go has the list read again", async
     throw new TypeError("Load failed");
   });
   await user.click(button("Delete…"));
-  expect((await screen.findByRole("alert")).textContent).toBe("That did not workLoad failed");
+  expect((await screen.findByRole("alert")).textContent).toMatch(/^It is not clear whether that workedAzure may have made the change, or a part of it\. You can safely try again\./);
   expect(screen.queryByRole("dialog")).toBeNull();
   await waitFor(() => expect(rows()).toEqual(["db-password", "old-token Disabled", "pay", "signing"]));
   expect(selected()).toEqual(["db-password", "old-token"]);

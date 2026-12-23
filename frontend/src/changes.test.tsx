@@ -1053,6 +1053,29 @@ test.each([
   expect(await screen.findByRole("button", { name: label })).toBeTruthy();
 });
 
+// What comes back without a word of Go's, such as a crash in Go, is no answer of Go's either. Go has named no address
+// then, so the window names the one that the vault has refused: the rule would have been for that one.
+test.each([
+  ["Give yourself access", "GrantAccess", trouble(Reason.NoRole), "Azure may have made the change, or a part of it. You can safely try again."],
+  [
+    "Let this address through",
+    "AllowAddress",
+    trouble(Reason.Firewall, { address: "203.0.113.7", public: true }),
+    "The firewall may have a rule for 203.0.113.7 by now. The vault's networking in the Azure portal shows which rules it has: look at them before you try again.",
+  ],
+] as const)("a change of who can use the vault that ends without a word of Go's is one without a clear answer: %s", async (label, call, problem, says) => {
+  go.Items.mockRejectedValue(problem);
+  go[call].mockRejectedValue(new Error("runtime error: index out of range"));
+  const user = await open("payments-prod");
+  const button = await screen.findByRole("button", { name: label });
+  const before = go.Items.mock.calls.length;
+  await user.click(button);
+  expect((await screen.findByText(says)).closest("[role=alert]")!.textContent).toMatch(/^It is not clear whether that worked/);
+  await waitFor(() => expect(go.Items.mock.calls.length).toBeGreaterThan(before)); // only the vault knows
+  expect(screen.queryByText(/Waiting/)).toBeNull();
+  expect(await screen.findByRole("button", { name: label })).toBeTruthy();
+});
+
 test("access is asked for once at a time", async () => {
   go.Items.mockRejectedValue(trouble(Reason.NoRole));
   go.GrantAccess.mockImplementation(never);

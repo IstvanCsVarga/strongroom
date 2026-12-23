@@ -2,7 +2,7 @@ import type { CancellablePromise } from "@wailsio/runtime";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { ActivateDialog } from "./ActivateDialog";
 import type { Target } from "./address";
-import { Kind, Level, problem as explain, Reason, service, tried, until, type Eligibility, type Item, type Problem, type Saved, type Vault, type Want } from "./api";
+import { Kind, Level, Reason, service, tried, until, type Eligibility, type Item, type Problem, type Saved, type Vault, type Want } from "./api";
 import { CertificateDialog } from "./CertificateDialog";
 import { CertificateFileDialog } from "./CertificateFileDialog";
 import { ChangeDialog, complete, told, type Changing, type Report } from "./ChangeDialog";
@@ -320,7 +320,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
     if (app.uncopied?.vault === name) app.forget();
   };
   const [allowing, setAllowing] = useState(false);
-  const allow = (label: string, reason: Reason, change: (vault: string) => CancellablePromise<boolean>) => ({
+  const allow = (label: string, reason: Reason, change: (vault: string) => CancellablePromise<boolean>, address = "") => ({
     label: allowing ? "Asking Azure…" : label,
     run: () => {
       if (allowing) return;
@@ -334,8 +334,11 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
       };
       change(name).then(done, (e) => {
         done();
-        app.fail(e);
-        if (explain(e).reason === Reason.Unsure) refresh(); // only the vault knows whether it worked
+        const why = tried(e);
+        // Go names the address after no clear answer to a rule of a firewall, and the window does not call it safe
+        // to try again then. What ends without a word of Go's names none, so the one that the vault refused stands for it.
+        app.fail(why.reason === Reason.Unsure ? { ...why, address: why.address || address } : why);
+        if (why.reason === Reason.Unsure) refresh(); // only the vault knows whether it worked
       });
     },
   });
@@ -356,7 +359,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
       : refused && refused.reason === Reason.NoPolicy
         ? { label: "Give yourself an access policy…", run: () => grant(wanted.map((kind) => ({ kind, level: Level.Read }))) }
         : refused && refused.reason === Reason.Firewall && refused.public
-          ? allow("Let this address through", Reason.Firewall, service.AllowAddress)
+          ? allow("Let this address through", Reason.Firewall, service.AllowAddress, refused.address)
           : undefined;
   // A policy that has changed takes Azure a moment as well, and Go has said so in its own words. One that allows
   // already what was ticked can take that moment too, where the vault refuses it all the same: it was changed
@@ -715,7 +718,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
       },
       (e) => {
         setChanging(null);
-        unsay.current = app.fail(e);
+        unsay.current = app.fail(tried(e));
         // What Go refuses comes with its reason, and it has not begun then. Anything else is no answer of Go,
         // so nobody knows how far it has come, and only the vault can tell.
         if (!(e as { cause?: unknown } | undefined)?.cause) refresh();
@@ -736,7 +739,7 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
       setNews({ text: `${secret} has its value from ${moment(created)} again.` });
       return true;
     } catch (e) {
-      const problem = explain(e);
+      const problem = tried(e);
       setRestoring({ name: secret, version, problem });
       // It may have worked all the same, or the secret is not what the window shows any more.
       if ([Reason.Unsure, Reason.NotFound, Reason.Disabled, Reason.Other].includes(problem.reason)) refresh();
