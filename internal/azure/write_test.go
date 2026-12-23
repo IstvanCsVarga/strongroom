@@ -2237,29 +2237,32 @@ func TestNoChangeLeavesForASessionThatIsOver(t *testing.T) {
 // busy. A session that is over gets neither the second role nor a second
 // try, and the SDK does not go on trying. What has left before is told as it
 // is: the first role is there, and a try that Azure was too busy for may have
-// been made.
+// been made. Only Azure's own no to a try says that it has not: if that is
+// all that has come back, the window hears that Azure refused the change and
+// that it was not sent again.
 func TestNoRoleLeavesForASessionThatIsOver(t *testing.T) {
 	for name, tt := range map[string]struct {
-		nth   int  // the change that the session ends before
-		busy  bool // whether Azure is too busy for the first try
+		nth   int // the change that the session ends before
+		busy  int // what Azure answers the first try with, if it is too busy for it
 		says  string
 		as    Reason
 		wrote int
 	}{
-		"the second role":   {2, false, "You have the role Key Vault Secrets User now, but not Key Vault Reader: you have signed out or signed in again since, so the change was not sent", Unsure, 1},
-		"the second try":    {2, true, "the change was sent, but no answer to it could be read", Unsure, 1},
-		"the first of them": {1, false, "you have signed out or signed in again since, so the change was not sent", Other, 0},
+		"the second role":                      {2, 0, "You have the role Key Vault Secrets User now, but not Key Vault Reader: you have signed out or signed in again since, so the change was not sent", Unsure, 1},
+		"the second try":                       {2, http.StatusServiceUnavailable, "the change was sent, but no answer to it could be read", Unsure, 1},
+		"the second try, after Azure's own no": {2, http.StatusTooManyRequests, "Azure refused the change, and you have signed out or signed in again since, so it was not sent again", Other, 1},
+		"the first of them":                    {1, 0, "you have signed out or signed in again since, so the change was not sent", Other, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				v := vault("myvault")
 				v.RBAC = new(true)
 				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
-				if tt.busy {
+				if tt.busy != 0 {
 					az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
 						if writes(r) {
-							w.WriteHeader(http.StatusServiceUnavailable)
-							_, _ = w.Write([]byte(`{"error":{"code":"ServiceUnavailable","message":"not now"}}`))
+							w.WriteHeader(tt.busy)
+							_, _ = w.Write([]byte(`{"error":{"code":"` + strings.ReplaceAll(http.StatusText(tt.busy), " ", "") + `","message":"not now"}}`))
 						}
 						return writes(r)
 					}

@@ -287,6 +287,11 @@ func Late(err error) bool { return errors.Is(err, errLate) }
 // then: the user has signed out, or signed in to something else.
 var errOver = &finding{Other, "you have signed out or signed in again since, so the change was not sent"}
 
+// errNotAgain says that Azure has refused a change in the form of its
+// errors, and that the change was not sent again because its session was over
+// by then.
+var errNotAgain = &finding{Other, "Azure refused the change, and you have signed out or signed in again since, so it was not sent again"}
+
 // Over tells whether an error is that the session was over before a change
 // was sent, see Client.Session. Nothing was sent then.
 func Over(err error) bool { return errors.Is(err, errOver) }
@@ -770,10 +775,18 @@ func tokenRefused(resp *http.Response, err error) bool {
 // and keep what Azure says about it, and HTTP/2 can give up an answer that has
 // begun. What comes back can hold a secret, so the error quotes Azure's errors
 // and those of the network, and nothing else.
+//
+// Azure is asked again after some of its errors, such as that it is busy. If
+// such a try is kept because the session is over, see leaving, and every try
+// before it got Azure's own no, nothing was changed, and the error says that
+// and why no other try has left.
 func unsure(ctx context.Context, err error) error {
 	tried, _ := ctx.Value(leftKey{}).(*tries)
 	if err == nil || tried == nil || !tried.left {
 		return late(ctx, err)
+	}
+	if Over(err) && !tried.open {
+		return errNotAgain
 	}
 	p := Explain(err)
 	message, network := "the change was sent, but no answer to it could be read", false
