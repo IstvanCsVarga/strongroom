@@ -613,10 +613,11 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
   };
   // Go has said clearly since what has become of a thing: that Azure has not made it, or that its name is taken.
   // That is the last word about it, so what the vault has said of it before is over. A list that does not have
-  // what Go says the vault has is behind, and is read again.
+  // what Go says the vault has is behind, and is read again. The name can be that of a certificate's key, which
+  // the list of keys has: it is not behind then, however often Go says so.
   const over = (of: Doubt, listed = false) => {
     setLines((old) => old.filter((t) => thing(t) !== thing(of)));
-    if (listed && !entry(of)) refresh();
+    if (listed && !lists[of.kind].items.some((i) => i.name.toLowerCase() === of.name.toLowerCase())) refresh();
   };
   /** unlisted is why the list of a kind could not be read since something of that kind came into doubt, if it could not. */
   const unlisted = (kind: Kind) => (doubts.some((d) => d.kind === kind) && lists[kind].read === again ? lists[kind].problem : undefined);

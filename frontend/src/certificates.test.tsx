@@ -1016,6 +1016,22 @@ test("a key is told as created under a name that only the key of a certificate h
   expect(screen.getByRole("region", { name: "web" })).toBeTruthy();
 });
 
+// Go has looked, and says whose the key of that name is. The list of keys has that key, so it is not behind.
+test("a name that Go says the key of a certificate has does not have the vault read again", async () => {
+  contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Certificate, "web"), item(Kind.Key, "web", { managed: true })];
+  const user = await open("payments-prod");
+  await waitFor(() => expect(rows()).toContain("web"));
+  await key(user, "WEB");
+  const read = go.Items.mock.calls.length;
+  for (let tries = 0; tries < 3; tries++) {
+    go.CreateKey.mockRejectedValueOnce(trouble(Reason.Exists, { message: "payments-prod already has a key named WEB, which belongs to a certificate" }));
+    await user.click(button("Create"));
+    expect((await box().findByRole("alert")).textContent).toMatch(/which belongs to a certificate/);
+    await later(100);
+  }
+  expect(go.Items.mock.calls.length).toBe(read);
+});
+
 // What the vault has said of a thing is not true of one that is gone.
 test("a deletion takes away what the vault has said of the key or the certificate that is deleted, and nothing that it has said of another", async () => {
   for (const [kind, called, label, gone] of [
