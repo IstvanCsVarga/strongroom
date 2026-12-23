@@ -277,21 +277,24 @@ func Late(err error) bool { return errors.Is(err, errLate) }
 type forChangeKey struct{}
 
 // ForChange returns the context for the other lists that are read before
-// something changes: the vaults that Azure lists, which whatever changes
-// something may have to read first, and for a copy and an import the deleted
-// secrets of a vault. Nobody can give up on those either, so each page of a
-// list that is read with it has two minutes, as in Secrets. Whether the window
-// may open a vault is asked with it as well: the window does not give up on
-// that. So is the page of a vault's secrets that tells which address the
-// vault sees, before a rule for it goes into the firewall. The window's own
-// lists are read without it: the window can give up on them, and no change
-// waits for them.
+// something changes: for a copy and an import the deleted secrets of a vault.
+// Nobody can give up on those either, so each page of a list that is read
+// with it has two minutes, as in Secrets. So has the page of a vault's secrets
+// that tells which address the vault sees, before a rule for it goes into the
+// firewall. The window's own lists of a vault are read without it: the window
+// can give up on them, and no change waits for them.
+//
+// The vaults that Azure lists, which whatever changes something may have to
+// wait for first, have two minutes for each page whoever waits: see Vaults.
+// With this context a call waits two minutes at most for them, see Wait, and
+// Unsent tells it that its change was not sent.
 func ForChange(ctx context.Context) context.Context {
 	return context.WithValue(ctx, forChangeKey{}, true)
 }
 
-// inTime reads one page of a list. With a context from ForChange the page has
-// patience, and its error says so if that is over.
+// inTime reads one page of a list, or waits for a list as Wait says. With a
+// context from ForChange that has patience, and its error says so if that is
+// over.
 func inTime[P any](ctx context.Context, read func(context.Context) (P, error)) (P, error) {
 	if ctx.Value(forChangeKey{}) == nil {
 		return read(ctx)

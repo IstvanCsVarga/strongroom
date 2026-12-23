@@ -54,8 +54,8 @@ func (s *Service) ImportSecrets(ctx context.Context, vault string) (*Imported, e
 	}
 	defer c.end()
 	// Nobody can give up on an import. So if the session has to ask Azure for
-	// its list of vaults first, each page of that list has two minutes. The
-	// list has an end as well, for whoever reads it: see azure.Vaults.
+	// its list of vaults first, the import waits two minutes at most for that:
+	// see azure.Wait.
 	if err := s.may(azure.ForChange(ctx), c, vault); err != nil || s.o.OpenPath == nil {
 		return nil, err
 	}

@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -246,11 +248,12 @@ func TestVaultsWithoutTheList(t *testing.T) {
 
 // Whether the window may open a vault can take Azure's list of vaults, and the
 // window does not give up on that question. An answer to it that stalls would
-// keep the call for good, and with it the list from every other call of the
-// session, because Azure is asked for it by one call at a time. So each page
-// of that list has two minutes here as well. After them the user is asked
-// about a vault that nobody could look up, and the session reads its list
-// again for whoever wants it next.
+// keep the call for good, and with it every other call of the session that
+// waits for the list, because the session reads it once at a time. So the
+// question waits two minutes at most, and each page of that list has two
+// minutes, whoever waits for it. After them the user is asked about a vault
+// that nobody could look up, and the session reads its list again for whoever
+// wants it next.
 func TestTheListForOpeningAVaultHasAnEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := start(t, "")
@@ -285,7 +288,7 @@ func TestTheListForOpeningAVaultHasAnEnd(t *testing.T) {
 		if len(f.questions) != 1 || !strings.Contains(f.questions[0].Text, "cannot tell") {
 			t.Errorf("asked %+v", f.questions)
 		}
-		// The window's own list waits for no call that has stalled.
+		// The window's own list is read anew, and waits for nothing that has stalled.
 		window, stop := context.WithTimeout(t.Context(), time.Hour)
 		defer stop()
 		from = time.Now()
@@ -294,6 +297,638 @@ func TestTheListForOpeningAVaultHasAnEnd(t *testing.T) {
 		}
 		giveUp()
 		<-ended
+	})
+}
+
+// The session's read of Azure's list of vaults has two minutes for each page,
+// and still it can stay away for longer: what gets its token does not always
+// heed that it was given up, as when the system asks the user about its
+// keychain. Nothing waits behind such a read without an end. A change has two
+// minutes for all of its waiting, whatever becomes of the read, and hears then
+// that Azure did not answer and that nothing was sent. So has the question
+// whether the window may open a vault, which the window does not give up on
+// either. Every other call ends with its session at the latest.
+func TestNothingWaitsForGoodForAListWhoseTokenDoesNotCome(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := start(t, "")
+		if s := f.Start(t.Context()); !s.SignedIn {
+			t.Fatalf("not signed in: %+v", s)
+		}
+		f.answer = func(Question) bool { return false }
+		let := make(chan struct{}) // the token comes when this is closed, and not when it is given up
+		f.login.mu.Lock()
+		f.login.during = func() { <-let }
+		f.login.mu.Unlock()
+		var list error
+		listed := make(chan struct{})
+		go func() {
+			_, list = f.Vaults(t.Context())
+			close(listed)
+		}()
+		synctest.Wait()
+
+		for what, call := range map[string]func() error{
+			"a change": func() error {
+				_, err := f.DeleteSecret(t.Context(), "payments-prod", "api-key-00")
+				if told := (failure{}); !errors.As(err, &told) || told.Reason != azure.Unreachable || told.Message != "Azure did not answer in time, so the change was not sent" {
+					return fmt.Errorf("got %v", err)
+				}
+				return nil
+			},
+			"whether the window may open a vault": func() error {
+				asked := len(f.questions)
+				if ok, err := f.AllowVault(t.Context(), "payments-prod"); ok || err != nil {
+					return fmt.Errorf("got %v, %v", ok, err)
+				}
+				if len(f.questions) != asked+1 || !strings.Contains(f.questions[asked].Text, "cannot tell") {
+					return fmt.Errorf("asked %+v", f.questions[asked:])
+				}
+				return nil
+			},
+		} {
+			from, ended := time.Now(), make(chan error, 1)
+			go func() { ended <- call() }()
+			select {
+			case err := <-ended:
+				if took := time.Since(from).Truncate(time.Second); err != nil || took != 2*time.Minute {
+					t.Errorf("%s: after %v: %v", what, took, err)
+				}
+			case <-time.After(24 * time.Hour):
+				t.Errorf("%s has not ended after a day", what)
+				close(let) // or the test would not end either
+				<-ended
+				return
+			}
+		}
+		if len(f.changes()) != 0 {
+			t.Errorf("sent %q", f.changes())
+		}
+
+		select {
+		case <-listed:
+			t.Fatalf("the window's list has ended without a token: %v", list)
+		default:
+		}
+		f.SignOut(t.Context())
+		synctest.Wait()
+		select {
+		case <-listed:
+			if list == nil || list.Error() != errOver.Error() {
+				t.Errorf("the window's list: got %v", list)
+			}
+		default:
+			t.Error("the window's list has not ended with its session")
+		}
+		close(let)
+		<-listed
+	})
+}
+
+// counted is an Azure that notes how many lists of vaults it is asked for at
+// the same time.
+type counted struct {
+	http.RoundTripper
+	mu        sync.Mutex
+	now, most int
+}
+
+func (c *counted) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.Contains(r.URL.Path, "ResourceGraph") {
+		c.mu.Lock()
+		c.now++
+		c.most = max(c.most, c.now)
+		c.mu.Unlock()
+		defer func() {
+			c.mu.Lock()
+			c.now--
+			c.mu.Unlock()
+		}()
+	}
+	return c.RoundTripper.RoundTrip(r)
+}
+
+// Whether Azure lists a vault is Azure's to say, and what the window asks for
+// meanwhile changes nothing of it. The window can ask for the list of vaults
+// as often as it likes, and give each call up when it likes. Azure still
+// answers with whole lists, none of them has the vault, and so the user reads
+// that Azure does not list it, and not that nobody could tell. The session
+// reads that list, one read at a time: no call keeps it from the question, and
+// none ends it.
+func TestWhatTheWindowAsksForDoesNotChangeTheQuestion(t *testing.T) {
+	const doesNotList = "Azure does not list this vault among yours. Open it only if you know it: whoever runs a vault can see who asks it for what."
+	for how, asks := range map[string]func(*testing.T, *fixture){
+		// A thousand calls after the first list, each of which waits for its own.
+		"calls that wait": func(t *testing.T, f *fixture) {
+			if vaults, err := f.Vaults(t.Context()); err != nil || len(vaults) != 2 {
+				t.Fatalf("got %v, %v", vaults, err)
+			}
+			for range 1000 {
+				go func() { _, _ = f.Vaults(t.Context()) }()
+			}
+			synctest.Wait()
+		},
+		// 700 calls from the sign-in on, each given up 190 ms after the one
+		// before it, and Azure takes 200 ms for a list.
+		"calls that are given up before Azure answers": func(t *testing.T, f *fixture) {
+			for n := range 700 {
+				ctx, giveUp := context.WithTimeout(t.Context(), time.Duration(n+1)*190*time.Millisecond)
+				go func() {
+					defer giveUp()
+					_, _ = f.Vaults(ctx)
+				}()
+				synctest.Wait() // so that they wait in this order
+			}
+		},
+	} {
+		t.Run(how, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := start(t, "")
+				f.azure.Delay = 200 * time.Millisecond
+				az := &counted{RoundTripper: f.azure}
+				f.o.HTTP = egress.New(az)
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				asks(t, f)
+				f.answer = func(Question) bool { return false }
+				from := time.Now()
+				if ok, err := f.AllowVault(t.Context(), "evil-vault"); ok || err != nil {
+					t.Errorf("got %v, %v", ok, err)
+				}
+				if took := time.Since(from); len(f.questions) != 1 || f.questions[0].Text != doesNotList || took > time.Minute {
+					t.Errorf("after %v: asked %+v", took, f.questions)
+				}
+				time.Sleep(time.Hour) // every call has ended then
+				if az.most != 1 {
+					t.Errorf("Azure was asked for %d lists of vaults at the same time", az.most)
+				}
+			})
+		})
+	}
+}
+
+// lists has Azure answer the n-th question for its list of vaults, counted
+// from 1, as say does. What it returns tells how often Azure was asked.
+func (f *fixture) lists(say func(n int, w http.ResponseWriter)) (asked func() int) {
+	n := 0
+	f.azure.Change(func() {
+		f.azure.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+			if !strings.Contains(r.URL.Path, "ResourceGraph") {
+				return false
+			}
+			n++
+			w.Header().Set("Content-Type", "application/json")
+			say(n, w)
+			return true
+		}
+	})
+	return func() (now int) {
+		f.azure.Change(func() { now = n })
+		return now
+	}
+}
+
+// listOf is a whole list of vaults with these names, as Azure sends it.
+func listOf(w http.ResponseWriter, names ...string) {
+	rows := make([]string, len(names))
+	for i, name := range names {
+		rows[i] = fmt.Sprintf(`{"name":%q}`, name)
+	}
+	_, _ = fmt.Fprintf(w, `{"totalRecords":%d,"count":%d,"data":[%s]}`, len(rows), len(rows), strings.Join(rows, ","))
+}
+
+// noList is Azure's no to the question for its list of vaults. The SDK does
+// not ask again after it.
+func noList(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusForbidden)
+	_, _ = w.Write([]byte(`{"error":{"code":"AuthorizationFailed","message":"no list for you"}}`))
+}
+
+// A call that needs to know whether Azure lists a vault waits for the list
+// that is on its way, because a yes can come from it. A no is from a list
+// that Azure was asked for after the call came, and the list that the session
+// reads next is such a one: the call takes it, and asks for no other. So what
+// becomes of a list after that one is nothing to the call. Here the window
+// has asked for the list twice. Azure sends two whole lists and refuses a
+// third.
+func TestACallTakesTheListThatBeganAfterIt(t *testing.T) {
+	const doesNotList = "Azure does not list this vault among yours. Open it only if you know it: whoever runs a vault can see who asks it for what."
+	// asks has the window ask for the list, and once more while Azure answers.
+	asks := func(t *testing.T, f *fixture) {
+		go func() { _, _ = f.Vaults(t.Context()) }()
+		time.Sleep(50 * time.Millisecond)
+		go func() { _, _ = f.Vaults(t.Context()) }()
+		synctest.Wait()
+	}
+	for what, tt := range map[string]struct {
+		second []string // what the second list has
+		call   func(*testing.T, *fixture)
+	}{
+		// A whole list from after the question does not have the vault.
+		"a vault that Azure does not list": {[]string{"payments-prod"}, func(t *testing.T, f *fixture) {
+			f.answer = func(Question) bool { return false }
+			if ok, err := f.AllowVault(t.Context(), "evil-vault"); ok || err != nil {
+				t.Errorf("got %v, %v", ok, err)
+			}
+			if len(f.questions) != 1 || f.questions[0].Text != doesNotList {
+				t.Errorf("asked %+v", f.questions)
+			}
+		}},
+		// A yes that has come stays one.
+		"a vault that the second list has": {[]string{"payments-dev", "payments-prod"}, func(t *testing.T, f *fixture) {
+			if page, err := f.Items(t.Context(), "payments-prod", azure.Secret, ""); err != nil || len(page.Items) == 0 {
+				t.Errorf("got %+v, %v", page, err)
+			}
+		}},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := start(t, "")
+				f.azure.Delay = 200 * time.Millisecond
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				asked := f.lists(func(n int, w http.ResponseWriter) {
+					switch n {
+					case 1:
+						listOf(w, "payments-dev")
+					case 2:
+						listOf(w, tt.second...)
+					default:
+						noList(w)
+					}
+				})
+				asks(t, f)
+				tt.call(t, f)
+				time.Sleep(time.Minute) // every read has ended then
+				if n := asked(); n != 2 {
+					t.Errorf("Azure was asked for its list of vaults %d times", n)
+				}
+			})
+		})
+	}
+}
+
+// That Azure does not list a vault is never taken from a list that was on
+// its way when the call came: the vault can be newer than that list. Here it
+// is, and the next list has it. So the window may open the vault without a
+// question, and a change of something in it gets as far as its own question.
+func TestANoIsNotTakenFromAListFromBeforeTheCall(t *testing.T) {
+	for what, call := range map[string]func(*testing.T, *fixture){
+		"whether the window may open the vault": func(t *testing.T, f *fixture) {
+			if ok, err := f.AllowVault(t.Context(), "payments-prod"); !ok || err != nil || len(f.questions) != 0 {
+				t.Errorf("got %v, %v, and asked %+v", ok, err, f.questions)
+			}
+		},
+		"a change": func(t *testing.T, f *fixture) {
+			if _, err := f.DeleteSecret(t.Context(), "payments-prod", "api-key-00"); err != nil || len(f.questions) != 1 || !strings.Contains(f.questions[0].Title, "api-key-00") {
+				t.Errorf("got %v, and asked %+v", err, f.questions)
+			}
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := start(t, "")
+				f.azure.Delay = 200 * time.Millisecond
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				f.answer = func(Question) bool { return false }
+				asked := f.lists(func(n int, w http.ResponseWriter) {
+					if n == 1 {
+						listOf(w, "payments-dev")
+						return
+					}
+					listOf(w, "payments-dev", "payments-prod")
+				})
+				go func() { _, _ = f.Vaults(t.Context()) }()
+				time.Sleep(50 * time.Millisecond)
+				call(t, f)
+				if n := asked(); n != 2 {
+					t.Errorf("Azure was asked for its list of vaults %d times", n)
+				}
+			})
+		})
+	}
+}
+
+// A read that brings no list leaves the session the list that it has: what
+// Azure has listed stays listed, for the search, for the window's way into
+// those vaults and for a change to one of them, which needs to know where
+// Azure has it.
+func TestAReadWithoutAListLeavesTheSessionItsList(t *testing.T) {
+	f := signedIn(t)
+	f.answer = func(Question) bool { return false }
+	if vaults, err := f.Vaults(t.Context()); err != nil || len(vaults) != 2 {
+		t.Fatalf("got %v, %v", vaults, err)
+	}
+	f.lists(func(_ int, w http.ResponseWriter) { noList(w) })
+	if vaults, err := f.Vaults(t.Context()); vaults != nil || err == nil {
+		t.Fatalf("got %v, %v", vaults, err)
+	}
+	if found := f.FindVaults("payments"); len(found) != 2 {
+		t.Errorf("the search finds %v", found)
+	}
+	if page, err := f.Items(t.Context(), "payments-prod", azure.Secret, ""); err != nil || len(page.Items) == 0 {
+		t.Errorf("a look into a vault: got %+v, %v", page, err)
+	}
+	if _, err := f.GrantAccess(t.Context(), "payments-prod"); err != nil || len(f.questions) != 1 || f.questions[0].Title != "Give yourself access to payments-prod?" {
+		t.Errorf("a change to a vault: got %v, and asked %+v", err, f.questions)
+	}
+}
+
+// Calls that come at the same moment, as those of tabs that load together,
+// share one read. None of them takes the read that another has just begun
+// for too old, and asks for one more.
+func TestCallsAtTheSameMomentShareOneRead(t *testing.T) {
+	for round := range 300 {
+		f := signedIn(t)
+		asked := f.lists(func(n int, w http.ResponseWriter) {
+			time.Sleep(200 * time.Microsecond)
+			if n > 1 {
+				noList(w)
+				return
+			}
+			listOf(w, "payments-prod")
+		})
+		var calls sync.WaitGroup
+		begin := make(chan struct{})
+		for range 2 * runtime.NumCPU() {
+			calls.Go(func() {
+				<-begin
+				if ok, err := f.conn.lists(context.Background(), "payments-prod"); !ok || err != nil {
+					t.Errorf("round %d: got %v, %v", round, ok, err)
+				}
+			})
+		}
+		close(begin)
+		calls.Wait()
+		if n := asked(); n != 1 {
+			t.Fatalf("round %d: Azure was asked for its list of vaults %d times", round, n)
+		}
+	}
+}
+
+// Azure's no to the list of vaults is one answer for every call that waits
+// for that read, and each of them sorts it for its window. The SDK's error is
+// not for that: it reads the answer again whenever it is asked what it says.
+// So what the session keeps of a read is Strongroom's own error, sorted once,
+// and all who wait read the same words. This is also for -race.
+func TestOneAnswerForAllWhoWait(t *testing.T) {
+	f := signedIn(t)
+	f.azure.Change(func() { f.azure.Delay = 20 * time.Millisecond })
+	f.lists(func(_ int, w http.ResponseWriter) { noList(w) })
+	for range 5 {
+		var calls sync.WaitGroup
+		for range 20 {
+			calls.Go(func() {
+				_, err := f.Vaults(t.Context())
+				if told := (failure{}); !errors.As(err, &told) || told.Reason != azure.NotAllowed || told.Message != "no list for you" {
+					t.Errorf("got %v", err)
+				}
+			})
+		}
+		calls.Wait()
+	}
+	_, err := f.conn.listVaults(t.Context())
+	if err == nil || errors.As(err, new(*azcore.ResponseError)) {
+		t.Errorf("all who wait get the SDK's error: %T", err)
+	}
+}
+
+// A change to a vault itself needs to know where Azure has it, which is in
+// Azure's list. Whoever has opened the vault before reaches it without a
+// list, so the session may have none yet when the change comes, or none with
+// the vault. Then the change waits for the list, as every change does. That
+// Azure does not list the vault is said only after a whole list without it,
+// from a read that began after the call. Where no list has come, the window
+// hears why, and that nothing was sent.
+func TestAChangeToAVaultThatWasOpenedBefore(t *testing.T) {
+	const opened = `{"opened":["payments-prod"]}`
+	const notListed = `Azure does not list "payments-prod" among your vaults, so Strongroom cannot change it`
+	const access = "Give yourself access to payments-prod?"
+	for what, tt := range map[string]struct {
+		azure func(*testing.T, *fixture) // what Azure does with its list
+		asked string                     // the question that the change comes to, if any
+		says  string                     // what the window hears, if anything
+		took  time.Duration
+	}{
+		"the list is on its way": {func(t *testing.T, f *fixture) {
+			go func() { _, _ = f.Vaults(t.Context()) }()
+			time.Sleep(time.Second)
+		}, access, "", 4 * time.Second},
+		"nobody has asked for the list": {func(*testing.T, *fixture) {}, access, "", 5 * time.Second},
+		"Azure refuses the list": {func(t *testing.T, f *fixture) {
+			f.lists(func(_ int, w http.ResponseWriter) { noList(w) })
+			_, _ = f.Vaults(t.Context())
+		}, "", "Azure's list of your vaults did not come, so the change was not sent: no list for you", 5 * time.Second},
+		"the list on its way has the vault, and the next one does not come": {func(t *testing.T, f *fixture) {
+			f.lists(func(n int, w http.ResponseWriter) {
+				if n > 1 {
+					noList(w)
+					return
+				}
+				listOf(w, "payments-prod")
+			})
+			go func() { _, _ = f.Vaults(t.Context()) }()
+			time.Sleep(time.Second)
+		}, access, "", 4 * time.Second},
+		"a whole list does not have the vault": {func(t *testing.T, f *fixture) {
+			f.lists(func(_ int, w http.ResponseWriter) { listOf(w, "payments-dev") })
+			go func() { _, _ = f.Vaults(t.Context()) }()
+			time.Sleep(time.Second)
+		}, "", notListed, 9 * time.Second},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := start(t, opened)
+				f.azure.Delay = 5 * time.Second
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				f.answer = func(Question) bool { return false }
+				tt.azure(t, f)
+				from := time.Now()
+				_, err := f.GrantAccess(t.Context(), "payments-prod")
+				if said := fmt.Sprint(err); (tt.says == "") != (err == nil) || err != nil && said != tt.says {
+					t.Errorf("got %v", err)
+				}
+				if took := time.Since(from).Truncate(time.Second); took != tt.took {
+					t.Errorf("it took %v, want %v", took, tt.took)
+				}
+				if (tt.asked == "") != (len(f.questions) == 0) || tt.asked != "" && f.questions[0].Title != tt.asked {
+					t.Errorf("asked %+v", f.questions)
+				}
+				if len(f.changes()) != 0 {
+					t.Errorf("sent %q", f.changes())
+				}
+				time.Sleep(time.Minute) // every read has ended then
+			})
+		})
+	}
+
+	// Everything that changes the vault itself waits in the same way, and so
+	// does the look for the roles that the user can activate.
+	for what, call := range map[string]func(*fixture, context.Context) error{
+		"the firewall": func(f *fixture, ctx context.Context) error {
+			return errorOf(f.AllowAddress(ctx, "payments-prod"))
+		},
+		"an access policy": func(f *fixture, ctx context.Context) error {
+			return errorOf(f.AllowMe(ctx, "payments-prod", nil))
+		},
+		"a role for a time": func(f *fixture, ctx context.Context) error {
+			return errorOf(f.ActivateRole(ctx, "payments-prod", "none", 60, ""))
+		},
+		"the roles to activate": func(f *fixture, ctx context.Context) error {
+			return errorOf(f.EligibleRoles(ctx, "payments-prod"))
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := start(t, opened)
+				f.azure.Delay = 5 * time.Second
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				f.answer = func(Question) bool { return false }
+				go func() { _, _ = f.Vaults(t.Context()) }()
+				time.Sleep(time.Second)
+				from := time.Now()
+				if err := call(f, t.Context()); err != nil && strings.Contains(err.Error(), "does not list") {
+					t.Errorf("got %v", err)
+				}
+				if took := time.Since(from); took < 4*time.Second {
+					t.Errorf("it has not waited for the list: it took %v", took)
+				}
+				time.Sleep(time.Minute) // every read has ended then
+			})
+		})
+	}
+}
+
+// failing is an Azure whose first list of vaults makes what reads it panic.
+type failing struct {
+	http.RoundTripper
+	lists *atomic.Int32
+}
+
+func (f failing) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.Contains(r.URL.Path, "ResourceGraph") && f.lists.Add(1) == 1 {
+		panic("the list has made Strongroom fail")
+	}
+	return f.RoundTripper.RoundTrip(r)
+}
+
+// The session reads Azure's list of vaults, and not the call of the window
+// that asked for it. So a panic in that read is not one in the call, which
+// would end the call and nothing else. It ends the read all the same, and
+// not Strongroom: whoever waited for the list hears that the read failed,
+// without what the panic says, and the session reads again for the next one.
+func TestAPanicInTheReadOfTheListEndsOnlyThatRead(t *testing.T) {
+	f := start(t, "")
+	f.o.HTTP = egress.New(failing{f.azure, new(atomic.Int32)})
+	if s := f.Start(t.Context()); !s.SignedIn {
+		t.Fatalf("not signed in: %+v", s)
+	}
+	const failed = "Strongroom failed while it read Azure's list of your vaults"
+	vaults, err := f.Vaults(t.Context())
+	if told := (failure{}); vaults != nil || !errors.As(err, &told) || told.Reason != azure.Other || told.Message != failed {
+		t.Errorf("got %v, %v", vaults, err)
+	}
+	if vaults, err := f.Vaults(t.Context()); err != nil || len(vaults) != 2 {
+		t.Errorf("the next one: got %v, %v", vaults, err)
+	}
+}
+
+// unplugged is an Azure that cannot be reached for its list of vaults.
+type unplugged struct{ http.RoundTripper }
+
+func (u unplugged) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.Contains(r.URL.Path, "ResourceGraph") {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("no route to host")}
+	}
+	return u.RoundTripper.RoundTrip(r)
+}
+
+// A call that has waited for Azure's list of vaults hears why the list did
+// not come, in words that are true. A change hears as well that it was not
+// sent, whatever kept the list: Azure's no, Azure in trouble, an answer that
+// is no list, no way to Azure, or the end of the session. Nobody was asked
+// anything by then. The reason stays, because the window goes by it.
+//
+// Whoever has to sign in hears just that, as with every other change: the
+// window goes by what that error is, and offers the sign-in.
+func TestWhatACallHearsThatHasWaitedForTheList(t *testing.T) {
+	const notSent = "Azure's list of your vaults did not come, so the change was not sent: "
+	const over = "you have signed in again or signed out since"
+	answers := func(status int, body string) func(*fixture) {
+		return func(f *fixture) {
+			f.lists(func(_ int, w http.ResponseWriter) {
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(body))
+			})
+		}
+	}
+	for what, tt := range map[string]struct {
+		azure  func(*fixture) // what is wrong with Azure, if anything
+		leave  func(*fixture) // what the user does while the calls wait, if anything
+		reason azure.Reason
+		says   string // how what the window's own list hears ends
+	}{
+		"Azure's no":             {answers(http.StatusForbidden, `{"error":{"code":"AuthorizationFailed","message":"no list for you"}}`), nil, azure.NotAllowed, "no list for you"},
+		"Azure is busy":          {answers(http.StatusTooManyRequests, `{"error":{"code":"RateLimiting","message":"later"}}`), nil, azure.Throttled, "later"},
+		"Azure is in trouble":    {answers(http.StatusServiceUnavailable, `{"error":{"code":"ServiceUnavailable","message":"not now"}}`), nil, azure.Other, "not now"},
+		"a list that is no list": {answers(http.StatusOK, `{"totalRecords":1,"data":{"a":1}}`), nil, azure.Other, "could not read the list of vaults: json: cannot unmarshal object into Go value of type []azure.Vault"},
+		"no way to Azure":        {func(f *fixture) { f.o.HTTP = egress.New(unplugged{f.azure}) }, nil, azure.Unreachable, "dial tcp: no route to host"},
+		"signed out":             {nil, func(f *fixture) { f.SignOut(t.Context()) }, azure.Other, over},
+		"the same tenant again":  {nil, func(f *fixture) { _, _ = f.SwitchTenant(t.Context(), string(home)) }, azure.Other, over},
+		"another tenant":         {nil, func(f *fixture) { _, _ = f.SwitchTenant(t.Context(), string(other)) }, azure.Other, over},
+		"signed in again":        {nil, func(f *fixture) { _, _ = f.SignIn(t.Context(), "") }, azure.Other, over},
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := start(t, "")
+				f.azure.Delay = 200 * time.Millisecond
+				if tt.azure != nil {
+					tt.azure(f)
+				}
+				if s := f.Start(t.Context()); !s.SignedIn {
+					t.Fatalf("not signed in: %+v", s)
+				}
+				var list, change error
+				var calls sync.WaitGroup
+				calls.Go(func() { _, list = f.Vaults(t.Context()) })
+				synctest.Wait()
+				calls.Go(func() { _, change = f.DeleteSecret(t.Context(), "payments-prod", "api-key-00") })
+				time.Sleep(50 * time.Millisecond)
+				if tt.leave != nil {
+					tt.leave(f)
+				}
+				calls.Wait()
+				plain, sent := failure{}, failure{}
+				if !errors.As(list, &plain) || plain.Reason != tt.reason || !strings.HasSuffix(plain.Message, tt.says) || strings.Contains(plain.Message, "not sent") {
+					t.Errorf("the window's list: got %v", list)
+				}
+				if !errors.As(change, &sent) || sent.Reason != tt.reason || sent.Message != notSent+plain.Message {
+					t.Errorf("the change: got %v", change)
+				}
+				if len(f.questions) != 0 || len(f.changes()) != 0 {
+					t.Errorf("asked %+v and sent %q", f.questions, f.changes())
+				}
+			})
+		})
+	}
+
+	t.Run("who has to sign in", func(t *testing.T) {
+		f := signedIn(t)
+		f.login.needs[string(home)] = true
+		_, err := f.DeleteSecret(t.Context(), "payments-prod", "api-key-00")
+		if p := problem(t, err); p.Reason != azure.SignIn || p.SignIn == "" || p.Message != "Azure wants to check that it is still you" {
+			t.Errorf("got %+v", p)
+		}
+		if len(f.questions) != 0 || len(f.changes()) != 0 {
+			t.Errorf("asked %+v and sent %q", f.questions, f.changes())
+		}
 	})
 }
 
@@ -655,10 +1290,10 @@ var single = map[string]func(*fixture, context.Context) error{
 
 // Whatever changes something may have to ask Azure for its list of vaults
 // first, to know whether the window may reach the vault. That answer can stall
-// like any other, and the window does not give up on every change. So each
-// page of that list has two minutes there, as before a copy. Then the window
-// hears that Azure did not answer and that nothing was sent: nobody was asked,
-// and nothing has left.
+// like any other, and the window does not give up on every change. So the
+// change waits two minutes at most for that list, as a copy does. Then the
+// window hears that Azure did not answer and that nothing was sent: nobody was
+// asked, and nothing has left.
 func TestEveryChangeHasAnEndForTheFirstListOfVaults(t *testing.T) {
 	for what, run := range single {
 		t.Run(what, func(t *testing.T) {
@@ -953,8 +1588,8 @@ func TestACallThatIsOverAsksNothing(t *testing.T) {
 		}
 	}
 	// The window may open a vault that Azure lists. A call that is given up
-	// while another one reads that list does not wait for it, so it does not
-	// know whether the vault is in it, and that is nothing to ask the user.
+	// while that list is on its way does not wait for it, so it does not know
+	// whether the vault is in it, and that is nothing to ask the user.
 	f := start(t, "")
 	asked, let := make(chan struct{}), make(chan struct{})
 	f.o.HTTP = egress.New(slow{f.azure, "ResourceGraph", sync.OnceFunc(func() { close(asked) }), let})

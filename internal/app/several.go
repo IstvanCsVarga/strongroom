@@ -155,8 +155,8 @@ func (s *Service) several(ctx context.Context, vault string, names []string, how
 	}
 	defer c.end()
 	// Nobody can give up on this. So if the session has to ask Azure for its
-	// list of vaults first, each page of that list has two minutes. The list
-	// has an end as well, for whoever reads it: see azure.Vaults.
+	// list of vaults first, it waits two minutes at most for that: see
+	// azure.Wait.
 	if err := s.may(azure.ForChange(ctx), c, vault); err != nil {
 		return nil, err
 	}
