@@ -2325,7 +2325,9 @@ test("giving up under a name that the vault had before does not say that a certi
 });
 
 // The alert has said that the certificate may have been made. That is over, and the dialog says what the vault has.
-test("after no clear answer under a name that the vault had before, the dialog stays and says that the vault had one of that name", async () => {
+// Go sends a certificate only under a name that it has found free a moment before, so the one that the list had
+// was gone by then, and the one that the vault has now is not that one.
+test("after no clear answer under a name that the list had before, the dialog stays and says that it cannot tell whose certificate the vault has", async () => {
   const user = await open("payments-prod");
   await waitFor(() => expect(rows()).toContain("pay"));
   await begin(user, "pay");
@@ -2336,7 +2338,7 @@ test("after no clear answer under a name that the vault had before, the dialog s
   await arrive();
   await waitFor(() => expect(off("Create…")).toBe(false));
   expect(box().queryByRole("alert")).toBeNull();
-  expect(line()).toBe("The vault was read again. It has a certificate called pay, and it had one of that name before.");
+  expect(line()).toBe(theirs("pay"));
   expect(field("Name").value).toBe("pay");
   expect(screen.queryByRole("row", { selected: true })).toBeNull();
 });

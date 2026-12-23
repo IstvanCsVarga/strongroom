@@ -347,6 +347,23 @@ test("giving up under a name that the vault had before does not say that a key w
 
 const theirs = (called: string) => `The vault was read again. It has a key called ${called}. Strongroom cannot tell whether that is the one that was asked for, because somebody else may have made it since the vault was read before.`;
 
+// The list in the window can be hours old. Go sends a key only under a name that it has found free a moment before,
+// so a key that the list had was gone by then, and the one that the vault has now is not that one.
+test("after no clear answer, a key under a name that the list had before is not told as one that the vault had before", async () => {
+  const user = await open("payments-prod", "db-password");
+  await row("signing");
+  contents["payments-prod"] = contents["payments-prod"].filter((i) => i.name !== "signing"); // somebody deletes and purges it
+  await begin(user, "signing");
+  unsure(true);
+  await user.click(create());
+  await waitFor(() => expect(box().getByRole("status").textContent).toBe(theirs("signing")));
+  await user.click(box().getByRole("button", { name: "Cancel" }));
+  await closed();
+  expect(screen.getByText(theirs("signing")).closest("p")!.className).toBe("partly");
+  expect(screen.queryByText(/had one of that name before|was created/)).toBeNull();
+  expect(screen.getByRole("row", { selected: true }).textContent).toContain("db-password");
+});
+
 // The list in the window can be hours old, and Go looks whether the name is free only after its question. Whoever
 // gives up while that is open has sent nothing, and the window does not hear whether Go has.
 test("giving up under a name that the list did not have does not say that a key was created which the vault has by then, and opens nothing", async () => {

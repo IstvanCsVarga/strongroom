@@ -48,22 +48,28 @@ export type Came = Doubt & { item?: Item; late?: boolean };
 export const ours = (c: Came) => !!c.item && c.had === false && !!c.sent && !c.late;
 
 /**
+ * already tells whether the thing that a reading has found is one that the vault had before: its list had the
+ * name, and Go has not found the name free since. Where Go has, the one that the list had was gone by then.
+ */
+const already = (c: Came) => !!c.had && !c.sent;
+
+/**
  * outcome says that in a sentence. Azure takes a while to make a certificate, and lists it when it is done. One that
  * the vault had before is told as that. Without a list from before nobody can tell, and neither where the list did
- * not have the thing and the window has not heard that Go has sent it, or the reading was too late: somebody else
- * may have made it since.
+ * not have the thing and the window has not heard that Go has sent it, or the reading was too late, or where the
+ * list had one that Go has found gone: somebody else may have made it since.
  */
 export const outcome = (c: Came) => {
   const { kind, name, imported, had, item } = c;
   if (!item) return `The vault was read again, and it lists no ${kind} called ${name}.${kind === Kind.Certificate && !imported ? " Azure may still be making it: look again in a while." : ""}`;
   if (ours(c)) return `The ${kind} ${item.name} was ${imported ? "imported" : "created"}.`;
   const has = `The vault was read again. It has a ${kind} called ${item.name}`;
-  if (had) return `${has}, and it had one of that name before.`;
-  return `${has}. Strongroom cannot tell whether that is the one that was asked for, because ${had === false ? "somebody else may have made it since the vault was read before" : `it had no list of the vault's ${kind}s before`}.`;
+  if (already(c)) return `${has}, and it had one of that name before.`;
+  return `${has}. Strongroom cannot tell whether that is the one that was asked for, because ${had === undefined ? `it had no list of the vault's ${kind}s before` : "somebody else may have made it since the vault was read before"}.`;
 };
 
 /** unsettled tells whether that sentence leaves open what has come of the thing: Azure may still be making it, or nobody can tell whose it is. */
-export const unsettled = (c: Came) => (c.item ? !ours(c) && !c.had : c.kind === Kind.Certificate && !c.imported);
+export const unsettled = (c: Came) => (c.item ? !ours(c) && !already(c) : c.kind === Kind.Certificate && !c.imported);
 
 /** Doubts is what a dialog that makes something hears from its vault about what Azure may have made, and what it tells the vault. */
 export type Doubts = {
