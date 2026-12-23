@@ -957,6 +957,76 @@ func TestAVaultThatIsListedWhenACallComesIsNotAskedAboutAgain(t *testing.T) {
 	}
 }
 
+// Whether the vault is listed by now and whether a read is on its way are one
+// look of a call, with the session's lock held for both. A read that ends
+// between two looks would have listed the vault, and the call would have the
+// session read once more for a vault that is listed. Here a read is made to
+// end right there, if anything lets go of the lock: it has its list and waits
+// for the lock while the call looks, and it has missed the lock once, so Go
+// hands the lock to it as soon as it is let go. Where nothing lets go, the
+// call finds the read, or its yes, and Azure is asked for two lists.
+func TestACallThatFindsItsVaultListedHasTheSessionReadNoMore(t *testing.T) {
+	needless := 0
+	for range 50 {
+		f := signedIn(t)
+		c, err := f.current()
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, second := make(chan struct{}), make(chan struct{})
+		asked := f.lists(func(n int, w http.ResponseWriter) {
+			switch n {
+			case 1:
+				<-first
+				listOf(w, "payments-dev")
+			case 2:
+				<-second
+				listOf(w, "payments-dev", "payments-prod")
+			default:
+				listOf(w, "payments-dev", "payments-prod")
+			}
+		})
+		wait := func(is func() bool) {
+			for ok := false; !ok; time.Sleep(time.Millisecond) {
+				c.mu.Lock()
+				ok = is()
+				c.mu.Unlock()
+			}
+		}
+		// One read is on its way, and another call waits for the read after it.
+		var calls sync.WaitGroup
+		calls.Go(func() { _, _ = c.listVaults(t.Context()) })
+		wait(func() bool { return c.listing != nil })
+		calls.Go(func() { _, _ = c.listVaults(t.Context()) })
+		wait(func() bool { return c.wanted != nil })
+		looks := 0
+		listed, err := c.until(t.Context(), func() bool {
+			switch looks++; looks {
+			case 1:
+				close(first)
+			case 2:
+				close(second)
+				time.Sleep(20 * time.Millisecond) // the read has its list, and waits for the lock
+				c.mu.Unlock()
+				c.mu.Lock()
+				time.Sleep(5 * time.Millisecond) // it has woken up, and has missed the lock
+			}
+			return c.seen["payments-prod"]
+		})
+		calls.Wait()
+		if !listed || err != nil {
+			t.Fatalf("got %v, %v", listed, err)
+		}
+		wait(func() bool { return c.listing == nil })
+		if asked() != 2 {
+			needless++
+		}
+	}
+	if needless > 0 {
+		t.Errorf("%d of 50 calls had the session read once more for a vault that was listed", needless)
+	}
+}
+
 // failing is an Azure whose first list of vaults makes what reads it panic.
 type failing struct {
 	http.RoundTripper
