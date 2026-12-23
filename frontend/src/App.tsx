@@ -48,6 +48,7 @@ export default function App() {
   const { copy, copyAddress, copyName, copyPassword, holdsPassword, ...clipboard } = useClipboard();
   const [has, setHas] = useState<{ vault: string; closed: Closed }>(); // what a vault has for the copy that it has refused for lack of a role
   const newest = useRef(-1);
+  const gone = useRef({ at: 0 }); // when a dialog went away last
   useTheme(settings?.theme);
   useNoGestures();
   useNearbyFocus();
@@ -120,6 +121,7 @@ export default function App() {
           throw problem(e);
         },
       ),
+    gone: gone.current,
   };
   const notices = (
     <>

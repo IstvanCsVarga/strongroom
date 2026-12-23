@@ -1103,6 +1103,67 @@ test("a deletion takes away what the vault has said of the key or the certificat
   }
 });
 
+// Escape is pressed for much: to close a dialog or a menu, and once more when nothing seems to happen. What it takes
+// away from the vault is what somebody has done with. That a change may have been made, is still being made, or that
+// nobody can tell what has come of it, is not that: it goes when it is not true any more, or when the user turns to something.
+test("Escape leaves what the vault says of a change that may have been made, is still being made, or of which nobody can tell what has come", async () => {
+  const user = await open("payments-prod", "signing");
+  let fail!: () => void;
+  go.DeleteKey.mockImplementationOnce(() => new Promise((_, reject) => (fail = () => reject(trouble(Reason.Unsure)))));
+  await user.click(within(screen.getByRole("region", { name: "signing" })).getByRole("button", { name: "Delete key" }));
+  await user.keyboard("{Escape}"); // nothing is selected now
+  const search = screen.getByRole<HTMLInputElement>("searchbox", { name: "Find in payments-prod" });
+  await user.type(search, "o");
+  // A key that the list does not have: that is all there is to say of it.
+  go.CreateKey.mockImplementationOnce(never);
+  await key(user, "k1");
+  await user.click(button("Create"));
+  await user.click(button("Cancel"));
+  await closed();
+  // A certificate that Azure is still making, one that it may still be making, and one that may be somebody else's.
+  await begin(user);
+  const still = "Azure is still making the certificate tls. Look at the certificates of payments-prod again in a while.";
+  became(Making.InProgress, still);
+  await user.click(button("Create…"));
+  await closed();
+  go.CreateCertificate.mockImplementationOnce(never);
+  await begin(user, "web");
+  await user.click(button("Create…"));
+  await user.click(button("Cancel"));
+  await closed();
+  go.ImportCertificate.mockImplementationOnce(never);
+  await bring(user, "shop", secret);
+  contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Certificate, "shop")];
+  await user.click(button("Import…"));
+  await user.click(button("Cancel"));
+  await closed();
+  const none = "The vault was read again, and it lists no key called k1.";
+  const making = "The vault was read again, and it lists no certificate called web. Azure may still be making it: look again in a while.";
+  await waitFor(() => expect(says().sort()).toEqual([none, still, making, theirs("shop")].sort()));
+  // A key that may have been made, whose list does not come, and a deletion that may have worked.
+  slowly(Kind.Key);
+  await key(user, "k2");
+  go.CreateKey.mockRejectedValueOnce(trouble(Reason.Unsure));
+  await user.click(button("Create"));
+  await box().findAllByRole("alert");
+  await user.click(button("Cancel"));
+  await closed();
+  await act(async () => fail());
+  const may = "The key k2 may have been created. Strongroom reads the vault again to see whether it is there.";
+  const unclear = "It is not clear whether the key signing was deleted: it may be gone. Its details say more.";
+  await waitFor(() => expect(says().sort()).toEqual([none, still, making, theirs("shop"), may, unclear].sort()));
+  await later(500);
+  await user.keyboard("{Escape}");
+  expect(says().sort()).toEqual([still, making, theirs("shop"), may, unclear].sort());
+  expect(search.value).toBe("o");
+  // They do not keep the next press from what was typed into the search.
+  await user.keyboard("{Escape}");
+  expect([says().length, search.value]).toEqual([5, ""]);
+  // Whoever turns to something in the vault has them in front of them, and has done with them.
+  await user.click(screen.getByRole("row", { name: /^db-password/ }));
+  expect(says()).toEqual([]);
+});
+
 // Go has looked for the thing, and says that it is not there. That is as clear as a list without it, and no list may come.
 test("what Go says is not there any more takes away what the vault has said that it has, also while no list can be read, and nothing else", async () => {
   const gone = "The key signing is not there any more. Somebody may have deleted it.";

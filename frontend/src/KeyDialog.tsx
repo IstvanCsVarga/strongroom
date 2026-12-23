@@ -62,6 +62,9 @@ export const outcome = (c: Came) => {
   return `${has}. Strongroom cannot tell whether that is the one that was asked for, because ${had === false ? "somebody else may have made it since the vault was read before" : `it had no list of the vault's ${kind}s before`}.`;
 };
 
+/** unsettled tells whether that sentence leaves open what has come of the thing: Azure may still be making it, or nobody can tell whose it is. */
+export const unsettled = (c: Came) => (c.item ? !ours(c) && !c.had : c.kind === Kind.Certificate && !c.imported);
+
 /** Doubts is what a dialog that makes something hears from its vault about what Azure may have made, and what it tells the vault. */
 export type Doubts = {
   /** doubts are the keys and certificates that Azure may have made. Nobody knows until the vault has been read again. */

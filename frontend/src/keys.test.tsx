@@ -437,10 +437,41 @@ test("Escape takes away what the vault says of keys and certificates when nothin
     await closed();
   }
   await waitFor(() => expect(lines()).toEqual([none("a"), none("b")]));
+  await later(500); // a press that comes as a dialog goes was meant for the dialog
   await user.keyboard("{Escape}");
   expect([lines(), search.value]).toEqual([[], "x"]);
   await user.keyboard("{Escape}");
   expect(search.value).toBe("");
+});
+
+// The key that closes a dialog is still down when the dialog has gone. And whoever presses it once more to get out
+// of a dialog that waits for Go meets the vault if Go answers just then: nobody sees in less than half a second
+// that the dialog has gone. Neither press was meant for the vault.
+test("Escape that is held down, or that comes within half a second after a dialog has closed, takes nothing away from the vault", async () => {
+  const lines = () => [...document.querySelectorAll("[role=tabpanel]:not([hidden]) [role=status] .partly")].map((p) => p.textContent);
+  const none = (called: string) => `The vault was read again, and it lists no key called ${called}.`;
+  const user = await open("sandbox");
+  const search = screen.getByRole<HTMLInputElement>("searchbox", { name: "Find in sandbox" });
+  await user.type(search, "x");
+  const give = async (called: string) => {
+    go.CreateKey.mockImplementationOnce(never);
+    await begin(user, called);
+    await user.click(create());
+    await user.click(box().getByRole("button", { name: "Cancel" }));
+  };
+  await give("a");
+  await waitFor(() => expect(lines()).toEqual([none("a")]));
+  await later(1000);
+  fireEvent.keyDown(document.body, { key: "Escape", repeat: true });
+  expect([lines(), search.value]).toEqual([[none("a")], "x"]);
+  await give("b");
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  await waitFor(() => expect(lines()).toEqual([none("a"), none("b")]));
+  expect(search.value).toBe("x");
+  // After that, the key is the vault's again.
+  await later(500);
+  await user.keyboard("{Escape}");
+  expect([lines(), search.value]).toEqual([[], "x"]);
 });
 
 test("a key that was not made says why, in Go's words", async () => {
