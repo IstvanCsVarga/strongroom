@@ -145,8 +145,12 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
   // deleted here, when a later list says otherwise, and when Go says what has become of the thing. The lines of
   // several things are not joined into one sentence: each changes or goes by itself, and a joined one would be
   // partly true in between. A vault whose tab was closed with something in doubt says so again when it is opened,
-  // since it is read then.
+  // since it is read then. Nobody knows for how long the tab was closed, so the list that it reads tells what the
+  // vault has, and not whose that is.
   const [lines, setLines] = useState<Line[]>(() => doubts.map(unsure));
+  useEffect(() => {
+    if (doubts.some((d) => d.until)) doubting((old) => old.map((d) => ({ ...d, until: 0 })));
+  }, []);
   const tell = (these: Line[]) => setLines((old) => [...old.filter((t) => !these.some((now) => thing(now) === thing(t))), ...these]);
   // All three can come while another vault is in view, minutes after what they are about was asked for. Nobody sees
   // them there, so the tab of the vault is marked until the user looks. Only what is said anew counts for that: not
@@ -583,10 +587,15 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
     tell([unsure(of)]);
     refresh(); // which names a new reading, so the list that is there is not taken for it
   };
+  // The list that tells whose a thing is comes soon after the try: the first reading after it, by this computer's
+  // clock. What keeps an answer away often keeps the list away as well, and nobody knows for how long. So a reading
+  // that fails ends the time in which a list can tell, and a later one only tells what the vault has.
   useEffect(() => {
+    const missed = doubts.filter((d) => d.until && unlisted(d.kind));
+    if (missed.length) doubting((old) => old.map((d) => (missed.includes(d) ? { ...d, until: 0 } : d)));
     const told = doubts.filter((d) => known(d.kind));
     if (!told.length) return;
-    const now = told.map((d) => ({ ...d, item: entry(d) }));
+    const now = told.map((d) => ({ ...d, item: entry(d), late: Date.now() > (d.until ?? 0) }));
     doubting((old) => old.filter((d) => !told.includes(d)));
     setCame(now);
     tell(now.map((c) => ({ kind: c.kind, name: c.name, text: outcome(c), wrong: !ours(c), has: !!c.item })));

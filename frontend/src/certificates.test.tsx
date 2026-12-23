@@ -807,8 +807,12 @@ test("after no clear answer, a list of certificates that cannot be read says not
   await waitFor(() => expect(box().queryByRole("button", { name: "Try again" })).toBeNull());
   expect(document.activeElement).toBe(button("Create…"));
   await arrive();
-  await closed();
-  expect(screen.getByRole("region", { name: "tls" })).toBeTruthy();
+  // Nobody knows how long that reading is after the try, and somebody else can have made a certificate of that name
+  // by then. So the one that the list has is not told as the one that was made, and the dialog stays.
+  await waitFor(() => expect([off("Create…"), line()]).toEqual([false, theirs()]));
+  expect(box().queryByRole("alert")).toBeNull();
+  expect(says()).toEqual([theirs()]);
+  expect(screen.queryByRole("row", { selected: true })).toBeNull();
   expect(go.CreateCertificate).toHaveBeenCalledOnce();
 });
 
@@ -2002,8 +2006,11 @@ test("after no clear answer to an import, a list that cannot be read says nothin
   await waitFor(() => expect(box().queryByRole("button", { name: "Try again" })).toBeNull());
   expect(document.activeElement).toBe(button("Choose a file…")); // the button went away with its alert
   await arrive();
-  await closed();
-  expect(said("The certificate tls was imported.")).toBeTruthy();
+  // By then somebody else can have made a certificate of that name, so the one that the list has is not told as imported.
+  await waitFor(() => expect(line()).toBe(theirs()));
+  expect(says()).toEqual([theirs()]);
+  expect(screen.queryByText(/was imported/)).toBeNull();
+  expect(screen.queryByRole("row", { selected: true })).toBeNull();
   expect(go.ImportCertificate).toHaveBeenCalledOnce();
 });
 
@@ -2309,9 +2316,13 @@ test("a certificate stays in doubt when its vault's tab is closed, and the vault
   await user.click(button("Create…"));
   expect([go.ImportCertificate.mock.calls.length, go.CreateCertificate.mock.calls.length]).toEqual([1, 0]);
   await arrive();
-  await closed(); // it is there, and the dialog has its name
-  expect(screen.getByRole("region", { name: "tls" })).toBeTruthy();
-  expect(says()).toEqual(["The certificate tls was imported."]); // once, as news
+  // Nobody knows for how long the tab was closed, and somebody else can have made a certificate of that name
+  // meanwhile. So the one that the list has is not told as imported, and the dialog that has its name stays.
+  await waitFor(() => expect([off("Create…"), line()]).toEqual([false, theirs()]));
+  await user.click(button("Cancel"));
+  await closed();
+  expect(says()).toEqual([theirs()]);
+  expect(screen.queryByRole("row", { selected: true })).toBeNull();
   // A tab that is opened after that has nothing in doubt, and says nothing of it.
   fireEvent.keyDown(document.body, { key: "w", ctrlKey: true });
   await waitFor(() => expect(screen.queryByRole("tab")).toBeNull());

@@ -551,12 +551,58 @@ test("after no clear answer, a list that cannot be read says nothing about the k
   expect(create().getAttribute("aria-disabled")).toBe("true");
   await user.click(create());
   expect(go.CreateKey).toHaveBeenCalledOnce();
-  // The dialog has the way to read it once more.
+  // The dialog has the way to read it once more. Nobody knows how long that reading is after the try, and somebody
+  // else can have made a key of that name by then. So the key that the list has is not told as the one that was made.
   go.Items.mockImplementation(real);
   await user.click(box().getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(box().getByRole("status").textContent).toBe(theirs("tls-signing")));
+  expect(box().queryByRole("alert")).toBeNull();
+  expect([name().value, create().getAttribute("aria-disabled")]).toEqual(["tls-signing", "false"]);
+  await user.click(box().getByRole("button", { name: "Cancel" }));
   await closed();
-  expect(screen.getByRole("region", { name: "tls-signing" })).toBeTruthy();
+  expect(screen.getByText(theirs("tls-signing")).closest("p")!.className).toBe("partly");
+  expect(screen.queryByText(/was created/)).toBeNull();
+  expect(screen.queryByRole("row", { selected: true })).toBeNull();
   expect(go.CreateKey).toHaveBeenCalledOnce();
+});
+
+// Go finds the name free a moment before it sends the key, and the list is read at once after its answer. Both
+// can take long, and a computer that sleeps meanwhile makes hours of them: time for somebody else to make the key.
+test("after no clear answer, a key that the list has is the one that was made only if that list is there within five minutes of when the key was asked for", async () => {
+  const user = await open("payments-prod", "db-password");
+  await row("signing");
+  for (const [called, minutes, made] of [
+    ["soon", 4.9, true],
+    ["late", 5.1, false],
+  ] as const) {
+    const real = go.Items.getMockImplementation()!;
+    await begin(user, called);
+    const arrive = slowly();
+    unsure(true);
+    await user.click(create());
+    await box().findByRole("alert");
+    await later(minutes * 60_000);
+    await arrive();
+    if (made) await closed();
+    else await waitFor(() => expect(box().getByRole("status").textContent).toBe(theirs(called)));
+    expect(!!screen.queryByText(`The key ${called} was created.`)).toBe(made);
+    expect(screen.getByRole("row", { selected: true }).textContent).toContain(made ? called : "soon");
+    go.Items.mockImplementation(real);
+  }
+  // The answer itself can be the late one, with the list there at once after it.
+  await user.clear(name());
+  await user.type(name(), "later");
+  let answer!: () => void;
+  go.CreateKey.mockImplementationOnce(async (vault, spec) => {
+    await new Promise<void>((resolve) => (answer = resolve));
+    contents[vault] = [...contents[vault], item(Kind.Key, spec.name)];
+    throw trouble(Reason.Unsure);
+  });
+  await user.click(create());
+  await later(5.1 * 60_000);
+  await act(async () => answer());
+  await waitFor(() => expect(box().getByRole("status").textContent).toBe(theirs("later")));
+  expect(screen.queryByText("The key later was created.")).toBeNull();
 });
 
 // While a dialog is open, a screen reader hears nothing from the rest of the window.
@@ -813,8 +859,8 @@ test("while a key is in doubt, the dialog says why Create does nothing for its n
   await user.type(name(), "{Backspace}{Backspace}");
   expect([off(), line()]).toEqual([true, "Reading the vault again, to see whether it has this key…"]);
   await arrive();
-  await closed();
-  expect(screen.getByRole("region", { name: "tls-signing" })).toBeTruthy();
+  // A reading has failed since the try, so the key that the list has now is not told as the one that was made.
+  await waitFor(() => expect([off(), line()]).toEqual([false, theirs("tls-signing")]));
   expect(go.CreateKey).toHaveBeenCalledOnce();
 });
 
