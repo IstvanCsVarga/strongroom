@@ -2239,11 +2239,24 @@ func TestNoChangeLeavesForASessionThatIsOver(t *testing.T) {
 // is: the first role is there, and a try that Azure was too busy for may have
 // been made. Only Azure's own no to a try says that it has not: if that is
 // all that has come back, the window hears that Azure refused the change and
-// that it was not sent again.
+// that it was not sent again. It is the same after both kinds of session: the
+// one that still gives tokens, and the one that has none and asks for a
+// sign-in.
 func TestNoRoleLeavesForASessionThatIsOver(t *testing.T) {
+	sessions := map[string]func(nth int, leave func()) azcore.TokenCredential{
+		"which still gives tokens": func(nth int, leave func()) azcore.TokenCredential {
+			return &atToken{&fakeCredential{short: true}, nth, leave}
+		},
+		"which gives no token any more": func(nth int, leave func()) azcore.TokenCredential {
+			return &noToken{&fakeCredential{short: true}, nth, func(context.Context) error {
+				leave()
+				return &auth.SignInRequiredError{Err: errors.New("you signed out")}
+			}}
+		},
+	}
 	for name, tt := range map[string]struct {
-		nth   int // the change that the session ends before
-		busy  int // what Azure answers the first try with, if it is too busy for it
+		nth   int // the change that the session ends before, or 0 if it ends while Azure answers the first
+		busy  int // what Azure answers the first try with, if it does not make the change
 		says  string
 		as    Reason
 		wrote int
@@ -2252,43 +2265,56 @@ func TestNoRoleLeavesForASessionThatIsOver(t *testing.T) {
 		"the second try":                       {2, http.StatusServiceUnavailable, "the change was sent, but no answer to it could be read", Unsure, 1},
 		"the second try, after Azure's own no": {2, http.StatusTooManyRequests, "Azure refused the change, and you have signed out or signed in again since, so it was not sent again", Other, 1},
 		"the first of them":                    {1, 0, "you have signed out or signed in again since, so the change was not sent", Other, 0},
+		// Azure's no to the only try is the answer, whatever becomes of the session once that try has left.
+		"the only try, which Azure refuses for good": {0, http.StatusForbidden, "not now", Other, 1},
 	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				v := vault("myvault")
-				v.RBAC = new(true)
-				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
-				if tt.busy != 0 {
-					az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
-						if writes(r) {
-							w.WriteHeader(tt.busy)
-							_, _ = w.Write([]byte(`{"error":{"code":"` + strings.ReplaceAll(http.StatusText(tt.busy), " ", "") + `","message":"not now"}}`))
+		for how, cred := range sessions {
+			t.Run(name+", "+how, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					v := vault("myvault")
+					v.RBAC = new(true)
+					az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
+					if tt.busy != 0 {
+						az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+							if writes(r) {
+								w.WriteHeader(tt.busy)
+								_, _ = w.Write([]byte(`{"error":{"code":"` + strings.ReplaceAll(http.StatusText(tt.busy), " ", "") + `","message":"not now"}}`))
+							}
+							return writes(r)
 						}
-						return writes(r)
 					}
-				}
-				session, leave := context.WithCancel(context.Background())
-				defer leave()
-				client := New(&atToken{&fakeCredential{short: true}, tt.nth, leave}, egress.New(az))
-				client.Tenant, client.Session = fakeazure.Tenant, session
-				vaults, err := client.Vaults(t.Context())
-				if err != nil {
-					t.Fatal(err)
-				}
-				from := time.Now()
-				err = client.GrantReading(t.Context(), vaults[0], user)
-				if p := Explain(err); p == nil || p.Reason != tt.as || p.Message != tt.says {
-					t.Errorf("got %+v", p)
-				}
-				if session.Err() == nil || len(az.wrote) != tt.wrote {
-					t.Errorf("the session is over: %v, and sent %v", session.Err() != nil, az.wrote)
-				}
-				// The SDK waits half a second or so before a second try.
-				if took := time.Since(from); took > time.Second {
-					t.Errorf("it ended after %v, so the SDK went on trying", took)
-				}
+					session, leave := context.WithCancel(context.Background())
+					defer leave()
+					if tt.nth == 0 {
+						answer := az.Intercept
+						az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+							if writes(r) {
+								leave()
+							}
+							return answer(w, r)
+						}
+					}
+					client := New(cred(tt.nth, leave), egress.New(az))
+					client.Tenant, client.Session = fakeazure.Tenant, session
+					vaults, err := client.Vaults(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					from := time.Now()
+					err = client.GrantReading(t.Context(), vaults[0], user)
+					if p := Explain(err); p == nil || p.Reason != tt.as || p.Message != tt.says {
+						t.Errorf("got %+v", p)
+					}
+					if session.Err() == nil || len(az.wrote) != tt.wrote {
+						t.Errorf("the session is over: %v, and sent %v", session.Err() != nil, az.wrote)
+					}
+					// The SDK waits half a second or so before a second try.
+					if took := time.Since(from); took > time.Second {
+						t.Errorf("it ended after %v, so the SDK went on trying", took)
+					}
+				})
 			})
-		})
+		}
 	}
 }
 

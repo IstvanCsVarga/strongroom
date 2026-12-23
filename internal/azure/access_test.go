@@ -286,6 +286,9 @@ func TestAzuresNoToALaterTryOfARole(t *testing.T) {
 // If a try of a role has left without Azure's no, nobody knows whether the
 // role is there, whatever the session says when the SDK asks it for the token
 // of the next try. So that is what is told, and not what the session wants.
+// After Azure's own no to the try before, the role is not there. That is told
+// the same way all the same, which is never wrong: the session is not over,
+// so nothing says that the user has left it.
 func TestATokenThatDoesNotComeForALaterTryOfARole(t *testing.T) {
 	const unread = "the change was sent, but no answer to it could be read"
 	for name, none := range map[string]func(context.Context) error{
@@ -295,26 +298,28 @@ func TestATokenThatDoesNotComeForALaterTryOfARole(t *testing.T) {
 		"the Azure CLI has another user": func(context.Context) error { return &auth.OtherUserError{Name: "bob@contoso.com"} },
 		"the Azure CLI is gone":          func(context.Context) error { return auth.ErrNoCLI },
 	} {
-		for n, says := range []string{unread, "You have the role Key Vault Secrets User now. Whether you have Key Vault Reader as well is not clear: " + unread} {
-			synctest.Test(t, func(t *testing.T) {
-				v := vault("myvault")
-				v.RBAC = new(true)
-				az := &trying{Azure: fakeazure.New(v)}
-				client := New(&noToken{&fakeCredential{short: true}, n + 2, none}, egress.New(az)) // every request asks for a token
-				client.Tenant = fakeazure.Tenant
-				vaults, err := client.Vaults(t.Context())
-				if err != nil || len(vaults) != 1 {
-					t.Fatalf("got %v, %v", vaults, err)
-				}
-				az.ends = append(slices.Repeat([]string{"yes"}, n), "lost")
-				err = client.GrantReading(t.Context(), vaults[0], user)
-				if p := Explain(err); p == nil || p.Reason != Unsure || p.Message != says || errors.As(err, new(*auth.SignInRequiredError)) {
-					t.Errorf("%s, role %d: got %+v", name, n+1, p)
-				}
-				if len(az.ends) != 0 || len(v.Roles) != n+1 {
-					t.Errorf("%s, role %d: %v was not tried, and the user has the roles %v", name, n+1, az.ends, v.Roles)
-				}
-			})
+		for first, made := range map[string]int{"lost": 1, "429": 0} {
+			for n, says := range []string{unread, "You have the role Key Vault Secrets User now. Whether you have Key Vault Reader as well is not clear: " + unread} {
+				synctest.Test(t, func(t *testing.T) {
+					v := vault("myvault")
+					v.RBAC = new(true)
+					az := &trying{Azure: fakeazure.New(v)}
+					client := New(&noToken{&fakeCredential{short: true}, n + 2, none}, egress.New(az)) // every request asks for a token
+					client.Tenant = fakeazure.Tenant
+					vaults, err := client.Vaults(t.Context())
+					if err != nil || len(vaults) != 1 {
+						t.Fatalf("got %v, %v", vaults, err)
+					}
+					az.ends = append(slices.Repeat([]string{"yes"}, n), first)
+					err = client.GrantReading(t.Context(), vaults[0], user)
+					if p := Explain(err); p == nil || p.Reason != Unsure || p.Message != says || errors.As(err, new(*auth.SignInRequiredError)) {
+						t.Errorf("%s, role %d after %s: got %+v", name, n+1, first, p)
+					}
+					if len(az.ends) != 0 || len(v.Roles) != n+made {
+						t.Errorf("%s, role %d after %s: %v was not tried, and the user has the roles %v", name, n+1, first, az.ends, v.Roles)
+					}
+				})
+			}
 		}
 	}
 }

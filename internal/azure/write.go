@@ -777,20 +777,21 @@ func tokenRefused(resp *http.Response, err error) bool {
 // and those of the network, and nothing else.
 //
 // Azure is asked again after some of its errors, such as that it is busy. If
-// such a try is kept because the session is over, see leaving, and every try
-// before it got Azure's own no, nothing was changed, and the error says that
-// and why no other try has left.
+// such a try is kept because the session is over, see leaving, or gets no
+// token from a session that is over, and every try before it got Azure's own
+// no, nothing was changed, and the error says that and why no other try has
+// left.
 func unsure(ctx context.Context, err error) error {
 	tried, _ := ctx.Value(leftKey{}).(*tries)
 	if err == nil || tried == nil || !tried.left {
 		return late(ctx, err)
 	}
-	if Over(err) && !tried.open {
+	var answer *azcore.ResponseError
+	if !tried.open && (Over(err) || over(ctx) && !errors.As(err, &answer)) {
 		return errNotAgain
 	}
 	p := Explain(err)
 	message, network := "the change was sent, but no answer to it could be read", false
-	var answer *azcore.ResponseError
 	switch {
 	case ctx.Err() == context.DeadlineExceeded: // the end that set gives a change
 		message = "the change was sent, but the answer to it did not end in time"
