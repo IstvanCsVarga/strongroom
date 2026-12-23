@@ -2477,6 +2477,23 @@ func TestAStopBetweenTheLookAndTheChange(t *testing.T) {
 	}
 }
 
+// Where the session is over and the user has asked for an end as well, a
+// change that was about to leave says the first, every time: nothing was
+// sent because the user has left.
+func TestASessionThatIsOverComesBeforeAStop(t *testing.T) {
+	for range 40 {
+		az := &losing{Azure: fakeazure.New(changing()), lost: func(*http.Request) bool { return false }}
+		session, leave := context.WithCancel(context.Background())
+		stop := make(chan struct{})
+		client := New(&atToken{&fakeCredential{short: true}, 1, func() { leave(); close(stop) }}, egress.New(az))
+		client.Session = session
+		_, err := client.CreateSecret(Stoppable(t.Context(), stop), "myvault", "b", "hunter2", Properties{Enabled: true})
+		if !Over(err) || errors.Is(err, ErrStopped) || len(az.wrote) != 0 {
+			t.Fatalf("got %v, and sent %v", err, az.wrote)
+		}
+	}
+}
+
 // slowly is an Azure that takes its time over each answer.
 type slowly struct {
 	*fakeazure.Azure

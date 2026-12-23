@@ -609,12 +609,8 @@ func (l leaving) Do(r *policy.Request) (*http.Response, error) {
 	// while the change looked at what is there, or waited for its token, so
 	// each try looks once more here. A try that has left is not touched.
 	if r.Raw().Context().Value(leftKey{}) != nil {
-		select {
-		case <-l.c.Session.Done():
-			return nil, held{errOver}
-		case <-Stopped(r.Raw().Context()):
-			return nil, held{ErrStopped}
-		default:
+		if err := l.kept(r.Raw().Context()); err != nil {
+			return nil, held{err}
 		}
 	}
 	// The SDK sends a request again after a 401 that names a sign-in, in
@@ -645,6 +641,21 @@ func (l leaving) Do(r *policy.Request) (*http.Response, error) {
 		}
 	}
 	return resp, err
+}
+
+// kept tells why a change is not to leave any more, if so: its session is
+// over, or the user has asked for an end. Where both are so, it is the first,
+// every time.
+func (l leaving) kept(ctx context.Context) error {
+	if l.c.Session.Err() != nil {
+		return errOver
+	}
+	select {
+	case <-Stopped(ctx):
+		return ErrStopped
+	default:
+		return nil
+	}
 }
 
 // tokenRefused tells whether an answer is Azure's no to the token of a request:
