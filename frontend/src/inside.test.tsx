@@ -62,7 +62,8 @@ test("if Azure lists another number of vaults than the user was told, none is as
   await user.click(box.getByRole("button", { name: "Look inside 3 vaults" }));
   await waitFor(() => expect(status(box)).toBe("Azure lists 5 vaults now, not 3, so none was asked."));
   expect(go.LookInside).toHaveBeenCalledExactlyOnceWith(3);
-  expect(box.getByText(/every vault that Azure lists for you/).textContent).toContain("(5 vaults)");
+  // The dialog asks Go once more how far the look is, and says what it is about to ask when Go has answered that.
+  expect((await box.findByText(/every vault that Azure lists for you/)).textContent).toContain("(5 vaults)");
   expect(box.queryByRole("list", { name: "Found" })).toBeNull();
   await user.click(box.getByRole("button", { name: "Look inside 5 vaults" }));
   await waitFor(() => expect(status(box)).toBe(`5 of 5 vaults answered in full, ${moment(before.at)}.`));

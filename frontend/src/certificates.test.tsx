@@ -617,7 +617,7 @@ test("the news that a certificate was made or imported goes when a later reading
     contents["payments-prod"] = contents["payments-prod"].filter((i) => i.name !== "tls"); // somebody deletes the certificate
     await refresh();
     await waitFor(() => expect(rows()).not.toContain("tls"));
-    expect(screen.queryByText(news)).toBeNull();
+    await waitFor(() => expect(screen.queryByText(news)).toBeNull());
   }
 });
 

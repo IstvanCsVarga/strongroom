@@ -608,11 +608,12 @@ test("the news that a key was created goes when a later reading has no key of th
     });
     await refresh();
     await screen.findByText(/^Keys are missing\./);
+    await later(100);
     expect(said(news)).toBeTruthy();
     go.Items.mockImplementation(real);
     await refresh();
     await waitFor(() => expect(rows()).not.toContain(called));
-    expect(screen.queryByText(news)).toBeNull();
+    await waitFor(() => expect(screen.queryByText(news)).toBeNull());
   }
 });
 
