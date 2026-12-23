@@ -246,7 +246,7 @@ func (c *connection) begin(ctx context.Context, doing, each string) (context.Con
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.doing, c.each = doing, each
-	c.stop = make(chan struct{}) // the one before was for the one before, or for none
+	c.stop = make(chan struct{}) // a stop before this was for the one before, or for none
 	return azure.Stoppable(ctx, c.stop), nil
 }
 
