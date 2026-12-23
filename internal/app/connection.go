@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -424,21 +423,4 @@ func (c *connection) findItems(vault, query string, o search.Options) ([]string,
 		found = append(found, names[i])
 	}
 	return found, nil
-}
-
-func (c *connection) portalLink(vault string, kind azure.Kind, name string) (string, error) {
-	base := "https://portal.azure.com/#@" + string(c.session.Tenant)
-	if kind != "" {
-		item, err := azure.ItemURL(vault, kind, name)
-		if err != nil {
-			return "", err
-		}
-		k := string(kind)
-		return base + "/asset/Microsoft_Azure_KeyVault/" + strings.ToUpper(k[:1]) + k[1:] + "/" + item, nil
-	}
-	v, ok := c.listed(vault)
-	if !ok {
-		return "", fmt.Errorf("%q is not one of the listed vaults", vault)
-	}
-	return base + "/resource" + v.Path(), nil
 }

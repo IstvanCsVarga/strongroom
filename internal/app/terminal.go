@@ -16,16 +16,22 @@ import (
 // variables, and returns the names of those that it has set. The window names
 // the vault and nothing else: no program, no argument, no folder and no value.
 // The subscription is the one in Azure's list, so a vault that Azure does not
-// list gets none. Nothing changes in Azure, so nobody is asked. A page that
-// has gone wrong can ask again and again, so few terminals open: see
-// mayOpenTerminal.
+// list gets none. Where that list has not come, nobody knows whether the
+// vault has one there, and no terminal opens: az in a terminal without the
+// variable goes by a subscription of its own choice. See located. Nothing
+// changes in Azure, so nobody is asked. A page that has gone wrong can ask
+// again and again, so few terminals open: see mayOpenTerminal.
 func (s *Service) OpenTerminal(ctx context.Context, vault string) ([]string, error) {
 	c, err := s.with(ctx, vault)
 	if err != nil {
 		return nil, err
 	}
 	v := terminal.Values{Vault: strings.ToLower(vault), Tenant: string(c.session.Tenant)}
-	if listed, ok := c.listed(vault); ok {
+	listed, ok, err := s.located(ctx, c, vault, fmt.Sprintf("Strongroom does not know the subscription of %q and has opened no terminal", vault))
+	if err != nil {
+		return nil, err
+	}
+	if ok {
 		v.Vault, v.Subscription = listed.Name, listed.SubscriptionID
 	}
 	if err := s.mayOpenTerminal(); err != nil {
