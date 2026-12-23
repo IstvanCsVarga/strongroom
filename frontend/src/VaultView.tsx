@@ -223,7 +223,9 @@ export function VaultView({ name, vault, vaults, stale, copied, active, missed, 
   // The details of an item say what went wrong with a change of it. Whoever has turned to something else by then
   // hears it from the vault. unclear and refused end the sentence about what may have happened, and about what has not.
   // What is not there any more leaves the list with the next reading, and its details with it, so the vault says that to everybody.
+  // A line that says that the vault has the thing is over with that word of Go's, whether a list can be read after it or not.
   const apart = (of: Pick<Item, "kind" | "name">, { reason }: Problem, unclear: string, refused: string) => {
+    if (reason === Reason.NotFound) setLines((old) => old.filter((t) => !t.has || thing(t) !== thing(of)));
     if (shows(of) && reason !== Reason.NotFound) return;
     const text =
       reason === Reason.Unsure

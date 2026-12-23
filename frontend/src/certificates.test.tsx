@@ -1103,6 +1103,53 @@ test("a deletion takes away what the vault has said of the key or the certificat
   }
 });
 
+// Go has looked for the thing, and says that it is not there. That is as clear as a list without it, and no list may come.
+test("what Go says is not there any more takes away what the vault has said that it has, also while no list can be read, and nothing else", async () => {
+  const gone = "The key signing is not there any more. Somebody may have deleted it.";
+  const real = go.Items.getMockImplementation()!;
+  const before = contents["payments-prod"];
+  const remove = async (user: User) => {
+    go.DeleteKey.mockRejectedValueOnce(trouble(Reason.NotFound));
+    await user.click(within(screen.getByRole("region", { name: "signing" })).getByRole("button", { name: "Delete key" }));
+    await screen.findByText(gone);
+    await later(100);
+  };
+  // Somebody gives up on a key and on a certificate under that name. The vault has the key, and then both.
+  let user = await open("payments-prod", "signing");
+  const had = "The vault was read again. It has a key called signing, and it had one of that name before.";
+  go.CreateKey.mockImplementationOnce(never);
+  await key(user, "signing");
+  await user.click(button("Create"));
+  await user.click(button("Cancel"));
+  await closed();
+  go.ImportCertificate.mockImplementationOnce(never);
+  await bring(user, "signing", secret);
+  contents["payments-prod"] = [...contents["payments-prod"], item(Kind.Certificate, "signing")];
+  await user.click(button("Import…"));
+  await user.click(button("Cancel"));
+  await closed();
+  await waitFor(() => expect(says().sort()).toEqual([had, theirs("signing")].sort()));
+  go.Items.mockRejectedValue(trouble(Reason.Throttled));
+  await remove(user);
+  expect(says()).toEqual([gone, theirs("signing")]); // the certificate of that name is another thing
+  cleanup();
+  // That the key may have been made is not what the vault has: it stays until a list tells, and none comes.
+  go.Items.mockImplementation(real);
+  contents["payments-prod"] = before;
+  user = await open("payments-prod", "signing");
+  await key(user, "signing");
+  slowly(Kind.Key);
+  go.CreateKey.mockRejectedValueOnce(trouble(Reason.Unsure));
+  await user.click(button("Create"));
+  await box().findAllByRole("alert");
+  await user.click(button("Cancel"));
+  await closed();
+  const may = "The key signing may have been created. Strongroom reads the vault again to see whether it is there.";
+  await waitFor(() => expect(says()).toEqual([may]));
+  await remove(user);
+  expect(says()).toEqual([gone, may]);
+});
+
 // Each list is there when it is there, and what the vault has said of one kind is not over when the other one is told.
 test("the vault says what has come of a key and of a certificate that were both in doubt, whichever list is there first", async () => {
   const user = await open("payments-prod");
