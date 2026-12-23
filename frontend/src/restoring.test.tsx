@@ -104,11 +104,25 @@ test.each([
   const reads = go.Items.mock.calls.length;
   const versions = go.Versions.mock.calls.length;
   go.MakeCurrent.mockRejectedValueOnce(trouble(reason));
-  await user.click(details().getByRole("button", { name: "Make current" }));
+  await user.click(await details().findByRole("button", { name: "Make current" }));
   await details().findByRole("alert");
   await later(300);
   expect(go.Items.mock.calls.length > reads).toBe(again);
   expect(go.Versions.mock.calls.length > versions).toBe(again);
+});
+
+// What comes back without a word of Go's, such as a crash in Go, is no answer of Go's: nobody knows how far the change has come.
+test("an older value made current that ends without a word of Go's is one without a clear answer, and the vault is read again", async () => {
+  const user = await open("payments-prod", "db-password");
+  await user.click(await screen.findByTitle(older));
+  await later(300);
+  const reads = go.Items.mock.calls.length;
+  const versions = go.Versions.mock.calls.length;
+  go.MakeCurrent.mockRejectedValueOnce(new Error("runtime error: index out of range"));
+  await user.click(await details().findByRole("button", { name: "Make current" }));
+  expect((await details().findByRole("alert")).textContent).toMatch(/^It is not clear whether that workedA copy of this version may be the current one by now\. Look at the versions before you try again\./);
+  await waitFor(() => expect(go.Items.mock.calls.length).toBeGreaterThan(reads));
+  await waitFor(() => expect(go.Versions.mock.calls.length).toBeGreaterThan(versions));
 });
 
 // Go asks one question at a time, but only one secret is waiting for its answer.

@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef, useState } from "react";
 import { Kind, problem, Reach, Reason, service, Setting, type Problem, type Protection } from "./api";
 import { AppContext } from "./context";
 import { Dialog } from "./Dialog";
-import { useLoad } from "./hooks";
+import { useCalls, useLoad } from "./hooks";
 import * as Icon from "./icons";
 import { Trouble } from "./Trouble";
 
@@ -61,6 +61,7 @@ export function ProtectionDialog({ vault, close }: { vault: string; close: () =>
   const { session } = useContext(AppContext);
   const read = useLoad("protection", () => service.Protection(vault), { again: `${session.connection}` });
   const [failed, setFailed] = useState<Problem | null>(null); // a page that did not open
+  const portal = useCalls(); // Go can wait for Azure's list of vaults before it knows where the vault is in the portal
   const shut = useRef<HTMLButtonElement>(null);
   // Not on the button before it, where Return would open a browser.
   useEffect(() => shut.current!.focus(), []);
@@ -95,7 +96,9 @@ export function ProtectionDialog({ vault, close }: { vault: string; close: () =>
       {failed && <Trouble problem={failed} />}
       <p className="hint">A check means that the setting is as Microsoft advises. Strongroom does not look at who holds a role or how wide a rule is, and it changes none of this.</p>
       <div className="buttons">
-        <button onClick={() => leave(service.OpenPortal(vault, Kind.$zero, ""))}>Open in the Azure portal</button>
+        <button aria-busy={portal.busy} onClick={() => leave(portal.during(service.OpenPortal(vault, Kind.$zero, "")))}>
+          Open in the Azure portal
+        </button>
         <button ref={shut} onClick={close}>
           Close
         </button>

@@ -1,6 +1,10 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { createElement, useState } from "react";
 import { expect, onTestFinished, test, vi } from "vitest";
+import { ActivateDialog } from "./ActivateDialog";
 import { Kind, Outcome, Place, Reason, Refusal, type Activation, type Eligibility, type EligibleRole, type Problem } from "./api";
+import { AppContext, type App } from "./context";
 import { date } from "./format";
 import { ada, cancelled, contents, days, go, item, next, role, trouble, vault } from "./test/go";
 import { later, open, start } from "./test/setup";
@@ -305,6 +309,7 @@ test("what Go has found for an older refusal is not offered for a newer one", as
   go.EligibleRoles.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
   const user = await open("payments-prod");
   await screen.findByRole("alert");
+  await waitFor(() => expect(answers).toHaveLength(1));
   await act(async () => answers[0]({ roles: [narrow, wide], problem: null }));
   expect(ways()).toEqual(["Activate a role…", "Give yourself access", "Try again"]);
   // The vault refuses once more. Until Go has looked again, nobody knows what there is to activate now.
@@ -781,7 +786,7 @@ test.each([
   // Go's words, where the wait for a new role has its own.
   const waiting = screen.getByRole("heading", { name: "Waiting for Azure to let you in" }).parentElement!;
   expect(waiting.textContent).toBe(`Waiting for Azure to let you in${outcome.message} The vault opens here by itself.`);
-  expect(go.Items.mock.calls.length).toBeGreaterThan(before); // it may work at once
+  await waitFor(() => expect(go.Items.mock.calls.length).toBeGreaterThan(before)); // it may work at once
   // Who cannot see hears both: what Go says of the role, and that the window waits.
   expect(panel().getByRole("status").textContent).toBe(`${outcome.message} Waiting for Azure to let you in`);
   for (let i = 0; i < 3; i++) {
@@ -1499,6 +1504,28 @@ test("the role that the dialog showed as chosen stays the chosen one when the ro
   expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Aa11Bb", 60, ""]);
 });
 
+// The window draws when it gets to it, and Go can have answered by then. The dialog alone shows that: here what Go
+// finds is there as soon as it is asked for, so nothing is ever drawn while the roles are being read.
+test("roles that Go has found again before anybody saw them being read are offered, and the dialog says to check", async () => {
+  const anew: Eligibility = { roles: [role("Key Vault Reader", { handle: "Ee33Ff" }), { ...narrow, handle: "Aa11Bb" }, wide], problem: null };
+  function Alone() {
+    const [value, setValue] = useState<Eligibility>({ roles: [narrow, wide], problem: null });
+    const found = { value, busy: false, reload: () => setValue(anew) };
+    const app = { session: { connection: 1 }, gone: { at: 0 } } as unknown as App;
+    return createElement(AppContext.Provider, { value: app }, createElement(ActivateDialog, { vault: "payments-prod", found, secrets: true, values: false, hold: () => {}, active: () => {}, close: () => {} }));
+  }
+  render(createElement(Alone));
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  expect(chosen()).toEqual(["Key Vault Secrets User"]);
+  go.ActivateRole.mockRejectedValueOnce(trouble(Reason.UnknownRole));
+  await user.click(send());
+  await waitFor(() => expect(time().closest("fieldset")!.disabled).toBe(false));
+  expect(said()).toBe(lookedAgain);
+  expect(chosen()).toEqual(["Key Vault Secrets User"]);
+  await user.click(send());
+  expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Aa11Bb", 60, ""]);
+});
+
 test("nor does the chosen role change under somebody who has not sent anything yet, when the vault is read again", async () => {
   const { user, end } = await meanwhile[0][1]();
   await user.click(await offer());
@@ -1823,7 +1850,7 @@ test.each([
   await user.click(send());
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   // What Azure refused before says nothing about now, and nothing offers a role as if none were active.
-  expect(screen.queryByRole("alert")).toBeNull();
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   expect(screen.queryByRole("button", { name: "Activate a role…" })).toBeNull();
   // Go's words, and what is left to do. Who cannot see hears them as well.
   expect(told.textContent).toBe(outcome.message + then);
@@ -1967,7 +1994,7 @@ test("once Azure lets the role work, the value comes when it is asked for again"
   await user.click(send());
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   await show(user);
-  expect((await details().findByRole("alert")).textContent).toBe(notYet + azures);
+  await waitFor(() => expect(details().getByRole("alert").textContent).toBe(notYet + azures));
   go.Reveal.mockResolvedValue("hunter2");
   await later(30_000);
   expect(details().queryByText("hunter2")).toBeNull();
@@ -2115,7 +2142,7 @@ test("a role that shows names and was activated for the vault leaves the values 
   expect(go.ActivateRole.mock.lastCall).toEqual(["payments-prod", "Aa11Bb", 60, ""]);
   // The secrets wait for the second role now. The vault listed them when that one became active, so nothing says
   // that they have opened. What the first role has opened besides them is open as it was.
-  expect(panel().getByRole("status").textContent).toBe(`Keys and certificates are open now${active}${then}`);
+  await waitFor(() => expect(panel().getByRole("status").textContent).toBe(`Keys and certificates are open now${active}${then}`));
   expect(go.Reveal).toHaveBeenCalledOnce();
 });
 
@@ -2334,7 +2361,7 @@ test("a copy that is refused for lack of a role offers a role that reads values 
   await user.click(send());
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   // What Azure refused before says nothing about now, and nothing offers a role as if none were active.
-  expect(screen.queryByRole("alert")).toBeNull();
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   expect(screen.queryByRole("button", { name: "Activate a role…" })).toBeNull();
   expect(bar().getByRole("status").textContent).toBe("");
   expect(panel().getByRole("status").textContent).toBe(active + then);
@@ -2393,8 +2420,7 @@ test("while a role that reads values is on its way, a copy that Azure still refu
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   await later(60_000);
   await user.click(screen.getByRole("button", { name: "Copy value" }));
-  const alert = await bar().findByRole("alert");
-  expect(alert.textContent).toBe(notYet + azures);
+  await waitFor(() => expect(bar().getByRole("alert").textContent).toBe(notYet + azures));
   expect(bar().getAllByRole("button").map((b) => b.textContent)).toEqual(["Dismiss"]);
   // That is what this refusal says for as long as it is there, also when the ten minutes are over.
   for (let i = 0; i < 60; i++) await later(10_100);
@@ -2609,7 +2635,7 @@ test("a role that reads values takes nothing else away that the bar says", async
   go.ActivateRole.mockResolvedValueOnce(became(Outcome.Active, active));
   await user.click(send());
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(details().queryByRole("alert")).toBeNull();
+  await waitFor(() => expect(details().queryByRole("alert")).toBeNull());
   expect(bar().getByRole("alert").textContent).toBe(said);
   expect(go.EligibleRoles).toHaveBeenCalledOnce();
 });

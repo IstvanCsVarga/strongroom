@@ -65,6 +65,22 @@ export function useFar(busy: boolean, tell = service.Creating) {
 }
 
 /**
+ * useCalls says whether a call that during was given is still on its way, for a button that marks that. A press
+ * is not held back, so there can be several: it is busy until the last of them has ended, with an answer or with
+ * an error. during returns the call as it got it.
+ */
+export function useCalls() {
+  const [open, setOpen] = useState(0);
+  const during = <T>(call: Promise<T>) => {
+    const ended = () => setOpen((n) => n - 1);
+    setOpen((n) => n + 1);
+    call.then(ended, ended);
+    return call;
+  };
+  return { busy: open > 0, during };
+}
+
+/**
  * useSearch returns what matches a query, or null if that is everything. While
  * the user types, and while changes make it search again, it keeps the last
  * answer, so that lists don't flicker. It is settled if that is the answer to

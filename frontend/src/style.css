@@ -179,6 +179,10 @@ button:active {
 button[aria-disabled="true"] {
   opacity: 0.55;
 }
+/* A call of the button is on its way. A press is not held back, so it does not look switched off: it comes and goes. */
+button[aria-busy="true"] {
+  animation: wait 1.2s ease-in-out infinite alternate;
+}
 button.primary {
   border-color: transparent;
   background: var(--accent);
