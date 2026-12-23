@@ -875,8 +875,10 @@ func (s *Service) OpenPortal(ctx context.Context, vault string, kind azure.Kind,
 // Then the call waits for the list as where says, and it is false only after
 // a whole list without the vault. Where no list has come, the window hears
 // that, and what Strongroom cannot do for it, which is what so says, with
-// the reason as it was. Only who has to sign in hears just that, and the
-// window offers the sign-in.
+// the reason as it was. What the user can do something about in the session
+// is told as just that, and the window offers it: who has to sign in, here
+// or in another tenant, an Azure CLI that is gone, and one that has another
+// user by now.
 func (s *Service) located(ctx context.Context, c *connection, vault, so string) (azure.Vault, bool, error) {
 	v, ok, err := c.where(ctx, vault)
 	if err == nil {

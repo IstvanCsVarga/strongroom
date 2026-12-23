@@ -50,6 +50,7 @@ type login struct {
 	// needs lists the tenants that want the user to sign in to them.
 	needs map[string]bool
 	user  string // if not the usual one
+	fails error  // what whoever asks for a token gets in its place, if anything
 	// during runs once while somebody waits for a token.
 	during func()
 	// signingOut runs while tokens are deleted.
@@ -64,11 +65,14 @@ func (l *login) note(format string, args ...any) {
 
 func (l *login) GetToken(ctx context.Context, o policy.TokenRequestOptions) (azcore.AccessToken, error) {
 	l.mu.Lock()
-	need, user, during := l.needs[o.TenantID], l.user, l.during
+	need, user, during, fails := l.needs[o.TenantID], l.user, l.during, l.fails
 	l.during = nil
 	l.mu.Unlock()
 	if during != nil {
 		during()
+	}
+	if fails != nil {
+		return azcore.AccessToken{}, fails
 	}
 	if need {
 		return azcore.AccessToken{}, &auth.SignInRequiredError{Request: o, Err: errors.New("Azure wants to check that it is still you")}
@@ -1464,6 +1468,10 @@ func TestProtection(t *testing.T) {
 // that began after the call. Where no list has come, the window hears that
 // and why, with the reason that the list has, and nothing opens: a terminal
 // without the subscription would leave it to az which one to use.
+//
+// What the user can do something about in the session is told as just that,
+// so that the window can offer it: who has to sign in, here or in another
+// tenant, an Azure CLI that is gone, and one that has another user by now.
 func TestWhatAzuresListSaysOfAVaultWaitsForTheList(t *testing.T) {
 	const (
 		opened  = `{"opened":["payments-prod"]}`
@@ -1527,6 +1535,21 @@ func TestWhatAzuresListSaysOfAVaultWaitsForTheList(t *testing.T) {
 				f.login.needs[string(home)] = true
 				f.login.mu.Unlock()
 			}, "Azure wants to check that it is still you", azure.SignIn, "", 0},
+			"the session wants the user to sign in to another tenant for the list": {func(_ *testing.T, f *fixture) {
+				f.login.mu.Lock()
+				f.login.fails = &auth.SignInRequiredError{Request: policy.TokenRequestOptions{TenantID: string(other)}, Err: errors.New("Azure wants you in another tenant")}
+				f.login.mu.Unlock()
+			}, "Azure wants you in another tenant", azure.WrongTenant, "", 0},
+			"the Azure CLI is gone": {func(_ *testing.T, f *fixture) {
+				f.login.mu.Lock()
+				f.login.fails = auth.ErrNoCLI
+				f.login.mu.Unlock()
+			}, "the Azure CLI is not installed", azure.NoCLI, "", 0},
+			"the Azure CLI has another user by now": {func(_ *testing.T, f *fixture) {
+				f.login.mu.Lock()
+				f.login.user = "bob@contoso.com"
+				f.login.mu.Unlock()
+			}, "the Azure CLI is now signed in as bob@contoso.com", azure.OtherUser, "", 0},
 			"a whole list does not have the vault": {func(t *testing.T, f *fixture) {
 				f.lists(func(_ int, w http.ResponseWriter) { listOf(w, "payments-dev") })
 				go func() { _, _ = f.Vaults(t.Context()) }()
