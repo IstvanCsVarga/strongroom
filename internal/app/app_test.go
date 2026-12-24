@@ -206,6 +206,16 @@ func start(t *testing.T, saved string) *fixture {
 	f.azure = fakeazure.New(f.vaults...)
 	f.azure.Tenants = []map[string]string{{"tenantId": string(home), "displayName": "Contoso"}, {"tenantId": string(other), "displayName": "Fabrikam"}}
 	f.settings, f.folder = filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	// A call ends as soon as its session does, and a sign-out or another
+	// tenant writes the settings after that, with the app's lock held. A test
+	// that has one of them on its way waits for it here, before its folders
+	// are removed.
+	t.Cleanup(func() {
+		if f.Service != nil {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+		}
+	})
 	if saved != "" {
 		if err := os.WriteFile(f.settings, []byte(saved), 0o600); err != nil {
 			t.Fatal(err)
