@@ -928,6 +928,105 @@ func TestAChangeDoesNotSayNotListedForAListFromBeforeIt(t *testing.T) {
 	}
 }
 
+// A vault that the session's list has when a call comes is the answer to
+// that call, and the call looks no more. A read from before the call can end
+// right after that look, and its list can lack the vault. Here that list is
+// put in place from inside the look, with the session's lock held, so that
+// nothing comes between the two. The call does not take it for Azure's no,
+// and does not have the session read again.
+func TestAVaultThatIsListedWhenACallComesIsNotAskedAboutAgain(t *testing.T) {
+	f := signedIn(t)
+	if _, err := f.Vaults(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	asked := f.lists(func(_ int, w http.ResponseWriter) { listOf(w, "payments-dev") })
+	c, err := f.current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	looks := 0
+	listed, err := c.until(t.Context(), func() bool {
+		yes := slices.ContainsFunc(c.vaults, func(v azure.Vault) bool { return v.Name == "payments-prod" })
+		if looks++; looks == 1 {
+			c.vaults = []azure.Vault{{Name: "payments-dev"}} // as the read from before the call brings it
+		}
+		return yes
+	})
+	if !listed || err != nil || looks != 1 || asked() != 0 {
+		t.Errorf("got %v, %v after %d looks, and Azure was asked for %d lists", listed, err, looks, asked())
+	}
+}
+
+// Whether the vault is listed by now and whether a read is on its way are one
+// look of a call, with the session's lock held for both. A read that ends
+// between two looks would have listed the vault, and the call would have the
+// session read once more for a vault that is listed. Here a read is made to
+// end right there, if anything lets go of the lock: it has its list and waits
+// for the lock while the call looks, and it has missed the lock once, so Go
+// hands the lock to it as soon as it is let go. Where nothing lets go, the
+// call finds the read, or its yes, and Azure is asked for two lists.
+func TestACallThatFindsItsVaultListedHasTheSessionReadNoMore(t *testing.T) {
+	needless := 0
+	for range 50 {
+		f := signedIn(t)
+		c, err := f.current()
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, second := make(chan struct{}), make(chan struct{})
+		asked := f.lists(func(n int, w http.ResponseWriter) {
+			switch n {
+			case 1:
+				<-first
+				listOf(w, "payments-dev")
+			case 2:
+				<-second
+				listOf(w, "payments-dev", "payments-prod")
+			default:
+				listOf(w, "payments-dev", "payments-prod")
+			}
+		})
+		wait := func(is func() bool) {
+			for ok := false; !ok; time.Sleep(time.Millisecond) {
+				c.mu.Lock()
+				ok = is()
+				c.mu.Unlock()
+			}
+		}
+		// One read is on its way, and another call waits for the read after it.
+		var calls sync.WaitGroup
+		calls.Go(func() { _, _ = c.listVaults(t.Context()) })
+		wait(func() bool { return c.listing != nil })
+		calls.Go(func() { _, _ = c.listVaults(t.Context()) })
+		wait(func() bool { return c.wanted != nil })
+		looks := 0
+		listed, err := c.until(t.Context(), func() bool {
+			switch looks++; looks {
+			case 1:
+				close(first)
+			case 2:
+				close(second)
+				time.Sleep(20 * time.Millisecond) // the read has its list, and waits for the lock
+				c.mu.Unlock()
+				c.mu.Lock()
+				time.Sleep(5 * time.Millisecond) // it has woken up, and has missed the lock
+			}
+			return c.seen["payments-prod"]
+		})
+		calls.Wait()
+		if !listed || err != nil {
+			t.Fatalf("got %v, %v", listed, err)
+		}
+		wait(func() bool { return c.listing == nil })
+		if asked() != 2 {
+			needless++
+		}
+	}
+	if needless > 0 {
+		t.Errorf("%d of 50 calls had the session read once more for a vault that was listed", needless)
+	}
+}
+
 // failing is an Azure whose first list of vaults makes what reads it panic.
 type failing struct {
 	http.RoundTripper
@@ -1357,10 +1456,18 @@ func (a asking) RoundTrip(r *http.Request) (*http.Response, error) {
 	return a.RoundTripper.RoundTrip(r)
 }
 
-// leaves is how the user gets out of the session that they have.
+// leaves is how the user gets out of the session that they have. A session
+// of the Azure CLI goes on giving tokens after that, and one of the browser
+// has none then and asks for a sign-in.
 var leaves = map[string]func(*fixture){
 	"signing out":    func(f *fixture) { f.SignOut(context.Background()) },
 	"another tenant": func(f *fixture) { _, _ = f.SwitchTenant(context.Background(), string(other)) },
+	"signing out of a session that has no token after that": func(f *fixture) {
+		f.login.mu.Lock()
+		f.login.needs[string(home)] = true
+		f.login.mu.Unlock()
+		f.SignOut(context.Background())
+	},
 }
 
 // after starts a session in which the user says yes to everything, and does
@@ -1539,45 +1646,220 @@ func TestAStopWhileARunLooksAtOneSecret(t *testing.T) {
 // What is looked at after the yes can take minutes, and it ends when the
 // user leaves the session: nobody is to ask Azure in the name of somebody
 // who has signed out, and the window hears at once that nothing was sent.
+// That is so for everything that a change reads after the yes, list or not.
+// Here the answer to each such thing does not end, to each in turn, and the
+// user leaves a second later.
+//
+// After Azure's yes to a change, what Strongroom still looks at ends as
+// well, and the window does not hear that the change was not sent: it was
+// made.
 func TestTheLookAfterAYesEndsWhenTheUserLeavesTheSession(t *testing.T) {
-	for how, leave := range leaves {
-		t.Run(how, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				f := start(t, "")
-				var said atomic.Bool
-				var sent atomic.Int32
-				f.o.HTTP = egress.New(asking{stalling{f.azure, func(r *http.Request) bool {
-					return said.Load() && strings.HasSuffix(r.URL.Path, "/versions")
-				}}, func(r *http.Request) {
-					if said.Load() && r.Method != http.MethodGet {
-						sent.Add(1)
-					}
-				}})
-				if s := f.Start(t.Context()); !s.SignedIn {
-					t.Fatalf("not signed in: %+v", s)
-				}
-				f.answer = func(Question) bool { said.Store(true); return true }
-				ended := make(chan error, 1)
-				go func() { ended <- errorOf(f.DeleteSecret(t.Context(), "payments-prod", "api-key-00")) }()
-				time.Sleep(time.Second)
-				if !said.Load() {
-					t.Fatal("nobody was asked")
-				}
-				leave(f)
-				from := time.Now()
-				select {
-				case err := <-ended:
-					if reason(err) != azure.Other || err.Error() != "you have signed out or signed in again since, so the change was not sent" {
-						t.Errorf("got %v", err)
-					}
-				case <-time.After(24 * time.Hour):
-					t.Fatal("it has not ended after a day")
-				}
-				if took := time.Since(from); took != 0 || sent.Load() != 0 {
-					t.Errorf("it ended %v after the user had left, and sent %d", took, sent.Load())
+	// TestARunEndsWhereTheUserHasLeftTheSession has what these tell the window.
+	runs := []string{"many new secrets", "copies of secrets", "a deletion of several", "several switched off"}
+	for name, c := range changes {
+		for how, leave := range leaves {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				for nth, read := 1, true; read; nth++ {
+					synctest.Test(t, func(t *testing.T) {
+						time.Sleep(time.Until(deletedAt.Add(time.Hour))) // what is deleted is deleted then
+						f := start(t, "")
+						var mu sync.Mutex
+						said, asked, sent, before, at := false, 0, 0, 0, ""
+						var left time.Time
+						gone := make(chan struct{})
+						f.o.HTTP = egress.New(asking{stalling{f.azure, func(r *http.Request) bool {
+							mu.Lock()
+							defer mu.Unlock()
+							if !said || r.Method != http.MethodGet {
+								return false
+							}
+							if asked++; asked != nth {
+								return false
+							}
+							at, before = r.URL.Path, sent
+							time.AfterFunc(time.Second, func() {
+								defer close(gone)
+								mu.Lock()
+								left = time.Now()
+								mu.Unlock()
+								leave(f)
+							})
+							return true
+						}}, func(r *http.Request) {
+							mu.Lock()
+							defer mu.Unlock()
+							if said && r.Method != http.MethodGet && r.Header.Get("Authorization") != "" && !strings.Contains(r.URL.Path, "ResourceGraph") {
+								sent++
+							}
+						}})
+						if s := f.Start(t.Context()); !s.SignedIn {
+							t.Fatalf("not signed in: %+v", s)
+						}
+						f.answer = func(Question) bool {
+							mu.Lock()
+							defer mu.Unlock()
+							said = true
+							return true
+						}
+						done, err := c.do(f, t.Context())
+						mu.Lock()
+						defer mu.Unlock()
+						if read = at != ""; !read {
+							if !done || err != nil || sent < c.sent {
+								t.Fatalf("with %d looks after the yes: got %v, %v, and sent %d", nth-1, done, err, sent)
+							}
+							return
+						}
+						if left.IsZero() {
+							t.Fatalf("look %d, %s: it ended before the user had left: %v, %v", nth, at, done, err)
+						}
+						took := time.Since(left)
+						mu.Unlock()
+						<-gone // they have left by now, and nothing of that is on its way any more
+						mu.Lock()
+						if took != 0 || sent != before {
+							t.Errorf("look %d, %s: it ended %v after the user had left, and sent %d after that", nth, at, took, sent-before)
+						}
+						switch {
+						case before > 0:
+							if err != nil && (reason(err) != azure.Unsure || strings.Contains(err.Error(), "not sent")) {
+								t.Errorf("look %d, %s, after %d changes: got %v, %v", nth, at, before, done, err)
+							}
+						case slices.Contains(runs, name):
+						default:
+							if done || reason(err) != azure.Other || err.Error() != "you have signed out or signed in again since, so the change was not sent" {
+								t.Errorf("look %d, %s: got %v, %v", nth, at, done, err)
+							}
+						}
+					})
 				}
 			})
-		})
+		}
+	}
+}
+
+// A copy and a change of several secrets read the lists of a vault once
+// more after the yes, page after page, and a vault can have thousands of
+// secrets. Once the user has left the session, no further page is read with
+// the token of who has signed out: the page that is on its way is given up,
+// the run ends at once, and none of its secrets was tried.
+func TestARunReadsNoMoreOfAVaultOnceTheUserHasLeft(t *testing.T) {
+	for what, run := range eachRun {
+		if what == "an import" { // which reads these lists before it asks
+			continue
+		}
+		for how, leave := range leaves {
+			t.Run(what+"/"+how, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					f := start(t, "")
+					for i := range 2000 {
+						f.vaults[0].Secrets = append(f.vaults[0].Secrets, &fakeazure.Object{Name: fmt.Sprintf("more-%04d", i), Versions: []*fakeazure.Version{{ID: versionA, Value: "x", Created: time.Unix(1, 0)}}})
+					}
+					if s := f.Start(t.Context()); !s.SignedIn {
+						t.Fatalf("not signed in: %+v", s)
+					}
+					var left time.Time
+					asked, gone := 0, make(chan struct{})
+					f.answer = func(Question) bool {
+						f.azure.Change(func() { f.azure.Delay = 2 * time.Second }) // so a page is on its way when they leave
+						time.AfterFunc(time.Second, func() {
+							defer close(gone)
+							left, asked = time.Now(), len(f.azure.Requests())
+							leave(f)
+						})
+						return true
+					}
+					done, rest, p, err := run(t, f)
+					if left.IsZero() {
+						t.Fatalf("it ended before the user had left: %v, %v, %+v, %v", done, rest, p, err)
+					}
+					took := time.Since(left)
+					<-gone // they have left by now, and nothing of that is on its way any more
+					if more := f.azure.Requests()[asked:]; took != 0 || len(more) != 0 {
+						t.Errorf("it ended %v after the user had left, and asked Azure for %d more things: %v", took, len(more), more)
+					}
+					if len(done) != 0 || len(rest) != 2 || p == nil || p.Reason != azure.Other || p.Message != "you have signed in to something else meanwhile" || err != nil {
+						t.Errorf("got %v, %v, %+v, %v", done, rest, p, err)
+					}
+				})
+			})
+		}
+	}
+}
+
+// They read those lists before they ask as well, and an import reads them
+// only then. If the user leaves the session while one of them is on its way,
+// it ends at once, nobody is asked anything, and the window hears that
+// nothing was sent. Here the answer to each such list does not end, to each
+// in turn, and the user leaves a second later.
+func TestTheListsOfARunBeforeItsQuestionEndWithTheSession(t *testing.T) {
+	for what, run := range eachRun {
+		for how, leave := range leaves {
+			t.Run(what+"/"+how, func(t *testing.T) {
+				for nth, read := 1, true; read; nth++ {
+					synctest.Test(t, func(t *testing.T) {
+						f := start(t, "")
+						var mu sync.Mutex
+						began, said, asked, at := false, false, 0, ""
+						var left time.Time
+						gone := make(chan struct{})
+						f.o.HTTP = egress.New(stalling{f.azure, func(r *http.Request) bool {
+							mu.Lock()
+							defer mu.Unlock()
+							if !began || said || r.Method != http.MethodGet {
+								return false
+							}
+							if asked++; asked != nth {
+								return false
+							}
+							at = r.URL.Path
+							time.AfterFunc(time.Second, func() {
+								defer close(gone)
+								mu.Lock()
+								left = time.Now()
+								mu.Unlock()
+								leave(f)
+							})
+							return true
+						}})
+						if s := f.Start(t.Context()); !s.SignedIn {
+							t.Fatalf("not signed in: %+v", s)
+						}
+						f.answer = func(Question) bool {
+							mu.Lock()
+							defer mu.Unlock()
+							said = true
+							return false
+						}
+						mu.Lock()
+						began = true
+						mu.Unlock()
+						done, rest, p, err := run(t, f)
+						mu.Lock()
+						defer mu.Unlock()
+						if read = at != ""; !read {
+							if !said || nth == 1 {
+								t.Fatalf("with %d lists before the question: asked %+v, got %v, %v, %+v, %v", nth-1, f.questions, done, rest, p, err)
+							}
+							return
+						}
+						if left.IsZero() {
+							t.Fatalf("list %d, %s: it ended before the user had left: %v, %v, %+v, %v", nth, at, done, rest, p, err)
+						}
+						took := time.Since(left)
+						mu.Unlock()
+						<-gone // they have left by now, and nothing of that is on its way any more
+						mu.Lock()
+						if took != 0 || said {
+							t.Errorf("list %d, %s: it ended %v after the user had left, and asked %+v", nth, at, took, f.questions)
+						}
+						if done != nil || rest != nil || p != nil || reason(err) != azure.Other || err.Error() != "you have signed out or signed in again since, so the change was not sent" {
+							t.Errorf("list %d, %s: got %v, %v, %+v, %v", nth, at, done, rest, p, err)
+						}
+					})
+				}
+			})
+		}
 	}
 }
 

@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -195,7 +197,7 @@ func (c *Client) MakeCurrent(ctx context.Context, vault, name string, seen Resto
 	case !now.Current.Updated.Equal(seen.Current.Updated) || !now.Old.Updated.Equal(seen.Old.Updated):
 		return Item{}, changed
 	}
-	reading, cancel := context.WithTimeout(ctx, patience)
+	reading, cancel := c.glance(ctx)
 	defer cancel()
 	secret, err := c.SecretValue(reading, vault, name, now.Old.Version)
 	if err != nil {
@@ -230,7 +232,7 @@ func (c *Client) CopySecret(ctx context.Context, from, name, to, as string) (Ite
 	if err := cmp.Or(CheckItem(name, ""), CheckVault(to), CheckItem(as, "")); err != nil {
 		return Item{}, err
 	}
-	reading, cancel := context.WithTimeout(ctx, patience)
+	reading, cancel := c.glance(ctx)
 	defer cancel()
 	secret, now, err := v.read(reading, name, "")
 	if err != nil {
@@ -262,12 +264,13 @@ var errLate = &finding{Unreachable, "Azure did not answer in time, so the change
 // late is for the error of something that was read before a change, or of a
 // change that has not left, and the context that has given it patience. If
 // that is over, Azure has not answered. Nothing was sent that changes
-// anything, so nobody has to wonder what has come of it.
+// anything, so nobody has to wonder what has come of it. If the session is
+// over by then, the error is that, whatever went wrong: see over.
 func late(ctx context.Context, err error) error {
 	switch {
 	case err == nil:
 		return nil
-	case context.Cause(ctx) == errOver: // the end that look gives a list
+	case over(ctx):
 		return errOver
 	case ctx.Err() == context.DeadlineExceeded:
 		return errLate
@@ -283,6 +286,11 @@ func Late(err error) bool { return errors.Is(err, errLate) }
 // errOver says that a change was not sent because its session was over by
 // then: the user has signed out, or signed in to something else.
 var errOver = &finding{Other, "you have signed out or signed in again since, so the change was not sent"}
+
+// errNotAgain says that Azure has refused a change in the form of its
+// errors, and that the change was not sent again because its session was over
+// by then.
+var errNotAgain = &finding{Other, "Azure refused the change, and you have signed out or signed in again since, so it was not sent again"}
 
 // Over tells whether an error is that the session was over before a change
 // was sent, see Client.Session. Nothing was sent then.
@@ -317,13 +325,53 @@ const lookTime = 10 * time.Minute
 
 // look returns the context for such a list: ForChange, and lookTime for all
 // of it. After that the error of its next page is that Azure did not answer
-// in time, and nothing is sent. The list ends with the session as well: a
-// page that is on its way is given up then, and the error is errOver.
+// in time, and nothing is sent. The list ends with the session as well, as
+// inSession says.
 func (c *Client) look(ctx context.Context) (context.Context, context.CancelFunc) {
-	ctx, over := context.WithCancelCause(ForChange(ctx))
-	leave := context.AfterFunc(c.Session, func() { over(errOver) })
+	ctx, leave := c.inSession(ctx)
 	ctx, cancel := context.WithTimeout(ctx, lookTime)
-	return ctx, func() { leave(); cancel(); over(nil) }
+	return ctx, func() { cancel(); leave() }
+}
+
+// glance is look for what is no list: one thing that a change reads before
+// it leaves, such as the settings of a vault, a key or the value of a secret.
+// It has two minutes, and ends with the session as well.
+func (c *Client) glance(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, leave := c.inSession(ctx)
+	ctx, cancel := context.WithTimeout(ctx, patience)
+	return ctx, func() { cancel(); leave() }
+}
+
+// settling returns the context for what is looked at after Azure's yes to a
+// change, until Azure has finished it: see settle. It has two minutes, and
+// ends with the session. It is not from ForChange: the change was made, so no
+// error of these looks says that it was not sent.
+func (c *Client) settling(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(ctx, patience)
+	leave := context.AfterFunc(c.Session, cancel)
+	return ctx, func() { leave(); cancel() }
+}
+
+// inSession returns ForChange for what a client reads for a change, which
+// ends with the session: what is on its way is given up then, and late makes
+// its error errOver.
+func (c *Client) inSession(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.WithValue(ForChange(ctx), sessionKey{}, c.Session))
+	leave := context.AfterFunc(c.Session, cancel)
+	return ctx, func() { leave(); cancel() }
+}
+
+// sessionKey is where the context of what a client reads or sends for a
+// change keeps the session of that client.
+type sessionKey struct{}
+
+// over tells whether such a context is of a session that is over by now.
+// Whatever went wrong before anything has left is told as that then: the
+// user has left. A session can have no token once it is over, and ask for a
+// sign-in, and whoever has signed out is not to hear that of a change.
+func over(ctx context.Context) bool {
+	session, _ := ctx.Value(sessionKey{}).(context.Context)
+	return session != nil && session.Err() != nil
 }
 
 // stopKey marks the context of what the user can stop.
@@ -333,9 +381,9 @@ type stopKey struct{}
 // secrets, which the user can stop: stop is closed when they ask for an end.
 // A list that is read with it looks at that before each page, and reads no
 // other one then, and a change looks at it once more when it is about to
-// leave, see leaving, and does not leave then. The error of both is
-// ErrStopped. A page that is on its way is read, and so is a change finished
-// that is on its way.
+// leave, see leaving, and does not leave then, nor if the stop comes while
+// it waits for its connection. The error of both is ErrStopped. A page that
+// is on its way is read, and so is a change finished that is on its way.
 func Stoppable(ctx context.Context, stop <-chan struct{}) context.Context {
 	return context.WithValue(ctx, stopKey{}, stop)
 }
@@ -381,7 +429,7 @@ func (c *Client) set(ctx context.Context, vault, name, value string, p Propertie
 	if err := CheckItem(name, ""); err != nil {
 		return Item{}, err
 	}
-	change, cancel := context.WithTimeout(once(ctx), patience)
+	change, cancel := context.WithTimeout(c.once(ctx), patience)
 	defer cancel()
 	made, err := v.secrets.SetSecret(change, name, azsecrets.SetSecretParameters{
 		Value: &value, ContentType: &p.ContentType, Tags: tags,
@@ -430,7 +478,7 @@ func (c *Client) UpdateSecret(ctx context.Context, vault, name, version string, 
 		}
 		send.Tags = tags(now[i].Tags, from.Tags, to.Tags)
 	}
-	change, cancel := context.WithTimeout(once(ctx), patience)
+	change, cancel := context.WithTimeout(c.once(ctx), patience)
 	defer cancel()
 	got, err := v.secrets.UpdateSecretProperties(change, name, version, send, nil)
 	if err != nil {
@@ -521,10 +569,11 @@ type tries struct {
 }
 
 // watched returns the context for a request that changes something. From it,
-// unsure reads whether the request has left for Azure. The SDK sends such a
-// request again if Azure is busy or does not answer.
-func watched(ctx context.Context) context.Context {
-	return context.WithValue(ctx, leftKey{}, new(tries))
+// unsure reads whether the request has left for Azure, and whether the
+// session is over if it has not. The SDK sends such a request again if Azure
+// is busy or does not answer.
+func (c *Client) watched(ctx context.Context) context.Context {
+	return context.WithValue(context.WithValue(ctx, sessionKey{}, c.Session), leftKey{}, new(tries))
 }
 
 // onceKey marks the context of a change that Azure is to get once.
@@ -533,8 +582,8 @@ type onceKey struct{}
 // once is watched, and keeps the SDK from sending a change again if Azure is
 // busy or does not answer. That could save a secret twice, or undo what others
 // have changed while it waited.
-func once(ctx context.Context) context.Context {
-	return policy.WithRetryOptions(context.WithValue(watched(ctx), onceKey{}, true), policy.RetryOptions{MaxRetries: -1})
+func (c *Client) once(ctx context.Context) context.Context {
+	return policy.WithRetryOptions(context.WithValue(c.watched(ctx), onceKey{}, true), policy.RetryOptions{MaxRetries: -1})
 }
 
 // errSentOnce is what a change from once gets in place of a second try.
@@ -551,9 +600,10 @@ func (h held) Unwrap() error { return h.error }
 // leaving notes that a request leaves with a token, and for read whether a yes
 // has come back. The SDK runs it after its own policy for signing in, which
 // sends a vault's first request without a token to ask which one the vault
-// takes. It is the last that a change passes before it leaves, with the token
-// that it has waited for, so it is where a change is kept that is not to
-// leave any more.
+// takes. It is the last that a change passes before the transport, with the
+// token that it has waited for, so it is where a change is kept that is not
+// to leave any more: here, and while it waits for its connection after that,
+// see door.
 type leaving struct{ c *Client }
 
 func (l leaving) Do(r *policy.Request) (*http.Response, error) {
@@ -567,12 +617,8 @@ func (l leaving) Do(r *policy.Request) (*http.Response, error) {
 	// while the change looked at what is there, or waited for its token, so
 	// each try looks once more here. A try that has left is not touched.
 	if r.Raw().Context().Value(leftKey{}) != nil {
-		select {
-		case <-l.c.Session.Done():
-			return nil, held{errOver}
-		case <-Stopped(r.Raw().Context()):
-			return nil, held{ErrStopped}
-		default:
+		if err := l.kept(r.Raw().Context()); err != nil {
+			return nil, held{err}
 		}
 	}
 	// The SDK sends a request again after a 401 that names a sign-in, in
@@ -583,7 +629,16 @@ func (l leaving) Do(r *policy.Request) (*http.Response, error) {
 	if tried != nil && tried.left && r.Raw().Context().Value(onceKey{}) != nil {
 		return nil, errSentOnce
 	}
-	resp, err := r.Next()
+	next, kept := r, func() error { return nil }
+	if tried != nil {
+		ctx, why, done := l.door(r.Raw().Context())
+		defer done()
+		next, kept = r.WithContext(ctx), why
+	}
+	resp, err := next.Next()
+	if why := kept(); why != nil && err != nil {
+		return nil, held{why}
+	}
 	// The SDK tries no more after a yes that has come back as a whole, so what
 	// it then says is about that yes.
 	if yes, ok := r.Raw().Context().Value(yesKey{}).(*bool); ok && err == nil && resp.StatusCode/100 == 2 {
@@ -603,6 +658,95 @@ func (l leaving) Do(r *policy.Request) (*http.Response, error) {
 		}
 	}
 	return resp, err
+}
+
+// door is where a try of a change waits for its connection. Go's transport
+// says when a request asks for one and when it has one, and writes nothing of
+// the request before that. A new connection can take ten seconds to open and
+// ten more for its handshake, see egress.Transport, and the session can end
+// meanwhile, or a stop can come. Nothing of the try has left by then, so it
+// is given up there. One that has its connection is on its way, and is left
+// alone.
+//
+// The transport can hand a connection to a try that was given up at that
+// moment, and it can ask for another one after the first. Something of the
+// change may have been written then, so such a try has left, whatever was
+// given up. A transport that says nothing of its connections, as those of
+// most tests, has no try that waits.
+type door struct {
+	mu      sync.Mutex
+	waiting bool               // it has asked for a connection, and has none yet
+	had     bool               // it has had a connection
+	why     error              // why it was given up while it waited, if it was
+	kept    func() error       // why the change is not to leave any more, if so
+	giveUp  context.CancelFunc // ends the try
+}
+
+// look gives the try up if it waits for a connection and the change is not
+// to leave any more.
+func (d *door) look() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.waiting {
+		return
+	}
+	if d.why = d.kept(); d.why != nil {
+		d.giveUp()
+	}
+}
+
+// door returns the context for a try of the change that ctx is of, and done
+// for when the try is over. After it, why tells why the try was given up
+// before it had any connection, if it was: nothing of it has left then.
+func (l leaving) door(ctx context.Context) (try context.Context, why func() error, done context.CancelFunc) {
+	ends, giveUp := context.WithCancel(ctx)
+	d := &door{kept: func() error { return l.kept(ctx) }, giveUp: giveUp}
+	unwatch := context.AfterFunc(l.c.Session, d.look)
+	if stop := Stopped(ctx); stop != nil {
+		go func() {
+			select {
+			case <-stop:
+				d.look()
+			case <-ends.Done():
+			}
+		}()
+	}
+	try = httptrace.WithClientTrace(ends, &httptrace.ClientTrace{
+		GetConn: func(string) {
+			d.mu.Lock()
+			d.waiting = true
+			d.mu.Unlock()
+			d.look() // for what has come since the look in leaving
+		},
+		GotConn: func(httptrace.GotConnInfo) {
+			d.mu.Lock()
+			d.waiting, d.had = false, true
+			d.mu.Unlock()
+		},
+	})
+	return try, func() error {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.had {
+			return nil
+		}
+		return d.why
+	}, func() { unwatch(); giveUp() }
+}
+
+// kept tells why a change is not to leave any more, if so: its session is
+// over, or the user has asked for an end. Where both are so, it is the first,
+// every time.
+func (l leaving) kept(ctx context.Context) error {
+	if l.c.Session.Err() != nil {
+		return errOver
+	}
+	select {
+	case <-Stopped(ctx):
+		return ErrStopped
+	default:
+		return nil
+	}
 }
 
 // tokenRefused tells whether an answer is Azure's no to the token of a request:
@@ -631,14 +775,23 @@ func tokenRefused(resp *http.Response, err error) bool {
 // and keep what Azure says about it, and HTTP/2 can give up an answer that has
 // begun. What comes back can hold a secret, so the error quotes Azure's errors
 // and those of the network, and nothing else.
+//
+// Azure is asked again after some of its errors, such as that it is busy. If
+// such a try is kept because the session is over, see leaving, or gets no
+// token from a session that is over, and every try before it got Azure's own
+// no, nothing was changed, and the error says that and why no other try has
+// left.
 func unsure(ctx context.Context, err error) error {
 	tried, _ := ctx.Value(leftKey{}).(*tries)
 	if err == nil || tried == nil || !tried.left {
 		return late(ctx, err)
 	}
+	var answer *azcore.ResponseError
+	if !tried.open && (Over(err) || over(ctx) && !errors.As(err, &answer)) {
+		return errNotAgain
+	}
 	p := Explain(err)
 	message, network := "the change was sent, but no answer to it could be read", false
-	var answer *azcore.ResponseError
 	switch {
 	case ctx.Err() == context.DeadlineExceeded: // the end that set gives a change
 		message = "the change was sent, but the answer to it did not end in time"

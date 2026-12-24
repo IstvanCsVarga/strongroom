@@ -164,7 +164,7 @@ func (c *Client) remove(ctx context.Context, vault, name string) error {
 	if err != nil {
 		return err
 	}
-	change, cancel := context.WithTimeout(once(ctx), patience)
+	change, cancel := context.WithTimeout(c.once(ctx), patience)
 	defer cancel()
 	deleted, err := v.secrets.DeleteSecret(change, name, nil)
 	if err != nil {
@@ -183,7 +183,7 @@ func (c *Client) Settled(ctx context.Context, vault string, names []string, want
 	if err != nil || slices.ContainsFunc(names, func(name string) bool { return CheckItem(name, "") != nil }) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, patience)
+	ctx, cancel := c.settling(ctx)
 	defer cancel()
 	settle(ctx, func() bool {
 		for len(names) > 0 {
@@ -206,6 +206,8 @@ func (c *Client) Settled(ctx context.Context, vault string, names []string, want
 
 // settle waits until Azure has finished what it has said yes to, but not
 // forever. Until then its lists show what was before, as if nothing had worked.
+// Its context is from settling, so it waits no longer than two minutes, and
+// not for a session that is over.
 func settle(ctx context.Context, finished func() bool) {
 	for range 30 {
 		if finished() {
@@ -317,8 +319,14 @@ func deleted[P, T any](ctx context.Context, path, of string, pages *runtime.Page
 }
 
 // DeletedItems lists what is deleted of one kind and can be brought back, the
-// last one that was deleted first.
+// last one that was deleted first. With a context from ForChange the list is
+// read for a change, and ends with the session, as inSession says.
 func (c *Client) DeletedItems(ctx context.Context, vault string, kind Kind) ([]DeletedItem, error) {
+	if ctx.Value(forChangeKey{}) != nil {
+		var leave context.CancelFunc
+		ctx, leave = c.inSession(ctx)
+		defer leave()
+	}
 	all, _, err := c.deletedItems(ctx, vault, kind)
 	return all, err
 }
@@ -388,7 +396,7 @@ func (c *Client) Recover(ctx context.Context, vault string, kind Kind, name stri
 	if err := CheckItem(name, ""); err != nil {
 		return err
 	}
-	change, cancel := context.WithTimeout(once(ctx), patience)
+	change, cancel := context.WithTimeout(c.once(ctx), patience)
 	defer cancel()
 	var id string
 	switch kind {
@@ -410,7 +418,7 @@ func (c *Client) Recover(ctx context.Context, vault string, kind Kind, name stri
 	if err := about(vault, kind, name, id); err != nil {
 		return err
 	}
-	waiting, cancel := context.WithTimeout(ctx, patience)
+	waiting, cancel := c.settling(ctx)
 	defer cancel()
 	settle(waiting, func() bool {
 		versions, err := c.Versions(waiting, vault, kind, name)
@@ -450,7 +458,7 @@ func (c *Client) Purge(ctx context.Context, vault string, kind Kind, name string
 	if err != nil {
 		return err
 	}
-	change, cancel := context.WithTimeout(once(ctx), patience)
+	change, cancel := context.WithTimeout(c.once(ctx), patience)
 	defer cancel()
 	switch kind {
 	case Secret:
@@ -467,7 +475,7 @@ func (c *Client) Purge(ctx context.Context, vault string, kind Kind, name string
 	// anything could pass for it. Only the list that the user has read tells
 	// whether the item is gone. A look that fails says nothing about it, and
 	// neither does an answer that is not all a list as Azure sends it.
-	looking, cancel := context.WithTimeout(ctx, patience)
+	looking, cancel := c.settling(ctx)
 	defer cancel()
 	listed, there := false, true
 	settle(looking, func() bool {

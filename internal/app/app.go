@@ -869,14 +869,17 @@ func (s *Service) OpenPortal(ctx context.Context, vault string, kind azure.Kind,
 }
 
 // located finds the vault in Azure's list for what only shows what the list
-// says of it: how the vault is set up, where it is in the portal, and its
-// subscription for a terminal. Whoever has opened a vault before reaches it
-// without a list, so the session may have none yet, or none with the vault.
-// Then the call waits for the list as where says, and it is false only after
-// a whole list without the vault. Where no list has come, the window hears
-// that, and what Strongroom cannot do for it, which is what so says, with
-// the reason as it was. Only who has to sign in hears just that, and the
-// window offers the sign-in.
+// says of it, or reads at the place that the list gives: how the vault is set
+// up, where it is in the portal, its subscription for a terminal, and the
+// roles that the user could activate. Whoever has opened a vault before
+// reaches it without a list, so the session may have none yet, or none with
+// the vault. Then the call waits for the list as where says, and it is false
+// only after a whole list without the vault. Where no list has come, the
+// window hears that, and what Strongroom cannot do for it, which is what so
+// says, with the reason as it was. What the user can do something about in
+// the session is told as just that, and the window offers it: who has to
+// sign in, here or in another tenant, an Azure CLI that is gone, and one
+// that has another user by now.
 func (s *Service) located(ctx context.Context, c *connection, vault, so string) (azure.Vault, bool, error) {
 	v, ok, err := c.where(ctx, vault)
 	if err == nil {

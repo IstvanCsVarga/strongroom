@@ -50,6 +50,7 @@ type login struct {
 	// needs lists the tenants that want the user to sign in to them.
 	needs map[string]bool
 	user  string // if not the usual one
+	fails error  // what whoever asks for a token gets in its place, if anything
 	// during runs once while somebody waits for a token.
 	during func()
 	// signingOut runs while tokens are deleted.
@@ -64,11 +65,14 @@ func (l *login) note(format string, args ...any) {
 
 func (l *login) GetToken(ctx context.Context, o policy.TokenRequestOptions) (azcore.AccessToken, error) {
 	l.mu.Lock()
-	need, user, during := l.needs[o.TenantID], l.user, l.during
+	need, user, during, fails := l.needs[o.TenantID], l.user, l.during, l.fails
 	l.during = nil
 	l.mu.Unlock()
 	if during != nil {
 		during()
+	}
+	if fails != nil {
+		return azcore.AccessToken{}, fails
 	}
 	if need {
 		return azcore.AccessToken{}, &auth.SignInRequiredError{Request: o, Err: errors.New("Azure wants to check that it is still you")}
@@ -1456,14 +1460,19 @@ func TestProtection(t *testing.T) {
 }
 
 // How a vault is set up, where it is in the portal and which subscription a
-// terminal for it gets are what Azure's list says of the vault. Whoever has
-// opened a vault before reaches it without a list, so the session may have
-// none yet when one of these is asked for, or none with the vault. Then the
-// call waits for the list, as a change to the vault does. That Azure does not
-// list the vault is said only after a whole list without it, from a read
-// that began after the call. Where no list has come, the window hears that
-// and why, with the reason that the list has, and nothing opens: a terminal
-// without the subscription would leave it to az which one to use.
+// terminal for it gets are what Azure's list says of the vault, and the look
+// for the roles that the user could activate goes by where the list has it.
+// Whoever has opened a vault before reaches it without a list, so the session
+// may have none yet when one of these is asked for, or none with the vault.
+// Then the call waits for the list, as a change to the vault does. That Azure
+// does not list the vault is said only after a whole list without it, from a
+// read that began after the call. Where no list has come, the window hears
+// that and why, with the reason that the list has, and nothing opens: a
+// terminal without the subscription would leave it to az which one to use.
+//
+// What the user can do something about in the session is told as just that,
+// so that the window can offer it: who has to sign in, here or in another
+// tenant, an Azure CLI that is gone, and one that has another user by now.
 func TestWhatAzuresListSaysOfAVaultWaitsForTheList(t *testing.T) {
 	const (
 		opened  = `{"opened":["payments-prod"]}`
@@ -1499,6 +1508,12 @@ func TestWhatAzuresListSaysOfAVaultWaitsForTheList(t *testing.T) {
 			none + `Strongroom does not know where "payments-prod" is in the portal: `,
 			`"payments-prod" is not one of the listed vaults`, "",
 		},
+		"the roles to activate": {
+			func(f *fixture, ctx context.Context) error { return errorOf(f.EligibleRoles(ctx, "payments-prod")) },
+			10 * time.Second, func(*fixture) string { return "" }, "",
+			none + `Strongroom cannot look for roles that you could activate for "payments-prod": `,
+			`Azure does not list "payments-prod" among your vaults, so Strongroom cannot look for roles that you could activate for it`, "",
+		},
 		"a terminal": {
 			func(f *fixture, ctx context.Context) error { return errorOf(f.OpenTerminal(ctx, "payments-prod")) },
 			0, terminals, fmt.Sprintf("%+v", []terminal.Values{{Vault: "payments-prod", Subscription: theirs, Tenant: string(home)}}),
@@ -1527,6 +1542,21 @@ func TestWhatAzuresListSaysOfAVaultWaitsForTheList(t *testing.T) {
 				f.login.needs[string(home)] = true
 				f.login.mu.Unlock()
 			}, "Azure wants to check that it is still you", azure.SignIn, "", 0},
+			"the session wants the user to sign in to another tenant for the list": {func(_ *testing.T, f *fixture) {
+				f.login.mu.Lock()
+				f.login.fails = &auth.SignInRequiredError{Request: policy.TokenRequestOptions{TenantID: string(other)}, Err: errors.New("Azure wants you in another tenant")}
+				f.login.mu.Unlock()
+			}, "Azure wants you in another tenant", azure.WrongTenant, "", 0},
+			"the Azure CLI is gone": {func(_ *testing.T, f *fixture) {
+				f.login.mu.Lock()
+				f.login.fails = auth.ErrNoCLI
+				f.login.mu.Unlock()
+			}, "the Azure CLI is not installed", azure.NoCLI, "", 0},
+			"the Azure CLI has another user by now": {func(_ *testing.T, f *fixture) {
+				f.login.mu.Lock()
+				f.login.user = "bob@contoso.com"
+				f.login.mu.Unlock()
+			}, "the Azure CLI is now signed in as bob@contoso.com", azure.OtherUser, "", 0},
 			"a whole list does not have the vault": {func(t *testing.T, f *fixture) {
 				f.lists(func(_ int, w http.ResponseWriter) { listOf(w, "payments-dev") })
 				go func() { _, _ = f.Vaults(t.Context()) }()
@@ -1812,6 +1842,26 @@ func TestSigningOutEndsACopy(t *testing.T) {
 	}
 	if asked := f.azure.Requests(); len(asked) == 0 || asked[len(asked)-1] != "GET payments-prod /secrets/api-key-01/" {
 		t.Errorf("the vault was not asked for the secret: %q", asked)
+	}
+	if f.board.text != "" {
+		t.Errorf("the clipboard holds %q", f.board.text)
+	}
+
+	// Without that list, the first token is the one for the list, which says
+	// whether the window may reach the vault. The user signs out while the
+	// copy waits for it, and the vault is not asked for the secret at all.
+	// The session asks for that token, and not the copy, so the copy can end
+	// before the sign-out has.
+	f = signedIn(t)
+	out := make(chan struct{})
+	f.login.during = func() { f.SignOut(t.Context()); close(out) }
+	_, err := f.Copy(t.Context(), "payments-prod", "api-key-01", "", "")
+	<-out
+	if err == nil || err.Error() != errOver.Error() {
+		t.Errorf("while it waits for the list of vaults: got %v, want that the user has signed out since", err)
+	}
+	if asked := f.azure.Requests(); len(asked) != 0 {
+		t.Errorf("Azure was asked for %q", asked)
 	}
 	if f.board.text != "" {
 		t.Errorf("the clipboard holds %q", f.board.text)

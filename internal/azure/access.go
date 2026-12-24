@@ -61,7 +61,7 @@ func (c *Client) settings(ctx context.Context, v Vault) (is settings, err error)
 // does not give up on these changes, so the look has two minutes, as the one
 // before an access policy has: after them nothing is sent either.
 func (c *Client) settingsFor(ctx context.Context, v Vault) (settings, error) {
-	looking, cancel := context.WithTimeout(ctx, patience)
+	looking, cancel := c.glance(ctx)
 	defer cancel()
 	is, err := c.settings(looking, v)
 	if err != nil {
@@ -105,7 +105,7 @@ func (c *Client) GrantReading(ctx context.Context, v Vault, who auth.Account) er
 				Role string `json:"roleDefinitionId"`
 			} `json:"properties"`
 		}
-		err := c.change(watched(ctx), http.MethodPut, path, "2022-04-01", body, &yes)
+		err := c.change(c.watched(ctx), http.MethodPut, path, "2022-04-01", body, &yes)
 		if err == nil {
 			err = named(yes.ID)
 		}
@@ -246,7 +246,7 @@ func (c *Client) AllowAddress(ctx context.Context, v Vault, address string) erro
 			Network *firewall `json:"networkAcls"`
 		} `json:"properties"`
 	}
-	if err := c.change(once(ctx), http.MethodPatch, v.Path(), settingsVersion, map[string]any{"properties": map[string]any{"networkAcls": network}}, &yes); err != nil {
+	if err := c.change(c.once(ctx), http.MethodPatch, v.Path(), settingsVersion, map[string]any{"properties": map[string]any{"networkAcls": network}}, &yes); err != nil {
 		return err
 	}
 	// Azure's yes is the vault as it is now. One that names something else is

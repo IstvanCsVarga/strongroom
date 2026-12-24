@@ -92,14 +92,36 @@ func TestFromCLINotInstalled(t *testing.T) {
 // If az is gone by then, the session says that the CLI is not installed, as
 // it would have at the sign-in. If az is there and does not start, it says
 // why. Neither names the folder that az is in, which can say who the user is.
+//
+// On most computers az is a small script that starts a Python which is
+// somewhere else. While that is updated, the script is there and its Python
+// is not, or may not run. The shell says so then, with the folders of both,
+// and ends with 127 or 126. That is an az that does not start as well, and
+// the shell's words are not passed on.
 func TestASessionWhoseAzDoesNotStart(t *testing.T) {
+	python := func(mode os.FileMode) func(az string) error {
+		return func(az string) error {
+			python := filepath.Join(filepath.Dir(az), "lib", "azure-cli", "bin", "python")
+			if mode != 0 {
+				if err := os.MkdirAll(filepath.Dir(python), 0o755); err != nil {
+					return err
+				}
+				if err := os.WriteFile(python, nil, mode); err != nil {
+					return err
+				}
+			}
+			return os.WriteFile(az, []byte("#!/bin/sh\n"+python+" -m azure.cli \"$@\"\n"), 0o755)
+		}
+	}
 	for what, tt := range map[string]struct {
 		does func(az string) error
 		gone bool
 		says string
 	}{
-		"az is gone":     {os.Remove, true, "the Azure CLI is not installed"},
-		"az may not run": {func(az string) error { return os.Chmod(az, 0o644) }, false, "the Azure CLI could not be started: permission denied"},
+		"az is gone":             {os.Remove, true, "the Azure CLI is not installed"},
+		"az may not run":         {func(az string) error { return os.Chmod(az, 0o644) }, false, "the Azure CLI could not be started: permission denied"},
+		"its Python is gone":     {python(0), false, "the Azure CLI could not be started"},
+		"its Python may not run": {python(0o644), false, "the Azure CLI could not be started"},
 	} {
 		t.Run(what, func(t *testing.T) {
 			token := jwt(t, map[string]any{"tid": string(contoso), "oid": "o1", "upn": "ana@contoso.com"})
@@ -140,7 +162,6 @@ Traceback (most recent call last):
 		{"expired", "AADSTS70043: The refresh token has expired.\nRun the command below to authenticate interactively; additional arguments may be added as needed:\naz logout\naz login", true, ""},
 		{"offline", unexpected("requests.exceptions.ConnectionError", noNetwork), false, "the Azure CLI: " + noNetwork},
 		{"not allowed to", unexpected("PermissionError", noPermission), false, noPermission},
-		{"broken", "/opt/homebrew/bin/az: line 2: python: No such file or directory", false, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := fakeAz(t, "cat >&2 <<'E'\nERROR: "+tt.stderr+"\nE\nexit 1")

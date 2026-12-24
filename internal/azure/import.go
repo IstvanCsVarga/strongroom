@@ -401,7 +401,7 @@ func (c *Client) ImportCertificate(ctx context.Context, vault, name string, file
 	case file.password.Reveal() != "":
 		p.Password = new(file.password.Reveal())
 	}
-	change, cancel := context.WithTimeout(once(ctx), patience)
+	change, cancel := context.WithTimeout(c.once(ctx), patience)
 	defer cancel()
 	got, err := v.certificates.ImportCertificate(change, name, p, nil)
 	if err != nil {

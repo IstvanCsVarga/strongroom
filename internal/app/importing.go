@@ -91,9 +91,9 @@ func (s *Service) ImportSecrets(ctx context.Context, vault string) (*Imported, e
 	}
 	// Not every vault has these, and Azure would refuse the names anyway. A
 	// vault that does not answer is another matter, and so is a list that
-	// goes on and on.
+	// goes on and on, or that the session ends.
 	gone, err := c.azure.DeletedItems(azure.ForChange(ctx), vault, azure.Secret)
-	if azure.Late(err) || azure.Endless(err) {
+	if azure.Late(err) || azure.Endless(err) || azure.Over(err) {
 		return nil, s.fail(c, err)
 	}
 	for _, d := range gone {

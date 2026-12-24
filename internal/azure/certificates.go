@@ -176,7 +176,7 @@ func (c *Client) CreateCertificate(ctx context.Context, vault string, spec Certi
 	if err != nil {
 		return Creation{}, err
 	}
-	return v.follow(ctx, vault, spec.Name, request), nil
+	return c.follow(ctx, v, vault, spec.Name, request), nil
 }
 
 // free has an error if the vault has a certificate of that name, and if Azure
@@ -222,7 +222,7 @@ func (c *Client) begin(ctx context.Context, vault, name string, p azcertificates
 	if err != nil {
 		return "", err
 	}
-	change, cancel := context.WithTimeout(once(ctx), patience)
+	change, cancel := context.WithTimeout(c.once(ctx), patience)
 	defer cancel()
 	taken, err := v.certificates.CreateCertificate(change, name, p, nil)
 	if err != nil {
@@ -262,8 +262,8 @@ func pending(vault, name, id string) error {
 //
 // Once Azure says that the certificate is made, follow reads it. If Azure
 // does not show it then, or shows another one, it is Unshown.
-func (v *vaultClient) follow(ctx context.Context, vault, name, request string) Creation {
-	waiting, stop := context.WithTimeout(ctx, patience)
+func (c *Client) follow(ctx context.Context, v *vaultClient, vault, name, request string) Creation {
+	waiting, stop := c.settling(ctx)
 	defer stop()
 	var now Creation
 	settle(waiting, func() bool {

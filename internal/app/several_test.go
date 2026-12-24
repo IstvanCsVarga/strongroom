@@ -1835,6 +1835,20 @@ func TestTheTwoMinutesOfACopyAreForBothOfItsWaits(t *testing.T) {
 	}
 }
 
+// Those two minutes are for the waits, and for nothing else of the copy. Its
+// question can stay open for longer: whoever says yes after three minutes
+// still gets the copy.
+func TestTheTwoMinutesOfACopyAreOnlyForItsWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := signedIn(t)
+		f.answer = func(Question) bool { time.Sleep(3 * time.Minute); return true }
+		got, err := f.CopySecrets(t.Context(), "payments-prod", []string{"api-key-00", "api-key-01"}, "payments-dev", "")
+		if err != nil || got == nil || len(got.Created) != 2 || got.Problem != nil {
+			t.Errorf("got %+v, %v", got, err)
+		}
+	})
+}
+
 // The session reads Azure's list of vaults, and no call does. So the call
 // that asked for it first can be given up as well: it ends then, the read goes
 // on, and the session keeps what it brings for whoever comes next.

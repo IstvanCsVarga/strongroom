@@ -700,9 +700,20 @@ func TestGivingUpOnAFileThatOpensSlowly(t *testing.T) {
 	const vault = "payments-prod"
 	f := signedIn(t)
 	key, cert := signedFile(t, nil)
-	slow, err := pkcs12.Modern.WithIterations(1_000_000).Encode(key, cert, nil, "hunter2")
-	if err != nil {
-		t.Fatal(err)
+	// The file has to open slowly enough for a call to be given up while it
+	// opens, and soon enough for the next call to wait for it. A busy computer
+	// stirs a password a hundred times as slowly as an idle one, so the file
+	// asks for as much as takes this one a twentieth of a second.
+	var slow []byte
+	for rounds := 50_000; ; rounds *= 2 {
+		start := time.Now()
+		file, err := pkcs12.Modern.WithIterations(rounds).Encode(key, cert, nil, "hunter2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slow = file; time.Since(start) > 50*time.Millisecond {
+			break
+		}
 	}
 	f.picks(t, "slow.pfx", slow)
 	ctx, giveUp := context.WithCancel(t.Context())

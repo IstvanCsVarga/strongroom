@@ -13,9 +13,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/iotest"
 	"testing/synctest"
@@ -2191,27 +2193,43 @@ func (c *atToken) GetToken(ctx context.Context, o policy.TokenRequestOptions) (a
 // for the change. So the session is looked at once more when the change is
 // about to leave, with its token. Nothing leaves for a session that is over,
 // and the error says that the change was not sent.
+//
+// A session of the Azure CLI goes on giving tokens when it is over, and one
+// of the browser has none then and asks for a sign-in. The user has left, so
+// they hear the same after both, and not that they have to sign in.
 func TestNoChangeLeavesForASessionThatIsOver(t *testing.T) {
-	for name, change := range everyChange(t) {
-		t.Run(name, func(t *testing.T) {
-			az := &losing{Azure: fakeazure.New(changing()), lost: func(*http.Request) bool { return false }}
-			session, leave := context.WithCancel(context.Background())
-			defer leave()
-			// Every request asks for a token of its own, and the session ends as the change asks for its.
-			client := New(&atToken{&fakeCredential{short: true}, 1, leave}, egress.New(az))
-			client.Tenant, client.Session = fakeazure.Tenant, session
-			vaults, err := client.Vaults(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			err = change.do(client, vaults[0])
-			if p := Explain(err); p == nil || p.Reason != Other || p.Message != "you have signed out or signed in again since, so the change was not sent" || !Over(err) {
-				t.Errorf("got %+v", p)
-			}
-			if session.Err() == nil || len(az.wrote) != 0 {
-				t.Errorf("the session is over: %v, and sent %v", session.Err() != nil, az.wrote)
-			}
-		})
+	// Every request asks for a token of its own, and the session ends as the change asks for its.
+	for how, session := range map[string]func(leave func()) azcore.TokenCredential{
+		"which still gives tokens": func(leave func()) azcore.TokenCredential {
+			return &atToken{&fakeCredential{short: true}, 1, leave}
+		},
+		"which gives no token any more": func(leave func()) azcore.TokenCredential {
+			return &noToken{&fakeCredential{short: true}, 1, func(context.Context) error {
+				leave()
+				return &auth.SignInRequiredError{Err: errors.New("you signed out")}
+			}}
+		},
+	} {
+		for name, change := range everyChange(t) {
+			t.Run(name+", "+how, func(t *testing.T) {
+				az := &losing{Azure: fakeazure.New(changing()), lost: func(*http.Request) bool { return false }}
+				over, leave := context.WithCancel(context.Background())
+				defer leave()
+				client := New(session(leave), egress.New(az))
+				client.Tenant, client.Session = fakeazure.Tenant, over
+				vaults, err := client.Vaults(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = change.do(client, vaults[0])
+				if p := Explain(err); p == nil || p.Reason != Other || p.Message != "you have signed out or signed in again since, so the change was not sent" || !Over(err) {
+					t.Errorf("got %+v", p)
+				}
+				if over.Err() == nil || len(az.wrote) != 0 {
+					t.Errorf("the session is over: %v, and sent %v", over.Err() != nil, az.wrote)
+				}
+			})
+		}
 	}
 }
 
@@ -2219,55 +2237,84 @@ func TestNoChangeLeavesForASessionThatIsOver(t *testing.T) {
 // busy. A session that is over gets neither the second role nor a second
 // try, and the SDK does not go on trying. What has left before is told as it
 // is: the first role is there, and a try that Azure was too busy for may have
-// been made.
+// been made. Only Azure's own no to a try says that it has not: if that is
+// all that has come back, the window hears that Azure refused the change and
+// that it was not sent again. It is the same after both kinds of session: the
+// one that still gives tokens, and the one that has none and asks for a
+// sign-in.
 func TestNoRoleLeavesForASessionThatIsOver(t *testing.T) {
+	sessions := map[string]func(nth int, leave func()) azcore.TokenCredential{
+		"which still gives tokens": func(nth int, leave func()) azcore.TokenCredential {
+			return &atToken{&fakeCredential{short: true}, nth, leave}
+		},
+		"which gives no token any more": func(nth int, leave func()) azcore.TokenCredential {
+			return &noToken{&fakeCredential{short: true}, nth, func(context.Context) error {
+				leave()
+				return &auth.SignInRequiredError{Err: errors.New("you signed out")}
+			}}
+		},
+	}
 	for name, tt := range map[string]struct {
-		nth   int  // the change that the session ends before
-		busy  bool // whether Azure is too busy for the first try
+		nth   int // the change that the session ends before, or 0 if it ends while Azure answers the first
+		busy  int // what Azure answers the first try with, if it does not make the change
 		says  string
 		as    Reason
 		wrote int
 	}{
-		"the second role":   {2, false, "You have the role Key Vault Secrets User now, but not Key Vault Reader: you have signed out or signed in again since, so the change was not sent", Unsure, 1},
-		"the second try":    {2, true, "the change was sent, but no answer to it could be read", Unsure, 1},
-		"the first of them": {1, false, "you have signed out or signed in again since, so the change was not sent", Other, 0},
+		"the second role":                      {2, 0, "You have the role Key Vault Secrets User now, but not Key Vault Reader: you have signed out or signed in again since, so the change was not sent", Unsure, 1},
+		"the second try":                       {2, http.StatusServiceUnavailable, "the change was sent, but no answer to it could be read", Unsure, 1},
+		"the second try, after Azure's own no": {2, http.StatusTooManyRequests, "Azure refused the change, and you have signed out or signed in again since, so it was not sent again", Other, 1},
+		"the first of them":                    {1, 0, "you have signed out or signed in again since, so the change was not sent", Other, 0},
+		// Azure's no to the only try is the answer, whatever becomes of the session once that try has left.
+		"the only try, which Azure refuses for good": {0, http.StatusForbidden, "not now", Other, 1},
 	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				v := vault("myvault")
-				v.RBAC = new(true)
-				az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
-				if tt.busy {
-					az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
-						if writes(r) {
-							w.WriteHeader(http.StatusServiceUnavailable)
-							_, _ = w.Write([]byte(`{"error":{"code":"ServiceUnavailable","message":"not now"}}`))
+		for how, cred := range sessions {
+			t.Run(name+", "+how, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					v := vault("myvault")
+					v.RBAC = new(true)
+					az := &losing{Azure: fakeazure.New(v), lost: func(*http.Request) bool { return false }}
+					if tt.busy != 0 {
+						az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+							if writes(r) {
+								w.WriteHeader(tt.busy)
+								_, _ = w.Write([]byte(`{"error":{"code":"` + strings.ReplaceAll(http.StatusText(tt.busy), " ", "") + `","message":"not now"}}`))
+							}
+							return writes(r)
 						}
-						return writes(r)
 					}
-				}
-				session, leave := context.WithCancel(context.Background())
-				defer leave()
-				client := New(&atToken{&fakeCredential{short: true}, tt.nth, leave}, egress.New(az))
-				client.Tenant, client.Session = fakeazure.Tenant, session
-				vaults, err := client.Vaults(t.Context())
-				if err != nil {
-					t.Fatal(err)
-				}
-				from := time.Now()
-				err = client.GrantReading(t.Context(), vaults[0], user)
-				if p := Explain(err); p == nil || p.Reason != tt.as || p.Message != tt.says {
-					t.Errorf("got %+v", p)
-				}
-				if session.Err() == nil || len(az.wrote) != tt.wrote {
-					t.Errorf("the session is over: %v, and sent %v", session.Err() != nil, az.wrote)
-				}
-				// The SDK waits half a second or so before a second try.
-				if took := time.Since(from); took > time.Second {
-					t.Errorf("it ended after %v, so the SDK went on trying", took)
-				}
+					session, leave := context.WithCancel(context.Background())
+					defer leave()
+					if tt.nth == 0 {
+						answer := az.Intercept
+						az.Intercept = func(w http.ResponseWriter, r *http.Request) bool {
+							if writes(r) {
+								leave()
+							}
+							return answer(w, r)
+						}
+					}
+					client := New(cred(tt.nth, leave), egress.New(az))
+					client.Tenant, client.Session = fakeazure.Tenant, session
+					vaults, err := client.Vaults(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					from := time.Now()
+					err = client.GrantReading(t.Context(), vaults[0], user)
+					if p := Explain(err); p == nil || p.Reason != tt.as || p.Message != tt.says {
+						t.Errorf("got %+v", p)
+					}
+					if session.Err() == nil || len(az.wrote) != tt.wrote {
+						t.Errorf("the session is over: %v, and sent %v", session.Err() != nil, az.wrote)
+					}
+					// The SDK waits half a second or so before a second try.
+					if took := time.Since(from); took > time.Second {
+						t.Errorf("it ended after %v, so the SDK went on trying", took)
+					}
+				})
 			})
-		})
+		}
 	}
 }
 
@@ -2327,6 +2374,101 @@ func TestALookBeforeAChangeEndsWithItsSession(t *testing.T) {
 	}
 }
 
+// unanswered is an Azure that gives no answer to the nth thing that it is
+// asked to read: whoever has asked waits until they give up.
+type unanswered struct {
+	*fakeazure.Azure
+	nth    int
+	at     string   // what that was
+	before int      // how many changes it had been asked for by then
+	wrote  []string // the changes it was asked for
+}
+
+func (u *unanswered) RoundTrip(r *http.Request) (*http.Response, error) {
+	if writes(r) {
+		u.wrote = append(u.wrote, r.Method+" "+r.URL.Path)
+	}
+	if r.Method == http.MethodGet {
+		if u.nth--; u.nth == 0 {
+			u.at, u.before = r.Method+" "+r.URL.Path, len(u.wrote)
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		}
+	}
+	return u.Azure.RoundTrip(r)
+}
+
+// Not only lists are read for a change. Before it leaves, a change can read
+// the settings of a vault, the user's access policy, a key, a certificate or
+// the value of a secret, and a copy, an import and a change of several secrets
+// read the lists of a vault. After Azure's yes, some changes look until Azure
+// has finished. Each of these has two minutes or more, and each ends with the
+// session: here the answer to one of them does not come, to each in turn, and
+// the session ends after a minute and a half.
+//
+// What was read before the change says that the change was not sent, and
+// nothing is sent. After Azure's yes the change was made, so nothing says
+// that it was not sent: only the looks end.
+func TestWhatAChangeReadsEndsWithItsSession(t *testing.T) {
+	reads := func(t *testing.T) map[string]aChange {
+		all := everyChange(t)
+		all["the secrets of a vault"] = aChange{func(c *Client, _ Vault) error {
+			_, err := c.Secrets(t.Context(), "myvault")
+			return err
+		}, true, false}
+		all["the deleted secrets of a vault"] = aChange{func(c *Client, _ Vault) error {
+			_, err := c.DeletedItems(ForChange(t.Context()), "myvault", Secret)
+			return err
+		}, true, false}
+		all["a key before the question about a new version"] = aChange{func(c *Client, _ Vault) error {
+			_, err := c.Renewable(t.Context(), "myvault", "k")
+			return err
+		}, true, false}
+		return all
+	}
+	for name, change := range reads(t) {
+		t.Run(name, func(t *testing.T) {
+			for nth, read := 1, true; read; nth++ {
+				synctest.Test(t, func(t *testing.T) {
+					time.Sleep(time.Until(t0.Add(time.Hour))) // what is deleted is deleted at t0
+					az := &unanswered{Azure: fakeazure.New(changing())}
+					session, leave := context.WithCancel(context.Background())
+					defer leave()
+					client := New(&fakeCredential{}, egress.New(az))
+					client.Tenant, client.Session = fakeazure.Tenant, session
+					vaults, err := client.Vaults(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					az.nth = nth
+					const stays = 90*time.Second + time.Second/2
+					defer time.AfterFunc(stays, leave).Stop()
+					from := time.Now()
+					err = reads(t)[name].do(client, vaults[0])
+					// Only the search for roles reads anything before a role is switched
+					// on, and that is no part of the change: see Eligible.
+					if read = az.at != ""; !read || !change.looks && az.before == 0 {
+						return
+					}
+					if took := time.Since(from); took != stays {
+						t.Errorf("%s had no answer, and it ended after %v, want when the session did, after %v", az.at, took, stays)
+					}
+					if len(az.wrote) != az.before {
+						t.Errorf("%s had no answer, and then it sent %v", az.at, az.wrote[az.before:])
+					}
+					p := Explain(err)
+					if az.before == 0 && (p == nil || p.Reason != Other || p.Message != "you have signed out or signed in again since, so the change was not sent" || !Over(err)) {
+						t.Errorf("%s had no answer before the change: got %+v", az.at, p)
+					}
+					if az.before > 0 && p != nil && (p.Reason != Unsure || Over(err) || Late(err) || strings.Contains(p.Message, "not sent")) {
+						t.Errorf("%s had no answer after the change: got %+v", az.at, p)
+					}
+				})
+			}
+		})
+	}
+}
+
 // A copy, an import and a change of several secrets can be stopped. A list
 // looks at the stop before each of its pages, and the look at one secret has
 // one page as a rule. So the stop is looked at once more when the change is
@@ -2363,6 +2505,284 @@ func TestAStopBetweenTheLookAndTheChange(t *testing.T) {
 				t.Errorf("sent %v", az.wrote)
 			}
 		})
+	}
+}
+
+// Where the session is over and the user has asked for an end as well, a
+// change that was about to leave says the first, every time: nothing was
+// sent because the user has left.
+func TestASessionThatIsOverComesBeforeAStop(t *testing.T) {
+	for range 40 {
+		az := &losing{Azure: fakeazure.New(changing()), lost: func(*http.Request) bool { return false }}
+		session, leave := context.WithCancel(context.Background())
+		stop := make(chan struct{})
+		client := New(&atToken{&fakeCredential{short: true}, 1, func() { leave(); close(stop) }}, egress.New(az))
+		client.Session = session
+		_, err := client.CreateSecret(Stoppable(t.Context(), stop), "myvault", "b", "hunter2", Properties{Enabled: true})
+		if !Over(err) || errors.Is(err, ErrStopped) || len(az.wrote) != 0 {
+			t.Fatalf("got %v, and sent %v", err, az.wrote)
+		}
+	}
+}
+
+// pipes hands the server's ends of made-up connections to a server.
+type pipes chan net.Conn
+
+func (p pipes) Accept() (net.Conn, error) {
+	c, ok := <-p
+	if !ok {
+		return nil, net.ErrClosed
+	}
+	return c, nil
+}
+func (pipes) Close() error   { return nil }
+func (pipes) Addr() net.Addr { return &net.TCPAddr{} }
+
+// The look in leaving comes before the change asks for its connection. Go's
+// transport closes one that nothing has used for 30 seconds, and a new one
+// can take ten seconds to open and ten more for its handshake: see
+// egress.Transport. The session can end meanwhile, and a stop can come.
+// Nothing of the change has left by then, so it is kept there: the call ends
+// at once, Azure never gets the change, and the error says that it was not
+// sent.
+//
+// Here the transport is Strongroom's own, with made-up connections. The token
+// of the change takes 45 seconds, so the connection of the looks is gone, and
+// the new one takes nine seconds to open.
+func TestAChangeThatWaitsForItsConnectionIsKept(t *testing.T) {
+	for how, stops := range map[string]bool{"the session ends": false, "somebody asks for an end": true} {
+		t.Run(how, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				az := fakeazure.New(changing())
+				var mu sync.Mutex
+				var came []string
+				in := pipes(make(chan net.Conn, 10))
+				server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					r.URL.Scheme, r.URL.Host = "https", r.Host
+					if writes(r) {
+						mu.Lock()
+						came = append(came, r.Method+" "+r.URL.Path)
+						mu.Unlock()
+					}
+					resp, err := az.RoundTrip(r)
+					if err != nil {
+						panic(http.ErrAbortHandler)
+					}
+					defer resp.Body.Close()
+					maps.Copy(w.Header(), resp.Header)
+					w.WriteHeader(resp.StatusCode)
+					_, _ = io.Copy(w, resp.Body)
+				})}
+				go func() { _ = server.Serve(in) }()
+				session, leave := context.WithCancel(context.Background())
+				defer leave()
+				stop := make(chan struct{})
+				end := leave
+				if stops {
+					end = func() { close(stop) }
+				}
+				slow := false
+				var asked, ended time.Time
+				real := egress.Transport()
+				real.Proxy, real.ForceAttemptHTTP2 = nil, false
+				real.DialTLSContext = func(context.Context, string, string) (net.Conn, error) {
+					mu.Lock()
+					wait := slow
+					if slow = false; wait {
+						asked = time.Now()
+					}
+					mu.Unlock()
+					if wait {
+						time.AfterFunc(time.Second, func() {
+							mu.Lock()
+							ended = time.Now()
+							mu.Unlock()
+							end()
+						})
+						time.Sleep(9 * time.Second) // less than the transport allows for it
+					}
+					here, there := net.Pipe()
+					in <- there
+					return here, nil
+				}
+				client := New(&atToken{&fakeCredential{short: true}, 1, func() {
+					time.Sleep(45 * time.Second)
+					mu.Lock()
+					slow = true
+					mu.Unlock()
+				}}, egress.New(real))
+				client.Session = session
+				_, err := client.CreateSecret(Stoppable(t.Context(), stop), "myvault", "b", "hunter2", Properties{Enabled: true})
+				mu.Lock()
+				if asked.IsZero() || ended.IsZero() {
+					t.Fatalf("the change took no new connection, or ended before the end came: %v", err)
+				}
+				if took := time.Since(ended); took != 0 {
+					t.Errorf("it ended %v after that", took)
+				}
+				mu.Unlock()
+				if stops && !errors.Is(err, ErrStopped) {
+					t.Errorf("got %v, want that it was stopped", err)
+				}
+				if p := Explain(err); !stops && (p == nil || p.Reason != Other || p.Message != "you have signed out or signed in again since, so the change was not sent" || !Over(err)) {
+					t.Errorf("got %+v", p)
+				}
+				time.Sleep(time.Minute) // the connection has come by now, and nothing goes over it
+				mu.Lock()
+				if len(came) != 0 {
+					t.Errorf("Azure got %v", came)
+				}
+				mu.Unlock()
+				real.CloseIdleConnections()
+				close(in)
+				_ = server.Close()
+			})
+		})
+	}
+}
+
+// connecting is an Azure behind a transport that says, as Go's does, when a
+// change asks for a connection and when it has one: way does that with asks
+// and has. After it Azure gets the change and answers, unless way has an
+// error.
+type connecting struct {
+	*fakeazure.Azure
+	way   func(r *http.Request, asks, has func()) error
+	wrote []string
+}
+
+func (c *connecting) RoundTrip(r *http.Request) (*http.Response, error) {
+	if !writes(r) {
+		return c.Azure.RoundTrip(r)
+	}
+	trace := httptrace.ContextClientTrace(r.Context())
+	asks := func() {
+		if trace != nil && trace.GetConn != nil {
+			trace.GetConn(r.URL.Host)
+		}
+	}
+	has := func() {
+		if trace != nil && trace.GotConn != nil {
+			trace.GotConn(httptrace.GotConnInfo{})
+		}
+	}
+	if err := c.way(r, asks, has); err != nil {
+		return nil, err
+	}
+	c.wrote = append(c.wrote, r.Method+" "+r.URL.Path)
+	return c.Azure.RoundTrip(r.WithContext(context.WithoutCancel(r.Context()))) // way has let it through
+}
+
+// A change is kept only while it waits for its connection, and only then
+// the error says that it was not sent. One that has its connection is left
+// alone, as ever: it is on its way. Go's transport can hand a connection to
+// a try that was given up at that very moment, and can ask for another one
+// after the first. Something of the change may have been written then, so
+// such a try has left, and what was given up may have been made. A transport
+// that says nothing of its connections keeps no change.
+func TestOnlyAChangeThatHasNoConnectionIsKept(t *testing.T) {
+	gone := func(r *http.Request) error {
+		<-r.Context().Done()
+		return r.Context().Err()
+	}
+	stays := func(r *http.Request) error {
+		synctest.Wait()
+		if err := r.Context().Err(); err != nil {
+			return fmt.Errorf("it was given up: %w", err)
+		}
+		time.Sleep(time.Second) // which Azure takes
+		return nil
+	}
+	for name, tt := range map[string]struct {
+		way  func(r *http.Request, asks, has, end func()) error
+		want Reason // none for a change that is made
+	}{
+		"it waits for its connection": {func(r *http.Request, asks, _, end func()) error {
+			asks()
+			end()
+			return gone(r)
+		}, Other},
+		"the end comes just before it asks for its connection": {func(r *http.Request, asks, _, end func()) error {
+			end()
+			synctest.Wait()
+			asks()
+			return gone(r)
+		}, Other},
+		"it gets its connection all the same": {func(r *http.Request, asks, has, end func()) error {
+			asks()
+			end()
+			err := gone(r)
+			has()
+			return err
+		}, Unsure},
+		"it asks for another connection after its first": {func(r *http.Request, asks, has, end func()) error {
+			asks()
+			has()
+			asks()
+			end()
+			return gone(r)
+		}, Unsure},
+		"it has its connection": {func(r *http.Request, asks, has, end func()) error {
+			asks()
+			has()
+			end()
+			return stays(r)
+		}, ""},
+		"its transport says nothing of connections": {func(r *http.Request, _, _, end func()) error {
+			end()
+			return stays(r)
+		}, ""},
+		"its transport never says that it has a connection, and Azure answers": {func(r *http.Request, asks, _, end func()) error {
+			asks()
+			end()
+			<-r.Context().Done()
+			time.Sleep(time.Second)
+			return nil
+		}, ""},
+	} {
+		for how, stops := range map[string]bool{"the session ends": false, "somebody asks for an end": true} {
+			t.Run(name+", "+how, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					session, leave := context.WithCancel(context.Background())
+					defer leave()
+					stop := make(chan struct{})
+					var ended time.Time
+					end := func() {
+						if ended = time.Now(); stops {
+							close(stop)
+						} else {
+							leave()
+						}
+					}
+					az := &connecting{Azure: fakeazure.New(changing())}
+					az.way = func(r *http.Request, asks, has func()) error { return tt.way(r, asks, has, end) }
+					client := New(&fakeCredential{}, egress.New(az))
+					client.Session = session
+					_, err := client.CreateSecret(Stoppable(t.Context(), stop), "myvault", "b", "hunter2", Properties{Enabled: true})
+					p := Explain(err)
+					switch took := time.Since(ended); {
+					case ended.IsZero():
+						t.Fatalf("the end never came: %v", err)
+					case tt.want == "":
+						if err != nil || took != time.Second || len(az.wrote) != 1 {
+							t.Errorf("got %v after %v, and Azure got %v", err, took, az.wrote)
+						}
+					case took != 0 || len(az.wrote) != 0 || p == nil || p.Reason != tt.want:
+						t.Errorf("got %+v after %v, and Azure got %v", p, took, az.wrote)
+					case tt.want == Unsure:
+						if Over(err) || Late(err) || errors.Is(err, ErrStopped) || strings.Contains(p.Message, "not sent") {
+							t.Errorf("got %+v", p)
+						}
+					case stops:
+						if !errors.Is(err, ErrStopped) {
+							t.Errorf("got %v, want that it was stopped", err)
+						}
+					case p.Message != "you have signed out or signed in again since, so the change was not sent" || !Over(err):
+						t.Errorf("got %+v", p)
+					}
+				})
+			})
+		}
 	}
 }
 

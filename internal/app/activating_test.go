@@ -164,9 +164,11 @@ func TestEligibleRoles(t *testing.T) {
 
 // Looking for the roles that the user could activate changes nothing, and it
 // has to know where Azure has the vault. Where Azure's list of vaults does not
-// come, the window hears why, as for anything else that is read: no change
-// was to be sent, so nothing says that one was not, and the window gives the
-// call up when it likes, so it has no two minutes as a change has.
+// come, or lacks the vault, the window hears that and what Strongroom cannot
+// do for it, as for anything else that is read: no change was to be sent, so
+// nothing says that one was not, or that Strongroom cannot change the vault.
+// The window gives the call up when it likes, so it has no two minutes as a
+// change has.
 func TestLookingForRolesIsNoChange(t *testing.T) {
 	for what, tt := range map[string]struct {
 		lists func(*testing.T, *fixture)
@@ -176,7 +178,7 @@ func TestLookingForRolesIsNoChange(t *testing.T) {
 	}{
 		"Azure refuses the list": {func(_ *testing.T, f *fixture) {
 			f.lists(func(_ int, w http.ResponseWriter) { noList(w) })
-		}, azure.NotAllowed, "no list for you", 0},
+		}, azure.NotAllowed, `Azure's list of your vaults did not come, so Strongroom cannot look for roles that you could activate for "payments-prod": no list for you`, 0},
 		// Two pages of a minute and a half, each in time.
 		"the list takes three minutes, and lacks the vault": {func(_ *testing.T, f *fixture) {
 			f.azure.Change(func() { f.azure.Delay = 90 * time.Second })
@@ -187,7 +189,7 @@ func TestLookingForRolesIsNoChange(t *testing.T) {
 				}
 				listOf(w, "payments-dev")
 			})
-		}, azure.Other, `Azure does not list "payments-prod" among your vaults`, 3 * time.Minute},
+		}, azure.Other, `Azure does not list "payments-prod" among your vaults, so Strongroom cannot look for roles that you could activate for it`, 3 * time.Minute},
 	} {
 		t.Run(what, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -198,7 +200,7 @@ func TestLookingForRolesIsNoChange(t *testing.T) {
 				tt.lists(t, f)
 				from := time.Now()
 				got, err := f.EligibleRoles(t.Context(), "payments-prod")
-				if told := (failure{}); len(got.Roles) != 0 || !errors.As(err, &told) || told.Reason != tt.as || !strings.HasPrefix(told.Message, tt.says) || strings.Contains(told.Message, "not sent") {
+				if told := (failure{}); len(got.Roles) != 0 || !errors.As(err, &told) || told.Reason != tt.as || told.Message != tt.says {
 					t.Errorf("got %+v, %v", got, err)
 				}
 				if took := time.Since(from); took != tt.after {

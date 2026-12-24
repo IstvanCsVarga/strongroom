@@ -522,7 +522,7 @@ func (c *Client) Activate(ctx context.Context, role Eligible, who auth.Account, 
 			Scope  string `json:"scope"`
 		} `json:"properties"`
 	}
-	change, cancel := context.WithTimeout(once(ctx), patience)
+	change, cancel := context.WithTimeout(c.once(ctx), patience)
 	defer cancel()
 	path := role.scope + "/providers/Microsoft.Authorization/roleAssignmentScheduleRequests/" + uuid.NewV4().String()
 	if err := c.manage(change, http.MethodPut, path, pimVersion, map[string]any{"properties": properties}, &now); err != nil {
