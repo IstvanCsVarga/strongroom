@@ -23,7 +23,7 @@ type Reason string
 
 const (
 	NoRole      Reason = "no-role"      // the vault uses Azure roles and the user lacks one
-	NoPolicy    Reason = "no-policy"    // the vault uses access policies and the user is not in them
+	NoPolicy    Reason = "no-policy"    // the vault uses access policies and they do not allow the user this
 	Firewall    Reason = "firewall"     // the vault does not accept the user's address
 	PrivateOnly Reason = "private-only" // the vault only accepts private connections
 	WrongTenant Reason = "wrong-tenant" // the vault belongs to another tenant
@@ -209,7 +209,7 @@ func explainResponse(refused *azcore.ResponseError) *Problem {
 	switch inner := body.Error.Inner.Code; {
 	case inner == "ForbiddenByRbac":
 		p.Reason = NoRole
-	case inner == "AccessDenied":
+	case inner == "AccessDenied", inner == "ForbiddenByPolicy": // in no policy, or in one without the permission
 		p.Reason = NoPolicy
 	case inner == "ForbiddenByConnection":
 		p.Reason = PrivateOnly

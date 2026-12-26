@@ -39,7 +39,7 @@ const (
 // Gone: such a vault has no address any more.
 const (
 	NoRole      = "ForbiddenByRbac"
-	NoPolicy    = "AccessDenied"
+	NoPolicy    = "ForbiddenByPolicy"
 	Firewall    = "ForbiddenByFirewall"
 	PrivateOnly = "ForbiddenByConnection"
 	Gone        = "gone"
