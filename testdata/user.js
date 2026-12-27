@@ -70,7 +70,12 @@ run(async () => {
 
   const field = await find("input", "Find in payments-prod");
   field.focus();
-  for (const name of ["a", "b", "BackSpace"]) await key(name);
+  // A key comes from outside the page, which takes a moment over it. So each
+  // one is waited for before the next, or a slow key is taken for a lost one.
+  for (const [name, typed] of [["a", "a"], ["b", "ab"], ["BackSpace", "a"]]) {
+    await key(name);
+    for (const end = Date.now() + 5_000; field.value !== typed && Date.now() < end; ) await wait(50);
+  }
   await report(`typed: ${field.value}`);
   await key("BackSpace");
   let stops = 0;
